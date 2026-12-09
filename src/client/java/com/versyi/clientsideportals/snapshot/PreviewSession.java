@@ -68,6 +68,7 @@ final class PreviewSession {
     private static long reusedTerrainFrames;
     private static long candidateChecks;
     private static long sourceSideFrames;
+    private static long precommitDissolveFrames;
     private static long pendingCoverageFrames;
     private static long liveCoverageGapFrames;
     private static long fineOverworldFrames;
@@ -339,6 +340,7 @@ final class PreviewSession {
 
     static long candidateCheckCount() { return candidateChecks; }
     static long sourceSideFrameCount() { return sourceSideFrames; }
+    static long precommitDissolveFrameCount() { return precommitDissolveFrames; }
     static long pendingCoverageFrameCount() { return pendingCoverageFrames; }
     static long liveCoverageGapFrameCount() { return liveCoverageGapFrames; }
     static long fineOverworldFrameCount() { return fineOverworldFrames; }
@@ -457,7 +459,9 @@ final class PreviewSession {
         // camera distance alone flickers at grazing angles: close to the plane is
         // not the same as close to every point on the opening along the view ray.
         // Keep the depth test for frame, terrain and hand occlusion.
-        var faces = maskFacesForView(local, position, signed, sign, direction, common);
+        boolean dissolving = crossing.reveal() > 0 && signed * sign < 0;
+        var faces = maskFacesForView(local, position, signed, sign, direction, common, dissolving);
+        boolean continuedDissolve = dissolving && faces.size() == 3;
         var points = faces.stream().flatMap(List::stream).toList();
         double surfaceBias = maskDepth(signed, sign);
         if (camera.cullFrustum != null) {
@@ -488,7 +492,7 @@ final class PreviewSession {
             // a proven view of this linked portal, movement does not switch the
             // entire aperture back to vanilla just because a section is pending.
             if (!complete && (!session.establishedLive
-                    || !keepLiveOutsideTraversal(local, position, signed, crossing.reveal()))) return;
+                    || !continuedDissolve && !keepLiveOutsideTraversal(local, position, signed, crossing.reveal()))) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
@@ -511,6 +515,7 @@ final class PreviewSession {
             encoder.submit();
             PreviewTiming.submit(submit);
             PreviewTiming.draw(start, decorated);
+            if (continuedDissolve && Math.abs(signed) > PORTAL_FACE + PORTAL_DEPTH_BIAS) precommitDissolveFrames++;
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
@@ -610,15 +615,22 @@ final class PreviewSession {
 
     static List<List<Vector3fc>> maskFacesForView(PortalOpening opening, Vec3 eye, double signed, double entrySide,
                                                   Vec3 direction, org.joml.Matrix4fc clip) {
+        return maskFacesForView(opening, eye, signed, entrySide, direction, clip, false);
+    }
+
+    static List<List<Vector3fc>> maskFacesForView(PortalOpening opening, Vec3 eye, double signed, double entrySide,
+                                                  Vec3 direction, org.joml.Matrix4fc clip, boolean dissolving) {
         var physical = maskFaces(opening, eye, signed, entrySide);
         boolean normalZ = opening.axis() == Direction.Axis.X;
         double departure = -entrySide;
-        if (Math.abs(signed) > PORTAL_FACE + PORTAL_DEPTH_BIAS || !withinOpening(opening, eye)
+        boolean withinSlab = Math.abs(signed) <= PORTAL_FACE + PORTAL_DEPTH_BIAS;
+        if ((!withinSlab && !dissolving) || !withinOpening(opening, eye)
                 || (normalZ ? direction.z : direction.x) * departure <= 0.3) return physical;
 
-        // When approaching the far face from inside the film, both physical
-        // faces can fall behind the GPU near plane for a single render frame.
-        // Preserve the exact aperture footprint, but only for that missing draw.
+        // During physical precommit travel both world-space faces are behind
+        // the near plane. Move the SAME aperture footprint just in front of the
+        // camera while the pixel dissolve plays, sampling today's mapped pose.
+        // Looking back or walking elsewhere keeps only the physical faces.
         var projected = new Vector4f();
         for (var face : physical) {
             for (var corner : face) {

@@ -11,10 +11,12 @@ final class ApertureTraversal {
     private static final double CLEAR = 1.05;
     private double side;
     private ViewPoint previous;
+    private boolean crossedOpening;
 
     void reset() {
         side = 0;
         previous = null;
+        crossedOpening = false;
     }
 
     Sample sample(PortalOpening opening, Vec3 camera, double signedDistance) {
@@ -25,23 +27,24 @@ final class ApertureTraversal {
             reset();
             return new Sample(0, 1);
         }
-        boolean within = next.inside(opening);
-        if (within && previous != null && Math.signum(previous.signed) != Math.signum(next.signed)) {
-            // A diagonal step can finish inside the rectangle without having
-            // passed through it. Classify the actual intersection with the
-            // center plane, rather than just the camera's current footprint.
+        if (previous != null && Math.signum(previous.signed) != Math.signum(next.signed)) {
+            // Check where the path crosses the plane, even if the latest pose
+            // has already moved laterally beyond the aperture after a jump.
             double t = previous.signed / (previous.signed - next.signed);
             var intersection = new ViewPoint(Math.fma(next.across - previous.across, t, previous.across),
                     Math.fma(next.height - previous.height, t, previous.height), 0);
-            within = intersection.inside(opening);
-            if (!within && signedDistance != 0) {
-                // Record the proven bypass immediately even if the new sample
-                // is still inside the ordinary near-zero sign guard.
+            crossedOpening = intersection.inside(opening);
+            if (!crossedOpening && signedDistance != 0) {
+                // A genuine bypass around or above the frame initializes the
+                // new side immediately, including in the near-zero sign guard.
                 side = Math.copySign(1, signedDistance);
             }
         }
         previous = next;
-        return sample(signedDistance, within);
+        var sample = sample(signedDistance, next.inside(opening) || crossedOpening);
+        double travel = -signedDistance * sample.entrySide();
+        if (travel >= CLEAR || travel < -DEAD_ZONE) crossedOpening = false;
+        return sample;
     }
 
     private record ViewPoint(double across, double height, double signed) {

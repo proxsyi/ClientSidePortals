@@ -786,6 +786,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         if (!rotated) {
             assertTurnBackBeforeCommit(context, server);
             assertSlowPhysicalReversal(context, server);
+            assertWalkingDissolvePixels(context, server);
             assertSurvivalRunThrough(context, server);
         }
 
@@ -969,6 +970,74 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             throw new AssertionError("Slow visual reversal committed native travel");
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Real slow sneak across the plane raised partial dissolve, then physical reverse restored zero");
+    }
+
+    private static void assertWalkingDissolvePixels(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        // A blue wall exists only in the real Overworld. The destination
+        // snapshot has red terrain in the same sight line, not this wall.
+        server.runCommand("fill -2 81 6 2 84 6 minecraft:blue_concrete");
+        var wall = new BlockPos(1, 82, 6);
+        try {
+            server.runCommand("tp @a 0.5 81 2.12 0 0");
+            context.waitFor(client -> Math.abs(client.player.getZ() - 2.12) < 0.08 && client.player.onGround()
+                    && client.level.getBlockState(wall).is(Blocks.CONCRETE.blue())
+                    && PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().entrySide() < 0
+                    && PreviewSession.lastTraversal().reveal() == 0, 60);
+            long pastFilm = context.computeOnClient(client -> PreviewSession.precommitDissolveFrameCount());
+            long landingFrames = context.computeOnClient(client -> PreviewSession.landingFrameCount());
+            var input = context.getInput();
+            input.holdKey(options -> options.keyUp);
+            try {
+                context.waitFor(client -> client.player.getZ() > 2.77 && PreviewSession.precommitDissolveFrameCount() > pastFilm, 18);
+            } finally {
+                input.releaseKey(options -> options.keyUp);
+            }
+            var mixed = new CompletableFuture<int[]>();
+            context.runOnClient(client -> readPortalCenter(client, mixed));
+            context.waitFor(client -> mixed.isDone(), 90);
+            int redTiles = selectPixels(mixed.join(), true);
+            int blueTiles = selectPixels(mixed.join(), false);
+            if (redTiles < 35 || blueTiles < 35)
+                throw new AssertionError("Ordinary walking did not show both worlds during the post-slab GPU dissolve: "
+                        + redTiles + " destination, " + blueTiles + " source");
+            PortalShowcaseCapture.still(context, "precommit-walk-partial-dissolve");
+            input.holdKey(options -> options.keyUp);
+            try {
+                context.waitFor(client -> client.player.getZ() > 3.76 && PreviewSession.lastTraversal() != null
+                        && PreviewSession.lastTraversal().entrySide() > 0, 35);
+            } finally {
+                input.releaseKey(options -> options.keyUp);
+            }
+            var source = new CompletableFuture<int[]>();
+            context.runOnClient(client -> readPortalCenter(client, source));
+            context.waitFor(client -> source.isDone(), 90);
+            if (selectPixels(source.join(), true) > 5 || selectPixels(source.join(), false) < 400)
+                throw new AssertionError("Clearing the portal left a preview over the real Overworld");
+            if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
+                    || context.computeOnClient(client -> PreviewSession.landingFrameCount()) != landingFrames)
+                throw new AssertionError("A normal physical walk started committed travel");
+            PortalShowcaseCapture.still(context, "precommit-walk-cleared-source");
+            long newSide = context.computeOnClient(client -> PreviewSession.frameCount());
+            server.runCommand("tp @a 0.5 81 3.68 180 0");
+            context.waitFor(client -> PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().entrySide() > 0
+                    && PreviewSession.lastTraversal().reveal() == 0 && PreviewSession.frameCount() > newSide, 35);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Normal physical walk past the film drew {} destination and {} source center pixels; "
+                            + "clearance restored only the Overworld and a fresh opposite approach", redTiles, blueTiles);
+        } finally {
+            server.runCommand("fill -2 81 6 2 84 6 minecraft:air");
+        }
+    }
+
+    private static int selectPixels(int[] image, boolean destination) {
+        int count = 0;
+        for (int pixel : image) {
+            int r = pixel >>> 16 & 255, g = pixel >>> 8 & 255, b = pixel & 255;
+            if (destination ? r > 34 && r > b * 1.5 && r > g * 1.5
+                    : b > 32 && b > r * 1.25 && b > g * 1.25) count++;
+        }
+        return count;
     }
 
     private static void assertSurvivalRunThrough(ClientGameTestContext context,

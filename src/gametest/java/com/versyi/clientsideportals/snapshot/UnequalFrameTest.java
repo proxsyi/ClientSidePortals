@@ -212,6 +212,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || PreviewSession.maskFacesForView(LARGE, eye, 0.115, -1, forward.reverse(), projection).size() != 2
                 || PreviewSession.maskFacesForView(LARGE, eye.add(0, 0, 0.2), 0.315, -1, forward, facing).size() != 2)
             throw new AssertionError("Near-plane recovery escaped the lit aperture, slab, or direction of travel");
+        Vec3 afterFilm = eye.add(0, 0, 0.28);
+        if (PreviewSession.maskFacesForView(LARGE, afterFilm, 0.395, -1, forward, facing, true).size() != 3
+                || PreviewSession.maskFacesForView(LARGE, afterFilm, 0.395, -1, forward.reverse(), projection, true).size() != 2
+                || PreviewSession.maskFacesForView(LARGE, afterFilm.add(4.1, 0, 0), 0.395, -1, forward, facing, true).size() != 2)
+            throw new AssertionError("Forward dissolve is not limited to the approached opening and viewing direction");
     }
 
     private static void verifyDiagonalFrameBypass() {
@@ -226,7 +231,9 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         var crossing = new ApertureTraversal();
         crossing.sample(LARGE, new Vec3(0.30, 82, 2.30), -0.20);
         var inside = crossing.sample(LARGE, new Vec3(0.05, 82, 2.65), 0.15);
+        var lateral = crossing.sample(LARGE, new Vec3(-0.05, 82, 2.8), 0.30);
         if (inside.entrySide() != -1 || inside.reveal() <= 0
+                || lateral.entrySide() != -1 || lateral.reveal() <= inside.reveal()
                 || crossing.sample(LARGE, new Vec3(0.20, 82, 2.42), -0.08).reveal() != 0)
             throw new AssertionError("A real diagonal crossing lost its entry side or reverse playback");
     }
