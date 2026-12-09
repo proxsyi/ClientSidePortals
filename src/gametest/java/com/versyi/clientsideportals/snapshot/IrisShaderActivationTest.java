@@ -266,6 +266,8 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             if (preview.cyan() - noGlass.cyan() < 100 || stock.cyan() < preview.cyan() * 0.8
                     || shadowOff.cyan() > stock.cyan() * 0.2)
                 throw new AssertionError("Control did not isolate independent stained-glass shadows");
+            if (Boolean.getBoolean("clientSidePortals.measureSodiumSplitLineage"))
+                verifySplitLineage(context, server);
         } finally {
             SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
             server.runCommand("fill 9 81 2 10 86 2 minecraft:air");
@@ -280,6 +282,27 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         // composition before handing back to the ordinary outline fixture.
         context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
                 && PreviewSession.hidePortalOutline(opening.corner()), 240);
+    }
+
+    private static void verifySplitLineage(ClientGameTestContext context, TestServerContext server) {
+        if (!SodiumQuadTrace.enabled()) throw new AssertionError("Pinned Sodium lineage instrumentation unavailable");
+        if (!context.computeOnClient(client -> client.getResourcePackRepository().getSelectedIds()
+                .contains("file/csp-split-fixture")))
+            throw new AssertionError("Intersecting geometry fixture pack did not load");
+        SodiumQuadTrace.phase(SodiumQuadTrace.Phase.SPLIT);
+        server.runCommand("setblock 2 83 1 minecraft:purple_stained_glass");
+        server.runCommand("setblock 5 83 1 minecraft:purple_stained_glass");
+        try {
+            context.waitFor(client -> SodiumQuadTrace.indexedSample() != null, 180);
+            LoggerFactory.getLogger("client_side_portals_test").info("Sodium split and local index provenance: {}",
+                    SodiumQuadTrace.indexedSample());
+        } finally {
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Sodium split-stage counters: {}", SodiumQuadTrace.splitCounters());
+            SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
+            server.runCommand("setblock 2 83 1 minecraft:air");
+            server.runCommand("setblock 5 83 1 minecraft:air");
+        }
     }
 
     private static void verifyQuadProvenance(ClientGameTestContext context, SodiumQuadTrace.Phase phase,

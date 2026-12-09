@@ -151,6 +151,8 @@ tasks.named('runClientGameTest', JavaExec) {
             systemProperty 'clientSidePortals.irisNetherFixtureOnly', 'true'
         if (providers.gradleProperty('portalSodiumQuadProvenance').isPresent())
             systemProperty 'clientSidePortals.measureSodiumQuadProvenance', 'true'
+        if (providers.gradleProperty('portalSodiumSplitLineage').isPresent())
+            systemProperty 'clientSidePortals.measureSodiumSplitLineage', 'true'
         if (providers.gradleProperty('portalIrisShadowDiagnostic').isPresent())
             systemProperty 'clientSidePortals.irisShadowDiagnostic', 'true'
     }
