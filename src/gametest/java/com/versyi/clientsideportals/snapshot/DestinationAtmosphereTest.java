@@ -7,14 +7,21 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.attribute.SpatialAttributeInterpolator;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.MoonPhase;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -22,6 +29,7 @@ import org.joml.Vector3f;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -149,8 +157,111 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Detached GPU atmosphere passed: near={} far={} sky={} End texture={} colors",
                     "%x".formatted(near), "%x".formatted(far), "%x".formatted(zenith), colors.size());
+            verifyRoofLighting(context, game.getServer());
         }
     }
+
+    // This is vanilla/Sodium skylight occlusion and positional light propagation, not
+    // a shader-pack shadow-map test. Identical solid floor tiles expose both errors.
+    private static void verifyRoofLighting(ClientGameTestContext context, TestServerContext server) {
+        ChunkPos chunk = context.computeOnClient(client -> client.player.chunkPosition());
+        BlockPos middle = chunk.getMiddleBlockPosition(194);
+        var westFloor = middle.offset(-3, -1, 0);
+        var eastFloor = middle.offset(3, -1, 0);
+        var westLamp = middle.offset(-4, 1, -2);
+        var eastLamp = middle.offset(4, 1, -2);
+        var sky = middle.above(5); // Above the same solid roof.
+        var opening = new PortalOpening("minecraft:overworld", middle.offset(-1, 0, 7), Direction.Axis.X, 2, 3);
+        server.runCommand("fill " + coords(middle.offset(-6, -1, -5)) + " "
+                + coords(middle.offset(6, 4, 5)) + " minecraft:white_concrete hollow");
+        var portal = opening.corner();
+        server.runCommand("fill " + coords(portal.offset(-1, -1, 0)) + " "
+                + coords(portal.offset(2, 3, 0)) + " minecraft:obsidian");
+        server.runCommand("fill " + coords(portal) + " "
+                + coords(portal.offset(1, 2, 0)) + " minecraft:nether_portal[axis=x]");
+        server.runCommand("time set noon");
+        server.runCommand("weather clear");
+        server.runCommand("setblock " + coords(westLamp) + " minecraft:glowstone");
+        int[] west = sampleLitRoom(context, chunk, opening, westFloor, eastFloor, sky, westLamp, eastLamp, 6000);
+        server.runCommand("setblock " + coords(westLamp) + " minecraft:air");
+        server.runCommand("setblock " + coords(eastLamp) + " minecraft:glowstone");
+        int[] east = sampleLitRoom(context, chunk, opening, westFloor, eastFloor, sky, eastLamp, westLamp, 6000);
+        if (west[0] <= west[1] + 12 || east[1] <= east[0] + 12)
+            throw new AssertionError("Rendered floor did not change sides with the light: west="
+                    + java.util.Arrays.toString(west) + ", east=" + java.util.Arrays.toString(east));
+        server.runCommand("time set midnight");
+        int[] night = sampleLitRoom(context, chunk, opening, westFloor, eastFloor, sky, eastLamp, westLamp, 18000);
+        if (east[2] <= night[2] + 22 || Math.abs(east[1] - night[1]) > 12)
+            throw new AssertionError("Clock did not dim the exposed roof while the lamp held its covered tile: noon="
+                    + java.util.Arrays.toString(east) + ", midnight=" + java.util.Arrays.toString(night));
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Native skylight matched above/beneath a roof, and moving block light inverted detached floor brightness: "
+                        + "west lamp [{}, {}], east lamp [{}, {}], exposed roof noon/midnight [{}, {}]",
+                west[0], west[1], east[0], east[1], east[2], night[2]);
+    }
+
+    private static int[] sampleLitRoom(ClientGameTestContext context, ChunkPos chunk, PortalOpening opening,
+                                       BlockPos west, BlockPos east, BlockPos sky, BlockPos lamp, BlockPos unlit, long clockPhase) {
+        var near = lamp.getX() < unlit.getX() ? west.above() : east.above();
+        var far = near.equals(west.above()) ? east.above() : west.above();
+        var whiteConcrete = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("white_concrete"));
+        context.waitFor(client -> client.level.getBlockState(opening.corner()).is(Blocks.NETHER_PORTAL)
+                && client.level.getBlockState(west).is(whiteConcrete)
+                && client.level.getBlockState(east).is(whiteConcrete)
+                && client.level.getBlockState(lamp).is(Blocks.GLOWSTONE)
+                && client.level.getBlockState(unlit).isAir()
+                && Math.abs(Math.floorMod(client.level.getOverworldClockTime(), 24000) - clockPhase) < 700
+                && liveLight(client, sky, LightLayer.SKY) == 15
+                && liveLight(client, near, LightLayer.SKY) == 0
+                && liveLight(client, far, LightLayer.SKY) == 0
+                && liveLight(client, near, LightLayer.BLOCK) >= liveLight(client, far, LightLayer.BLOCK) + 5, 150);
+        var probes = List.of(west.above(), east.above(), sky);
+        var nativeSample = context.computeOnClient(client -> {
+            try {
+                var snap = NetherSnapshots.capture(client.level, chunk, Vec3.atCenterOf(opening.corner()), 1);
+                var light = probes.stream().flatMap(pos -> java.util.stream.Stream.of(
+                        liveLight(client, pos, LightLayer.SKY), liveLight(client, pos, LightLayer.BLOCK))).toList();
+                return new RoofSample(SnapshotRegion.fromCapture(opening, snap), light);
+            } catch (IOException failure) {
+                throw new AssertionError("Could not use the real saved light fixture", failure);
+            }
+        });
+        var rebuilt = SnapshotBlockLight.rebuild(nativeSample.snapshot());
+        List<Integer> detached = probes.stream().flatMap(pos -> java.util.stream.Stream.of(
+                rebuilt.at(pos, LightLayer.SKY).orElseThrow(), rebuilt.at(pos, LightLayer.BLOCK).orElseThrow())).toList();
+        if (!detached.equals(nativeSample.liveLight()))
+            throw new AssertionError("Saved roof and positional light differ from Minecraft: live="
+                    + nativeSample.liveLight() + ", detached=" + detached);
+        var left = new CompletableFuture<int[]>();
+        var right = new CompletableFuture<int[]>();
+        var open = new CompletableFuture<int[]>();
+        context.runOnClient(client -> PreviewMeshProbe.compile(client, client.level, nativeSample.snapshot(), rebuilt, mesh -> {
+            var solid = mesh.renderedLayers.get(ChunkSectionLayer.SOLID);
+            if (solid == null) throw new AssertionError("Solid floor was not compiled");
+            for (var sample : List.of(new RoofPixel(west, left), new RoofPixel(east, right), new RoofPixel(sky.below(), open))) {
+                BlockPos block = sample.position();
+                var eye = new Vec3((block.getX() & 15) + 0.5, (block.getY() & 15) + 3.5, (block.getZ() & 15) + 0.5);
+                var projection = new Matrix4f().perspective(0.9f, 1, 32, 0.1f, true)
+                        .lookAlong(0, -1, 0, 0, 0, -1).translate((float) -eye.x, (float) -eye.y, (float) -eye.z);
+                var target = new PreviewTarget(64, 64, nativeSample.snapshot().lighting());
+                target.draw(client, List.of(solid), null, null, projection, new Vector4f(0, 0, 0, 1), eye);
+                read(target, sample.readback());
+            }
+        }));
+        context.waitFor(client -> left.isDone() && right.isDone() && open.isDone(), 120);
+        return new int[] {red(left.join()[32 * 64 + 32]), red(right.join()[32 * 64 + 32]), red(open.join()[32 * 64 + 32])};
+    }
+
+    private static int liveLight(net.minecraft.client.Minecraft client, BlockPos pos, LightLayer layer) {
+        return client.level.getLightEngine().getLayerListener(layer).getLightValue(pos);
+    }
+
+    private static String coords(BlockPos pos) {
+        return "%d %d %d".formatted(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private record RoofSample(SnapshotRegion snapshot, List<Integer> liveLight) {}
+    private record RoofPixel(BlockPos position, CompletableFuture<int[]> readback) {}
 
     private static void sky(net.minecraft.client.Minecraft client, CompletableFuture<int[]> destination,
                             Vec3 eye, float sun, float moon, MoonPhase phase, float clear, float stars) {
