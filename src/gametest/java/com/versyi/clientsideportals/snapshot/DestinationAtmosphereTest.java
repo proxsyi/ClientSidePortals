@@ -223,7 +223,27 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                 .unwrapKey().orElseThrow().identifier().equals(Identifier.withDefaultNamespace("jungle")), 150);
         var snapshot = context.computeOnClient(client -> {
             try {
-                return SnapshotRegion.fromCapture(opening, NetherSnapshots.capture(client.level, chunk, Vec3.atCenterOf(middle), 1));
+                var captured = NetherSnapshots.capture(client.level, chunk, Vec3.atCenterOf(middle), 1);
+                var viewer = new PortalOpening("minecraft:the_nether", opening.corner(), opening.axis(),
+                        opening.width(), opening.height());
+                var path = java.nio.file.Files.createTempFile("portal-biome-halo", ".nbt");
+                try {
+                    var tag = NetherSnapshots.encodeRegion(captured);
+                    tag.put("viewer", viewer.toTag());
+                    tag.put("destination", opening.toTag());
+                    NbtIo.writeCompressed(tag, path);
+                    var roundTrip = SnapshotRegion.read(path, viewer, captured.codec());
+                    var immediate = SnapshotRegion.fromCapture(opening, captured);
+                    var neighboringAir = middle.offset(8, -2, 0);
+                    if (immediate.biomeAt(neighboringAir) == null
+                            || !immediate.biomeAt(neighboringAir).equals(roundTrip.biomeAt(neighboringAir))
+                            || roundTrip.sectionCount() != captured.sections().size()) {
+                        throw new AssertionError("Biome halo was lost or treated as render geometry");
+                    }
+                    return roundTrip;
+                } finally {
+                    java.nio.file.Files.deleteIfExists(path);
+                }
             } catch (IOException failure) {
                 throw new AssertionError("Could not capture the mixed-biome fixture", failure);
             }
