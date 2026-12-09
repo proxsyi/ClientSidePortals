@@ -117,8 +117,11 @@ public final class PortalTexts {
         } finally {
             pose.popPose();
         }
-        if (geometry.overflow) return false;
-        if (!geometry.runs.isEmpty()) current.text.add(new HostLabel(state.distanceToCameraSq, geometry));
+        if (geometry.overflow || current.vertices + geometry.vertices > MAX_VERTICES) return false;
+        if (!geometry.runs.isEmpty()) {
+            current.text.add(new HostLabel(state.distanceToCameraSq, geometry));
+            current.vertices += geometry.vertices;
+        }
         return true;
     }
 
@@ -194,6 +197,7 @@ public final class PortalTexts {
         final ClientLevel level;
         final RenderTarget target;
         final int width, height;
+        int vertices;
         final List<HostLabel> text = new ArrayList<>();
         HostFrame(ClientLevel level, RenderTarget target) {
             this.level = level;
@@ -221,7 +225,7 @@ public final class PortalTexts {
             Font.PreparedText prepared = font.prepareText(chars, x, y, color, shadow, false, background);
             prepared.visit(new Font.GlyphVisitor() {
                 @Override public void acceptRenderable(TextRenderable renderable) {
-                    emit(pose, mode, light, renderable);
+                    emit(pose, light, renderable);
                 }
             });
         }
@@ -229,10 +233,10 @@ public final class PortalTexts {
         @Override
         public void submitTextBackground(PoseStack pose, float x0, float y0, float x1, float y1, int color,
                                          Font.DisplayMode mode, int light) {
-            emit(pose, mode, light, font.prepareBackground(x0, y0, x1, y1, color));
+            emit(pose, light, font.prepareBackground(x0, y0, x1, y1, color));
         }
 
-        private void emit(PoseStack pose, Font.DisplayMode mode, int light, TextRenderable renderable) {
+        private void emit(PoseStack pose, int light, TextRenderable renderable) {
             if (overflow) return;
             var texture = renderable.textureView();
             if (texture == null) return;
@@ -292,13 +296,13 @@ public final class PortalTexts {
             }
             draws.add(new Draw(run.texture, buffer, size));
         }
-        var normal = RenderSystem.getCompiledPipeline(COLOR);
-        var mono = RenderSystem.getCompiledPipeline(MONOCHROME);
+        var colorPipeline = RenderSystem.getCompiledPipeline(COLOR);
+        var monoPipeline = RenderSystem.getCompiledPipeline(MONOCHROME);
         var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         try (var pass = encoder.createRenderPass(() -> "Portal display text", target.getColorTextureView(),
                 Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
             for (Draw draw : draws) {
-                pass.setPipeline(draw.texture.texture().getFormat() == GpuFormat.R8_UNORM ? mono : normal);
+                pass.setPipeline(draw.texture.texture().getFormat() == GpuFormat.R8_UNORM ? monoPipeline : colorPipeline);
                 pass.setUniform("TextView", view);
                 pass.setUniform("GlyphTexture", draw.texture, sampler);
                 pass.setUniform("TextLightmap", lightmap, sampler);
