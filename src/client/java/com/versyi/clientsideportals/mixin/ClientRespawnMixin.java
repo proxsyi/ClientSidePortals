@@ -48,7 +48,7 @@ abstract class ClientRespawnMixin {
                         && Math.abs(Mth.wrapDegrees(predicted.yaw() - authoritative.yaw())) <= 35
                         && Math.abs(predicted.pitch() - authoritative.pitch()) <= 30;
                 PortalTransitions.commitInstant(destination,
-                        sameLink ? PreviewMeshProbe.preparedNetherFrame(client, authoritative, true) : null, authoritative);
+                        sameLink ? PreviewMeshProbe.preparedNetherFrame(client, authoritative) : null, authoritative);
             } else if (commit != null && (PreviewMeshProbe.preparedLocalCrossing(client) || predicted != null)) {
                 PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client, predicted), predicted);
             }

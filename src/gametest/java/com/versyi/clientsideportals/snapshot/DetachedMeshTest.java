@@ -408,7 +408,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 .resolve("client-side-portals"));
         try {
             Files.createDirectories(cache);
-            NbtIo.writeCompressed(encoded, NetherSnapshots.fileFor(cache, portal));
+            NbtIo.writeCompressed(rotated ? encoded : withOppositeMarker(encoded), NetherSnapshots.fileFor(cache, portal));
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
@@ -418,11 +418,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         }
         server.runCommand("fill -1 80 0 2 84 0 minecraft:air");
         try {
-            context.waitFor(client -> PreviewSession.meshedSectionCount() == 2
+            context.waitFor(client -> PreviewSession.meshedSectionCount() >= 2
                     && PreviewSession.frameCount() > initialFrames + 2, 200);
             context.waitTicks(8);
-            if (context.computeOnClient(client -> PreviewSession.meshedSectionCount()) != 2)
-                throw new AssertionError("Preview meshed a section outside the aperture look-ahead");
+            if (context.computeOnClient(client -> PreviewSession.lastNativeCompositeIncluded(SectionPos.of(4, 3, 0))))
+                throw new AssertionError("Hidden prefetch geometry leaked outside the visible portal aperture");
             context.runOnClient(client -> readPortalCenter(client, shown));
             context.waitFor(client -> shown.isDone(), 100);
             int changed = 0;
@@ -458,9 +458,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             if (!rotated) {
                 server.runCommand("tp @a 6.0 80 -3.5 40 -7");
-                context.waitFor(client -> client.player.getX() > 5.5 && PreviewSession.meshedSectionCount() >= 3, 18);
-                if (context.computeOnClient(client -> PreviewSession.meshedSectionCount()) != 3)
-                    throw new AssertionError("An unrelated section loaded during the rapid camera shift");
+                context.waitFor(client -> client.player.getX() > 5.5
+                        && PreviewSession.lastNativeCompositeIncluded(SectionPos.of(-2, 3, 1)), 38);
+                if (context.computeOnClient(client -> PreviewSession.lastNativeCompositeIncluded(SectionPos.of(4, 3, 0))))
+                    throw new AssertionError("An unrelated section rendered during the rapid camera shift");
                 var turned = new CompletableFuture<int[]>();
                 context.runOnClient(client -> readPortalCenter(client, turned));
                 context.waitFor(client -> turned.isDone(), 100);
@@ -476,6 +477,27 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 PortalShowcaseCapture.still(context, "nether-rapid-turn");
                 if (redLandmark < 100)
                     throw new AssertionError("Rapid turn did not show the newly visible red landmark: " + redLandmark);
+            }
+            if (!rotated) {
+                var opposite = SectionPos.of(0, 3, -1);
+                // It may already be resident, but must not appear from the front.
+                if (context.computeOnClient(client -> PreviewSession.lastNativeCompositeIncluded(opposite)))
+                    throw new AssertionError("Opposite-face prefetch was drawn through the wrong side");
+                long priorFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+                server.runCommand("tp @a 1.0 80 7.5 180 0");
+                context.waitFor(client -> client.player.getZ() > 7
+                        && PreviewSession.frameCount() > priorFrames
+                        && PreviewSession.lastNativeCompositeIncluded(opposite), 30);
+                var reverse = new CompletableFuture<int[]>();
+                context.runOnClient(client -> readPortalCenter(client, reverse));
+                context.waitFor(client -> reverse.isDone(), 100);
+                long green = java.util.Arrays.stream(reverse.join()).filter(pixel -> {
+                    int r = (pixel >>> 16) & 255, g = (pixel >>> 8) & 255, blue = pixel & 255;
+                    return g > r * 1.3 && g > blue * 1.3;
+                }).count();
+                if (green < 100) throw new AssertionError("Opposite portal face omitted the saved green wall: " + green);
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Opposite portal face revealed the actual full-detail saved green wall ({} pixels)", green);
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -1094,6 +1116,27 @@ public final class DetachedMeshTest implements FabricClientGameTest {
 
     private static Fixture fixture() {
         return fixture(false);
+    }
+
+    private static CompoundTag withOppositeMarker(CompoundTag original) {
+        var fixture = original.copy();
+        var air = Blocks.AIR.defaultBlockState();
+        var strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
+        var states = new PalettedContainer<>(air, strategy);
+        for (int y = 0; y < 9; y++)
+            for (int x = 0; x < 13; x++) states.set(x, y, 15, Blocks.CONCRETE.lime().defaultBlockState());
+        var column = new CompoundTag();
+        column.putInt("x", 0);
+        column.putInt("y", 3);
+        column.putInt("z", -1);
+        var codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);
+        column.put("states", codec.encodeStart(NbtOps.INSTANCE, states).getOrThrow());
+        fixture.getListOrEmpty("sections").add(column);
+        var columns = fixture.getLongArray("loadedColumns").orElseThrow();
+        var extended = java.util.Arrays.copyOf(columns, columns.length + 1);
+        extended[columns.length] = ChunkPos.pack(0, -1);
+        fixture.putLongArray("loadedColumns", extended);
+        return fixture;
     }
 
     private static Fixture fixture(boolean rotated) {

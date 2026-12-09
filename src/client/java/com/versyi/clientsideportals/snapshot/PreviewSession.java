@@ -36,7 +36,11 @@ import java.util.Objects;
 /** Developer-only live pass for bounded captured regions and aligned Nether openings. */
 final class PreviewSession {
     private static final double MAX_DISTANCE = 20;
-    private static final int MAX_RESIDENT_SECTIONS = 192;
+    private static final int MAX_RESIDENT_SECTIONS = 192; // legacy End path
+    private static final int MAX_NATIVE_NETHER_SECTIONS = 640;
+    private static final int NATIVE_IN_FLIGHT = 6;
+    private static final int NATIVE_NEAR_WARM_RADIUS = 2;
+    private static final long NATIVE_UPLOAD_BUDGET_NS = 2_000_000L;
     private static final int MAX_BUILD_BATCH = 3;
     private static final long BUILD_BUDGET_NS = 2_800_000L;
     private static final long MAX_RESIDENT_BYTES = 96L * 1024 * 1024;
@@ -60,7 +64,6 @@ final class PreviewSession {
     private static long candidateChecks;
     private static long sourceSideFrames;
     private static long pendingCoverageFrames;
-    private static long coarseOverworldFrames;
     private static long fineOverworldFrames;
 
     static void register() {
@@ -86,12 +89,7 @@ final class PreviewSession {
                     session.buildNext();
                 } catch (RuntimeException failure) {
                     LoggerFactory.getLogger("client_side_portals").warn("Preview extension disabled after mesh failure", failure);
-                    if (session.overworldView && session.coarse == null) stop();
-                    else {
-                        // Keep the coherent fallback if the optional finer detail fails.
-                        session.awaitingFine = session.coarse != null;
-                        session.finishPlan();
-                    }
+                    stop();
                 }
             }
         });
@@ -110,32 +108,18 @@ final class PreviewSession {
         }
     }
 
-    static java.util.function.Consumer<SnapshotBlockLight> startCoarseOverworld(
-            Minecraft client, ClientLevel level, PortalOpening viewer, SnapshotRegion region,
-            CoarseOverworldTerrain.Prepared prepared) {
+    static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
+                                  SnapshotRegion region, SnapshotBlockLight light) {
+        stop();
         var next = new Active(level, viewer, region.destination(), null, null);
         try {
-            next.coarse = CoarseOverworldTerrain.upload(client, prepared);
-            if (next.coarse.layers().isEmpty()) {
-                next.coarse.close();
-                next.coarse = null;
-            }
-            next.configureSnapshot(client, region);
-            next.awaitingFine = true;
-            stop();
             active = next;
-        } catch (RuntimeException problem) {
-            next.close();
-            throw problem;
-        }
-        return light -> {
-            // Crossings and newly committed captures replace the entire route; a
-            // late completion for an earlier snapshot may never take it back.
-            if (active != next || client.level != level) return;
-            PreviewMeshProbe.compileWithSprites(client, level, region, light, mesh -> next.append(next.anchor, mesh));
             queueNearby(client, region, light);
-            next.awaitingFine = false;
-        };
+            next.pumpNative();
+        } catch (RuntimeException failure) {
+            stop();
+            throw failure;
+        }
     }
 
     static void startEnd(Minecraft client, ClientLevel level, EndPortalPatch opening, SnapshotRegion.EndArrival arrival,
@@ -168,20 +152,23 @@ final class PreviewSession {
         // Keep candidates for the entire capture, not a nearest-N slice. Geometry is compiled
         // only when it is relevant to the aperture (or its hidden look-ahead margin).
         var candidates = region.sectionsNear(root, SnapshotRegion.MAX_SECTIONS);
-        if (candidates.stream().allMatch(root::equals)) return;
+        if (session.viewer == null && candidates.stream().allMatch(root::equals)) return;
         var modelManager = client.getModelManager();
         session.models = modelManager.getBlockStateModelSet();
         session.finishPlan();
-        session.plan = new Plan(candidates,
-                PreviewMeshProbe.terrainCompiler(client),
-                new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
+        if (session.viewer != null) {
+            session.nativeMesher = PreviewMeshProbe.nativeMesher(client, session.level, region, light);
+            session.plan = new Plan(candidates, null, null, null);
+        } else {
+            session.plan = new Plan(candidates, PreviewMeshProbe.terrainCompiler(client),
+                    new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
+        }
     }
 
     static boolean hidePortalOutline(BlockPos selected) {
         Active current = active;
         return current != null && current.viewer != null && current.viewer.contains(selected) && current.hasTerrain()
-                && (current.overworldView ? current.coarse != null || current.lastOverworldComplete
-                        : current.plan == null || current.firstViewShown || current.coverageLimited)
+                && (current.plan == null || current.lastNativeComplete)
                 && current.level.getBlockState(selected).is(Blocks.NETHER_PORTAL)
                 && (current.lastTraversal == null || current.lastTraversal.reveal() < 1);
     }
@@ -213,11 +200,6 @@ final class PreviewSession {
     }
 
     static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
-        return preparedNetherFrame(client, landing, false);
-    }
-
-    static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing,
-                                                                      boolean allowCoarse) {
         Active current = active;
         if (current == null || current.level != client.level || current.viewer == null || current.target == null
                 || current.lastProjection == null || landing == null || client.player == null
@@ -238,14 +220,8 @@ final class PreviewSession {
         // The landing camera can see uncached sides of the opening, particularly
         // when facing back out of the Nether. Do not freeze a partially populated
         // Overworld frame; the existing transition veil remains safe without it.
-        boolean fineForeground = !current.overworldView || !current.awaitingFine
-                && current.hasLandingForeground(clip, bounds, eye, distance, plane);
-        List<PreviewTarget.Layer> layers = fineForeground
+        List<PreviewTarget.Layer> layers = current.hasLandingForeground(clip, bounds, eye, distance, plane)
                 ? current.select(clip, bounds, eye, distance, plane) : List.of();
-        if (layers.isEmpty() && allowCoarse && current.coarse != null
-                && current.hasCoarseLandingCoverage(landing.position(), landing.yaw())) {
-            layers = current.coarse.layers();
-        }
         if (layers.isEmpty()) return null;
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -290,11 +266,14 @@ final class PreviewSession {
     static long candidateCheckCount() { return candidateChecks; }
     static long sourceSideFrameCount() { return sourceSideFrames; }
     static long pendingCoverageFrameCount() { return pendingCoverageFrames; }
-    static long coarseOverworldFrameCount() { return coarseOverworldFrames; }
     static long fineOverworldFrameCount() { return fineOverworldFrames; }
 
     static boolean lastOverworldCompositeIncluded(SectionPos section) {
-        return active != null && active.lastOverworldSections.contains(section);
+        return lastNativeCompositeIncluded(section);
+    }
+
+    static boolean lastNativeCompositeIncluded(SectionPos section) {
+        return active != null && active.lastNativeSections.contains(section);
     }
 
     static ApertureTraversal.Sample lastTraversal() {
@@ -346,7 +325,10 @@ final class PreviewSession {
         Vec3 position = camera.pos;
         PortalOpening local = session.viewer;
         Vec3 center = NetherViewTransform.center(local);
-        if (position.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE) return;
+        if (position.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE) {
+            session.predictTurn(Minecraft.getInstance(), position, camera.projectionMatrix);
+            return;
+        }
         boolean normalZ = local.axis() == Direction.Axis.X;
         double signed = normalZ ? position.z - center.z : position.x - center.x;
         // Teleports and discontinuous camera jumps are not physical traversal.
@@ -355,7 +337,7 @@ final class PreviewSession {
         if (session.lastNetherCamera != null && session.lastNetherCamera.distanceToSqr(position) > 1.0)
             session.traversal.reset();
         session.lastNetherCamera = position;
-        var crossing = session.traversal.sample(signed, withinOpening(local, position));
+        var crossing = session.traversal.sample(local, position, signed);
         if (crossing.entrySide() != 0 && crossing.reveal() > 0
                 && com.versyi.clientsideportals.transition.LocalPortalCommit.instantPending(Minecraft.getInstance())) {
             crossing = new ApertureTraversal.Sample(crossing.entrySide(), 0);
@@ -409,13 +391,16 @@ final class PreviewSession {
         }
         long start = PreviewTiming.start();
         try {
-            var layers = session.select(clip, ApertureSectionCull.fromMask(common, points),
-                    localEye, Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
+            session.turnView = null;
+            var bounds = ApertureSectionCull.fromMask(common, points);
+            var layers = session.select(clip, bounds, localEye, Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
+            session.pumpNative();
+            if (session.geometryChanged)
+                layers = session.select(clip, bounds, localEye, Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
             if ((layers.isEmpty() && !session.hasTerrain()) || !session.readyToComposite()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            var coherentLayers = session.drawingCoarse ? session.coarse.layers() : layers;
-            session.terrain(Minecraft.getInstance(), encoder, coherentLayers, clip, plane, localEye, common, points);
+            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points);
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal());
             if (session.unequal())
                 PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
@@ -429,15 +414,8 @@ final class PreviewSession {
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
-            if (session.overworldView) {
-                if (session.drawingCoarse) {
-                    coarseOverworldFrames++;
-                    session.lastOverworldSections = Set.of();
-                } else {
-                    fineOverworldFrames++;
-                    session.lastOverworldSections = session.selectedOverworldSections;
-                }
-            }
+            session.lastNativeSections = session.selectedNativeSections;
+            if (session.overworldView) fineOverworldFrames++;
             frames++;
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("Preview prototype disabled after render error", failure);
@@ -603,12 +581,15 @@ final class PreviewSession {
         long geometryRevision;
         long verifiedCoverageRevision = -1;
         Selection verifiedCoverageView;
-        boolean lastOverworldComplete;
-        CoarseOverworldTerrain.Uploaded coarse;
-        boolean awaitingFine;
-        boolean drawingCoarse;
-        Set<SectionPos> selectedOverworldSections = Set.of();
-        Set<SectionPos> lastOverworldSections = Set.of();
+        boolean lastNativeComplete;
+        PreviewMeshProbe.NativeMesher nativeMesher;
+        final LinkedHashMap<SectionPos, java.util.concurrent.CompletableFuture<PreviewMeshProbe.NativeMesh>>
+                pendingNative = new LinkedHashMap<>();
+        final Set<SectionPos> rejectedNative = new java.util.HashSet<>();
+        Selection exhaustedNativePlan;
+        boolean finishedNativePlan;
+        Set<SectionPos> selectedNativeSections = Set.of();
+        Set<SectionPos> lastNativeSections = Set.of();
         Selection view;
         int ticksWithoutView;
         long lastVisibleNs;
@@ -704,7 +685,7 @@ final class PreviewSession {
         }
 
         boolean hasTerrain() {
-            return coarse != null || resident.values().stream().anyMatch(section -> !section.layers.isEmpty());
+            return gpuResidentCount != 0;
         }
 
         void append(SectionPos section, PreviewAnimatedSprites.Compiled compiled) {
@@ -755,8 +736,7 @@ final class PreviewSession {
             lastVisibleNs = System.nanoTime();
             if (!changed && !geometryChanged) return visible;
             if (changed) {
-                float warmMargin = overworldView ? (movingNearby ? OVERWORLD_MOVING_WARM_MARGIN : OVERWORLD_WARM_MARGIN)
-                        : movingNearby ? 0.38f : 0.23f;
+                float warmMargin = movingNearby ? OVERWORLD_MOVING_WARM_MARGIN : OVERWORLD_WARM_MARGIN;
                 view = new Selection(clip, bounds, x, z, dist, new Vector4f(exit),
                         ApertureSectionCull.compile(clip, bounds),
                         ApertureSectionCull.compile(clip, bounds.expand(warmMargin)));
@@ -765,7 +745,7 @@ final class PreviewSession {
                 if (scanView == null || scanEye.distanceToSqr(eye) > STREAM_REPRIORITIZE_SQ
                         || scanView.chunkX != x || scanView.chunkZ != z || scanView.distance != dist
                         || !scanView.exit.equals(exit) || previousMargin != movingNearby
-                        || overworldView && materiallyTurned(scanView.clip, clip)
+                        || materiallyTurned(scanView.clip, clip)
                         || Math.abs(scanView.bounds.left() - bounds.left()) > 0.08f
                         || Math.abs(scanView.bounds.right() - bounds.right()) > 0.08f
                         || Math.abs(scanView.bounds.bottom() - bounds.bottom()) > 0.08f
@@ -775,10 +755,11 @@ final class PreviewSession {
                     lookingAhead = false;
                     scannedWithoutCandidate = 0;
                     coverageLimited = false;
+                    rejectedNative.clear();
                 }
             }
             var selected = new ArrayList<PreviewTarget.Layer>();
-            var selectedSections = overworldView ? new LinkedHashSet<SectionPos>() : null;
+            var selectedSections = viewer != null ? new LinkedHashSet<SectionPos>() : null;
             var sprites = new LinkedHashSet<Identifier>();
             for (var entry : resident.entrySet()) {
                 if (!view.includes(anchor, entry.getKey(), false)) continue;
@@ -788,7 +769,7 @@ final class PreviewSession {
             }
             visibleSprites = Set.copyOf(sprites);
             visible = List.copyOf(selected);
-            if (selectedSections != null) selectedOverworldSections = Set.copyOf(selectedSections);
+            if (selectedSections != null) selectedNativeSections = Set.copyOf(selectedSections);
             geometryChanged = false;
             return visible;
         }
@@ -803,9 +784,10 @@ final class PreviewSession {
         }
 
         void predictTurn(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection) {
-            if (view != null || plan == null || warmed >= MAX_WARM_SECTIONS || viewer == null) return;
+            if (plan == null || viewer == null) return;
             Vec3 fromCenter = sourceEye.subtract(NetherViewTransform.center(viewer));
-            if (fromCenter.lengthSqr() > 8 * 8 || turnEye != null && sourceEye.distanceToSqr(turnEye) < 0.04) return;
+            if (fromCenter.lengthSqr() > 32 * 32
+                    || turnView != null && turnEye != null && sourceEye.distanceToSqr(turnEye) < 0.04) return;
             boolean normalZ = viewer.axis() == Direction.Axis.X;
             double signed = normalZ ? fromCenter.z : fromCenter.x;
             if (Math.abs(signed) < 0.3) return; // avoid prewarming an ambiguous side inside the film
@@ -831,24 +813,6 @@ final class PreviewSession {
             warmExhausted = false;
         }
 
-        private boolean hasCoarseLandingCoverage(Vec3 position, float yaw) {
-            if (snapshotForDisplay == null || position.y < snapshotForDisplay.minBlockY()
-                    || position.y >= snapshotForDisplay.minBlockY() + snapshotForDisplay.height()) return false;
-            Vec3 forward = Vec3.directionFromRotation(0, yaw);
-            Vec3 right = new Vec3(-forward.z, 0, forward.x);
-            // The already displayed fallback is a real capture, but never show
-            // it full-screen if this landing faces outside saved near columns.
-            Set<Long> columns = snapshotForDisplay.columns();
-            for (int z = 0; z <= 8; z += 4) {
-                for (int x = -3; x <= 3; x += 3) {
-                    var sample = position.add(forward.scale(z)).add(right.scale(x));
-                    int sx = SectionPos.posToSectionCoord(sample.x), sz = SectionPos.posToSectionCoord(sample.z);
-                    if (!columns.contains(net.minecraft.world.level.ChunkPos.pack(sx, sz))) return false;
-                }
-            }
-            return true;
-        }
-
         private boolean hasLandingForeground(Matrix4f clip, ApertureSectionCull.Bounds bounds, Vec3 eye,
                                              int distance, Vector4f exit) {
             if (plan == null) return true;
@@ -871,11 +835,11 @@ final class PreviewSession {
             return true;
         }
 
-        private boolean hasCompleteOverworldAperture() {
-            if (plan == null) return lastOverworldComplete = true;
+        private boolean hasCompleteNativeAperture() {
+            if (plan == null) return lastNativeComplete = true;
             if (verifiedCoverageView == view && verifiedCoverageRevision == geometryRevision) {
-                if (!lastOverworldComplete) pendingCoverageFrames++;
-                return lastOverworldComplete;
+                if (!lastNativeComplete) pendingCoverageFrames++;
+                return lastNativeComplete;
             }
             verifiedCoverageView = view;
             verifiedCoverageRevision = geometryRevision;
@@ -891,20 +855,13 @@ final class PreviewSession {
                     }
                 }
             }
-            lastOverworldComplete = blockingSection == null;
-            if (!lastOverworldComplete) pendingCoverageFrames++;
-            return lastOverworldComplete;
+            lastNativeComplete = blockingSection == null;
+            if (!lastNativeComplete) pendingCoverageFrames++;
+            return lastNativeComplete;
         }
 
         boolean readyToComposite() {
-            if (overworldView) {
-                if (awaitingFine) {
-                    lastOverworldComplete = false;
-                    pendingCoverageFrames++;
-                } else hasCompleteOverworldAperture();
-                drawingCoarse = !lastOverworldComplete && coarse != null;
-                return drawingCoarse || lastOverworldComplete;
-            }
+            if (viewer != null) return hasCompleteNativeAperture();
             if (firstViewShown || plan == null) return true;
             if (coverageLimited) {
                 firstViewShown = true;
@@ -943,7 +900,102 @@ final class PreviewSession {
             return true;
         }
 
+        // Preparation runs off the render thread. Submit visible sections first,
+        // then the hidden margin and nearby geometry on either face, including when
+        // the player is rounding the frame and the old aperture is off-screen.
+        void pumpNative() {
+            if (nativeMesher == null || plan == null) return;
+            long deadline = System.nanoTime() + NATIVE_UPLOAD_BUDGET_NS;
+            var ready = pendingNative.entrySet().iterator();
+            while (ready.hasNext() && System.nanoTime() < deadline) {
+                var entry = ready.next();
+                if (!entry.getValue().isDone()) continue;
+                SectionPos section = entry.getKey();
+                var future = entry.getValue();
+                ready.remove();
+                try (var mesh = future.join()) {
+                    PreviewTiming.sectionDuration(mesh.compileNanos());
+                    if (reserveNative(section, mesh.compiled())) append(section, mesh.compiled());
+                    else rejectedNative.add(section);
+                }
+            }
+            if (pendingNative.size() >= NATIVE_IN_FLIGHT) return;
+            var priority = turnView == null ? scanView : turnView;
+            // A precise frame can need an extra section even while inside the
+            // stable prefetch selection. Prioritize its missing proof first.
+            if (turnView == null && view != null && blockingSection != null && !resident.containsKey(blockingSection)
+                    && !pendingNative.containsKey(blockingSection) && !rejectedNative.contains(blockingSection)
+                    && view.includes(anchor, blockingSection, false)) {
+                var needed = nativeMesher.submit(blockingSection);
+                if (needed == null) return;
+                pendingNative.put(blockingSection, needed);
+            }
+            if (finishedNativePlan && exhaustedNativePlan == priority) return;
+            finishedNativePlan = false;
+            for (int pass = 0; pass < 3 && pendingNative.size() < NATIVE_IN_FLIGHT; pass++) {
+                for (SectionPos section : plan.candidates) {
+                    candidateChecks++;
+                    if (resident.containsKey(section) || pendingNative.containsKey(section) || rejectedNative.contains(section))
+                        continue;
+                    boolean wanted = switch (pass) {
+                        case 0 -> priority != null && priority.includes(anchor, section, false);
+                        case 1 -> priority != null && priority.includes(anchor, section, true);
+                        default -> nearEitherFace(section);
+                    };
+                    if (!wanted) continue;
+                    var submitted = nativeMesher.submit(section);
+                    if (submitted == null) return;
+                    pendingNative.put(section, submitted);
+                    if (pendingNative.size() >= NATIVE_IN_FLIGHT) return;
+                }
+            }
+            exhaustedNativePlan = priority;
+            finishedNativePlan = true;
+        }
+
+        private boolean nearEitherFace(SectionPos section) {
+            return Math.abs(anchor.x() - section.x()) <= NATIVE_NEAR_WARM_RADIUS
+                    && Math.abs(anchor.y() - section.y()) <= 2
+                    && Math.abs(anchor.z() - section.z()) <= NATIVE_NEAR_WARM_RADIUS;
+        }
+
+        private boolean reserveNative(SectionPos section, PreviewAnimatedSprites.Compiled candidate) {
+            long bytes = 0;
+            for (var layer : ChunkSectionLayer.values()) {
+                var mesh = candidate.mesh().renderedLayers.get(layer);
+                if (mesh != null && (!layer.translucent() || candidate.mesh().transparencyState != null))
+                    bytes += mesh.vertexBuffer().remaining();
+            }
+            if (bytes == 0) return true;
+            var priority = turnView == null ? view : turnView;
+            boolean visibleNow = priority != null && priority.includes(anchor, section, false);
+            while (gpuResidentCount >= MAX_NATIVE_NETHER_SECTIONS || residentBytes + bytes > MAX_RESIDENT_BYTES) {
+                SectionPos victim = null;
+                for (var entry : resident.entrySet()) {
+                    SectionPos available = entry.getKey();
+                    if (entry.getValue().layers.isEmpty() || available.equals(anchor)
+                            || priority != null && priority.includes(anchor, available, false)) continue;
+                    if (priority == null || !priority.includes(anchor, available, true)) {
+                        if (visibleNow || !nearEitherFace(available)) { victim = available; break; }
+                    }
+                    if (visibleNow && victim == null) victim = available;
+                }
+                if (victim == null) return false;
+                Resident removed = resident.remove(victim);
+                residentBytes -= removed.bytes;
+                gpuResidentCount--;
+                geometryRevision++;
+                geometryChanged = true;
+                RenderSystem.queueFencedTask(removed::close);
+            }
+            return true;
+        }
+
         void buildNext() {
+            if (nativeMesher != null) {
+                pumpNative();
+                return;
+            }
             Plan work = plan;
             Selection selection = view;
             if (work == null) return;
@@ -1062,7 +1114,15 @@ final class PreviewSession {
         void finishPlan() {
             Plan old = plan;
             plan = null;
-            if (old != null) old.buffers.close();
+            if (old != null && old.buffers != null) old.buffers.close();
+            // Completed results carry a privately leased CPU buffer, even if a
+            // portal vanished while work was in progress.
+            pendingNative.values().forEach(future -> future.thenAccept(PreviewMeshProbe.NativeMesh::close));
+            pendingNative.clear();
+            rejectedNative.clear();
+            finishedNativePlan = false;
+            exhaustedNativePlan = null;
+            nativeMesher = null;
         }
 
         void tickProps(Minecraft client) {
@@ -1202,7 +1262,6 @@ final class PreviewSession {
         @Override public void close() {
             finishPlan();
             resident.values().forEach(Resident::close);
-            if (coarse != null) coarse.close();
             if (target != null) target.close();
         }
     }

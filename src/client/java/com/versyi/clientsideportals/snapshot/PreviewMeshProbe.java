@@ -47,11 +47,6 @@ public final class PreviewMeshProbe {
         return PreviewSession.preparedNetherFrame(client, landing);
     }
 
-    public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing,
-                                                                               boolean allowCoarse) {
-        return PreviewSession.preparedNetherFrame(client, landing, allowCoarse);
-    }
-
     public static void register() {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
         PreviewTarget.register();
@@ -140,35 +135,134 @@ public final class PreviewMeshProbe {
         return 1;
     }
 
-    // Retain only the running task and the latest waiting capture. Rapidly
-    // switching visible portals cannot queue or retain an unbounded history.
-    private static final java.util.concurrent.ExecutorService RELIGHT =
-            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
-                    new java.util.concurrent.ArrayBlockingQueue<>(1), work -> {
-                        var thread = new Thread(work, "Client Side Portals native detail");
+    private static final int NATIVE_IN_FLIGHT = 6;
+    private static final int NATIVE_WORKERS = Math.clamp(Runtime.getRuntime().availableProcessors() / 3, 1, 3);
+    // In-flight includes completed CPU buffers awaiting upload. Without this
+    // extra bound a slow render thread could accumulate entire native packs.
+    private static final java.util.concurrent.Semaphore NATIVE_SLOTS =
+            new java.util.concurrent.Semaphore(NATIVE_IN_FLIGHT);
+    private static final java.util.concurrent.ArrayBlockingQueue<SectionBufferBuilderPack> NATIVE_BUFFERS =
+            new java.util.concurrent.ArrayBlockingQueue<>(NATIVE_IN_FLIGHT);
+    private static final java.util.concurrent.ExecutorService NATIVE_MESH_WORKERS =
+            new java.util.concurrent.ThreadPoolExecutor(NATIVE_WORKERS, NATIVE_WORKERS,
+                    0, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(NATIVE_IN_FLIGHT), work -> {
+                        var thread = new Thread(work, "Client Side Portals native mesh");
                         thread.setDaemon(true);
+                        thread.setPriority(Thread.NORM_PRIORITY - 1);
                         return thread;
-                    }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+                    });
 
-    static void startOverworldPreview(Minecraft client, ClientLevel level, PortalOpening viewer, SnapshotRegion region,
-                                      CoarseOverworldTerrain.Prepared prepared,
-                                      java.util.function.BooleanSupplier stillCurrent) {
-        var install = PreviewSession.startCoarseOverworld(client, level, viewer, region, prepared);
-        // Coarse terrain is already available here. Rebuilding native light across
-        // the capture cannot put the first world frame behind the fine mesh work.
-        CompletableFuture.supplyAsync(() -> SnapshotBlockLight.rebuild(region), RELIGHT)
-                .whenComplete((light, failure) -> client.execute(() -> {
-                    if (failure != null) {
-                        LOGGER.warn("Detached native light unavailable; retaining coarse terrain", failure);
-                        return;
-                    }
-                    if (!stillCurrent.getAsBoolean()) return;
+    static NativeMesher nativeMesher(Minecraft client, ClientLevel level, SnapshotRegion region,
+                                     SnapshotBlockLight light) {
+        return new NativeMesher(client, level, region, light, terrainCompiler(client),
+                client.getModelManager().getBlockStateModelSet());
+    }
+
+    static final class NativeMesher {
+        private final Minecraft client;
+        private final ClientLevel level;
+        private final SnapshotRegion region;
+        private final SnapshotBlockLight light;
+        private final SectionCompiler compiler;
+        private final net.minecraft.client.renderer.block.BlockStateModelSet models;
+
+        private NativeMesher(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light,
+                             SectionCompiler compiler, net.minecraft.client.renderer.block.BlockStateModelSet models) {
+            this.client = client;
+            this.level = level;
+            this.region = region;
+            this.light = light;
+            this.compiler = compiler;
+            this.models = models;
+        }
+
+        /**
+         * Submit from the client thread. Null is normal backpressure, not a failed chunk.
+         * Only the client/render thread may upload; either thread may discard/close.
+         */
+        CompletableFuture<NativeMesh> submit(SectionPos section) {
+            if (!client.isSameThread()) throw new IllegalStateException("Portal mesh submission needs the client thread");
+            if (!NATIVE_SLOTS.tryAcquire()) return null;
+            try {
+                // The wrapper has its own biome-resolution cache. Capture its
+                // live level metadata here; worker getters only read the detached
+                // palettes and the fully propagated, now immutable light maps.
+                var input = new DetachedSectionRegion(level, region, light);
+                var future = new CompletableFuture<NativeMesh>();
+                NATIVE_MESH_WORKERS.execute(() -> build(section, input, future));
+                return future;
+            } catch (java.util.concurrent.RejectedExecutionException saturated) {
+                NATIVE_SLOTS.release();
+                return null;
+            } catch (RuntimeException | Error failure) {
+                NATIVE_SLOTS.release();
+                throw failure;
+            }
+        }
+
+        private void build(SectionPos section, DetachedSectionRegion input, CompletableFuture<NativeMesh> future) {
+            SectionBufferBuilderPack leased = null;
+            boolean transferred = false;
+            try {
+                if (future.isCancelled()) return;
+                leased = NATIVE_BUFFERS.poll();
+                if (leased == null) leased = new SectionBufferBuilderPack();
+                var buffers = leased;
+                // SectionCompiler's immutable model/configuration references also
+                // serve vanilla parallel rebuilds; randomness, builders, output,
+                // and sprite tracking are local to this task.
+                long started = System.nanoTime();
+                var result = PreviewAnimatedSprites.capture(models, input, section,
+                        () -> compiler.compile(section, input, VertexSorting.DISTANCE_TO_ORIGIN, buffers));
+                var mesh = new NativeMesh(result, leased, System.nanoTime() - started);
+                transferred = true;
+                if (!future.complete(mesh)) mesh.close();
+            } catch (RuntimeException | Error failure) {
+                future.completeExceptionally(failure);
+                if (failure instanceof VirtualMachineError fatal) throw fatal;
+            } finally {
+                if (!transferred) {
                     try {
-                        install.accept(light);
-                    } catch (RuntimeException problem) {
-                        LOGGER.warn("Detached native detail unavailable; retaining coarse terrain", problem);
+                        if (leased != null) leased.close();
+                    } finally {
+                        NATIVE_SLOTS.release();
                     }
-                }));
+                }
+            }
+        }
+    }
+
+    static final class NativeMesh implements AutoCloseable {
+        private final PreviewAnimatedSprites.Compiled compiled;
+        private final SectionBufferBuilderPack buffers;
+        private final long compileNanos;
+        private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+
+        private NativeMesh(PreviewAnimatedSprites.Compiled compiled, SectionBufferBuilderPack buffers, long compileNanos) {
+            this.compiled = compiled;
+            this.buffers = buffers;
+            this.compileNanos = compileNanos;
+        }
+
+        PreviewAnimatedSprites.Compiled compiled() { return compiled; }
+        long compileNanos() { return compileNanos; }
+
+        @Override public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            boolean pooled = false;
+            try {
+                compiled.mesh().release();
+                buffers.clearAll();
+                pooled = NATIVE_BUFFERS.offer(buffers);
+            } finally {
+                try {
+                    if (!pooled) buffers.close();
+                } finally {
+                    NATIVE_SLOTS.release();
+                }
+            }
+        }
     }
 
     static MeshStats compile(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light) {

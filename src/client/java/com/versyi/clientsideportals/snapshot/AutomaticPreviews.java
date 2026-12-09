@@ -24,7 +24,7 @@ import java.util.concurrent.Executors;
 /** Finds a visible loaded portal in the local world and lazily prepares its confirmed cache. */
 final class AutomaticPreviews {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
-    private static final double DISTANCE = 20;
+    private static final double DISTANCE = 32; // Start exact preparation before the 20-block draw range.
     private static final double NEARBY_WARMUP = 5;
     private static final RayHit OCCLUDED = new RayHit(null, null);
     private static final float[][] SAMPLES = {

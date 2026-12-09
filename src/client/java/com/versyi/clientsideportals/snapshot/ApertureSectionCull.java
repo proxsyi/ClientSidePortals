@@ -72,7 +72,7 @@ final class ApertureSectionCull {
         var w = new Plane(clip.m03(), clip.m13(), clip.m23(), clip.m33());
         var x = new Plane(clip.m00(), clip.m10(), clip.m20(), clip.m30());
         var y = new Plane(clip.m01(), clip.m11(), clip.m21(), clip.m31());
-        var front = w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1);
+        var front = w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1).inflate(MODEL_MARGIN);
         var left = x.scaledDifference(1, w, aperture.left).inflate(MODEL_MARGIN);
         var right = w.scaledDifference(aperture.right, x, 1).inflate(MODEL_MARGIN);
         var bottom = y.scaledDifference(1, w, aperture.bottom).inflate(MODEL_MARGIN);
@@ -123,8 +123,9 @@ final class ApertureSectionCull {
 
     record Bounds(float left, float bottom, float right, float top) {
         Bounds expand(float extra) {
-            return new Bounds(Math.max(-NDC_EDGE, left - extra), Math.max(-NDC_EDGE, bottom - extra),
-                    Math.min(NDC_EDGE, right + extra), Math.min(NDC_EDGE, top + extra));
+            // Draw bounds stay viewport-clamped, but look-ahead may warm past
+            // that edge, especially where a near aperture fills the whole view.
+            return new Bounds(left - extra, bottom - extra, right + extra, top + extra);
         }
 
         private static final Bounds FULL = new Bounds(-1.2f, -1.2f, 1.2f, 1.2f);

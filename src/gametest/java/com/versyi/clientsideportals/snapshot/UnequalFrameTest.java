@@ -125,6 +125,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || PreviewSession.withinOpening(LARGE, new Vec3(8.05, 82, 2.4)))
             throw new AssertionError("Native face pair or horizontal aperture footprint is incorrect");
         verifyInsideSlabNearPlane();
+        verifyDiagonalFrameBypass();
         if (!LARGE.contains(LARGE.corner()) || LARGE.contains(LARGE.corner().above(LARGE.height()))
                 || LARGE.contains(LARGE.corner().north()) || LARGE.contains(LARGE.corner().west()))
             throw new AssertionError("Portal interior permits an edge, frame, or neighboring depth");
@@ -199,6 +200,23 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             throw new AssertionError("Near-plane recovery escaped the lit aperture, slab, or direction of travel");
     }
 
+    private static void verifyDiagonalFrameBypass() {
+        // Both paths end at the same point. The first crosses outside the
+        // frame's horizontal edge; the second crosses through the opening.
+        var orbit = new ApertureTraversal();
+        orbit.sample(LARGE, new Vec3(-0.30, 82, 2.30), -0.20);
+        var bypass = orbit.sample(LARGE, new Vec3(0.05, 82, 2.65), 0.15);
+        if (bypass.entrySide() != 1 || bypass.reveal() != 0
+                || orbit.sample(LARGE, new Vec3(0.12, 82, 2.70), 0.20).entrySide() != 1)
+            throw new AssertionError("A diagonal frame bypass retained the wrong destination half-space");
+        var crossing = new ApertureTraversal();
+        crossing.sample(LARGE, new Vec3(0.30, 82, 2.30), -0.20);
+        var inside = crossing.sample(LARGE, new Vec3(0.05, 82, 2.65), 0.15);
+        if (inside.entrySide() != -1 || inside.reveal() <= 0
+                || crossing.sample(LARGE, new Vec3(0.20, 82, 2.42), -0.08).reveal() != 0)
+            throw new AssertionError("A real diagonal crossing lost its entry side or reverse playback");
+    }
+
     private static void verifyDestinationCull() {
         var exit = new Vector4f(0, 0, 1, -1);
         if (ApertureSectionCull.inFrontOfExit(exit, 0, 0, -32)
@@ -211,6 +229,15 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         var bounds = ApertureSectionCull.fromMask(projection, grazing);
         if (!(bounds.left() > 0.5f && bounds.right() > bounds.left()))
             throw new AssertionError("Grazing view reverted to the full frustum: " + bounds);
+        var filled = ApertureSectionCull.fromMask(projection, java.util.List.of());
+        var warmed = filled.expand(0.4f);
+        if (warmed.right() <= filled.right() || warmed.left() >= filled.left()
+                || warmed.top() <= filled.top() || warmed.bottom() >= filled.bottom())
+            throw new AssertionError("A near aperture lost the look-ahead margin at the viewport edges");
+        var axes = new Matrix4f().perspective(1.0f, 1.0f, 0.1f, 100f, true);
+        var planes = ApertureSectionCull.compile(axes, filled);
+        if (!planes.intersects(0, 0, 0.4f) || planes.intersects(0, 0, 2f))
+            throw new AssertionError("Front culling lost a protruding model or kept a fully behind-camera section");
     }
 
     private static void verifyPropsThroughPortal(ClientGameTestContext context, TestServerContext server) {

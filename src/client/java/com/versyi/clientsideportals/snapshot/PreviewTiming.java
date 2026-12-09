@@ -24,6 +24,8 @@ final class PreviewTiming {
 
     static void draw(long start, boolean decorated) { (decorated ? TIMER.decoratedDraw : TIMER.draw).add(start); }
     static void section(long start) { TIMER.compile.add(start); }
+    // Publish CPU-worker durations here on the client thread, like other samples.
+    static void sectionDuration(long elapsed) { if (TIMER.enabled) TIMER.compile.addDuration(elapsed); }
     static void effect(long start) { TIMER.effect.add(start); }
     static void terrain(long start) { TIMER.terrain.add(start); }
     static void decor(long start) { TIMER.decor.add(start); }
@@ -54,7 +56,11 @@ final class PreviewTiming {
 
         void add(long start) {
             if (start == 0) return;
-            values[(int) (written++ % WINDOW)] = System.nanoTime() - start;
+            addDuration(System.nanoTime() - start);
+        }
+
+        void addDuration(long elapsed) {
+            values[(int) (written++ % WINDOW)] = elapsed;
         }
 
         void clear() { written = 0; }

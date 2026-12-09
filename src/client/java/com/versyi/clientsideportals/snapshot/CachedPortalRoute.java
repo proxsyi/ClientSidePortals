@@ -67,22 +67,9 @@ interface CachedPortalRoute<P> {
         }
 
         static Activation prepare(SnapshotRegion region, PortalOpening opening) {
-            PortalOpening target = region.destination();
-            if (target.dimension().equals("minecraft:overworld")) {
-                var coarse = CoarseOverworldTerrain.prepare(region);
-                return (client, level, stillCurrent) -> {
-                    if (stillCurrent.getAsBoolean())
-                        PreviewMeshProbe.startOverworldPreview(client, level, opening, region, coarse, stillCurrent);
-                };
-            }
             var light = SnapshotBlockLight.rebuild(region);
             return (client, level, stillCurrent) -> {
-                if (!stillCurrent.getAsBoolean()) return;
-                PreviewMeshProbe.compileWithSprites(client, level, region, light, mesh -> {
-                    if (!stillCurrent.getAsBoolean()) return;
-                    PreviewSession.start(level, opening, target, mesh);
-                    PreviewSession.queueNearby(client, region, light);
-                });
+                if (stillCurrent.getAsBoolean()) PreviewSession.startNativeNether(client, level, opening, region, light);
             };
         }
     }
