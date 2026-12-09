@@ -381,11 +381,24 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             if (!rotated) {
                 server.runCommand("tp @a 6.0 80 -3.5 40 -7");
-                context.waitFor(client -> client.player.getX() > 5.5 && PreviewSession.meshedSectionCount() >= 3, 100);
+                context.waitFor(client -> client.player.getX() > 5.5 && PreviewSession.meshedSectionCount() >= 3, 18);
                 if (context.computeOnClient(client -> PreviewSession.meshedSectionCount()) != 3)
                     throw new AssertionError("An unrelated section loaded during the rapid camera shift");
+                var turned = new CompletableFuture<int[]>();
+                context.runOnClient(client -> readPortalCenter(client, turned));
+                context.waitFor(client -> turned.isDone(), 100);
+                int redLandmark = 0;
+                for (int pixel : turned.join()) {
+                    int red = (pixel >>> 16) & 255;
+                    int green = (pixel >>> 8) & 255;
+                    int blue = pixel & 255;
+                    if (red > green * 1.25 && red > blue * 1.10) redLandmark++;
+                }
                 LoggerFactory.getLogger("client_side_portals_test").info(
-                        "Rapid sidestep and turn streamed its newly visible third section without loading the unrelated fourth");
+                        "Rapid sidestep and turn streamed its visible third section (red landmark pixels {})", redLandmark);
+                PortalShowcaseCapture.still(context, "nether-rapid-turn");
+                if (redLandmark < 100)
+                    throw new AssertionError("Rapid turn did not show the newly visible red landmark: " + redLandmark);
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -1028,6 +1041,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         if (!rotated) {
             var onTurn = far.copy();
             onTurn.putInt("x", -2);
+            // The turned fixture centers its ray near the west section's far edge.
+            var landmark = new PalettedContainer<>(air, strategy);
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) landmark.set(x, y, 15, Blocks.CONCRETE.red().defaultBlockState());
+            }
+            onTurn.put("states", codec.encodeStart(NbtOps.INSTANCE, landmark).getOrThrow());
             sections.add(onTurn);
         }
         var tag = new CompoundTag();
