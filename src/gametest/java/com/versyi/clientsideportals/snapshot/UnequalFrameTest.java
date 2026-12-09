@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.serialization.Codec;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -16,6 +17,8 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -39,6 +42,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             game.getConnection().waitForChunksRender();
+            verifySeamPixels(context);
             server.runCommand("execute in minecraft:the_nether run forceload add 0 0");
             context.waitTicks(32);
             server.runCommand("fill -6 81 -9 13 89 8 minecraft:air");
@@ -121,7 +125,12 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         } finally {
             context.runOnClient(client -> AutomaticPreviews.enable(true));
         }
-        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, viewer), 220);
+        long source = context.computeOnClient(client -> PortalSeam.sourceDrawCount());
+        long destination = context.computeOnClient(client -> PortalSeam.destinationDrawCount());
+        long caps = context.computeOnClient(client -> PortalFrameCaps.drawCount());
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, viewer)
+                && PortalSeam.sourceDrawCount() > source && PortalSeam.destinationDrawCount() > destination
+                && PortalFrameCaps.drawCount() > caps, 220);
         context.waitTicks(10);
         context.runOnClient(client -> readCenter(client, active));
         context.waitFor(client -> active.isDone(), 100);
@@ -133,6 +142,43 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Actual {} unequal portal changed {} center pixels in its own {}x{} opening",
                 name, changed, viewer.width(), viewer.height());
+    }
+
+    private static void verifySeamPixels(ClientGameTestContext context) {
+        var result = new CompletableFuture<Integer>();
+        context.runOnClient(client -> {
+            var target = new PreviewTarget(256, 144);
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            encoder.clearColorAndDepthTextures(target.target().getColorTexture(), new Vector4f(0.07f, 0.07f, 0.07f, 1),
+                    target.target().getDepthTexture(), RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+            var model = new Matrix4f().scale(0.55f, 0.47f, 1f).translate(-1, -1.5f, 0);
+            var opening = new PortalOpening("minecraft:the_nether", BlockPos.ZERO, Direction.Axis.X, 2, 3);
+            PortalSeam.draw(encoder, target.target(), model, opening, Vec3.ZERO, 0, 0, false);
+            encoder.submit();
+            Screenshot.takeScreenshot(target.target(), image -> {
+                try (image) {
+                    int plain = image.getPixel(0, 0);
+                    int tinted = 0;
+                    if (image.getPixel(128, 72) == plain && image.getPixel(8, 8) == plain) {
+                        for (int y = 0; y < image.getHeight(); y++) {
+                            for (int x = 0; x < image.getWidth(); x++) {
+                                int color = image.getPixel(x, y);
+                                int r = (color >>> 16) & 255, g = (color >>> 8) & 255, b = color & 255;
+                                if (b > r + 4 && r > g + 4) tinted++;
+                            }
+                        }
+                    }
+                    result.complete(tinted);
+                } finally {
+                    target.close();
+                }
+            });
+        });
+        context.waitFor(client -> result.isDone(), 100);
+        if (result.join() < 100 || result.join() > 6_000)
+            throw new AssertionError("The purple rim must visibly tint the edge without filling the pane: " + result.join());
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Native seam pass colored {} edge GPU pixels without filling the center or outside", result.join());
     }
 
     private static void readCenter(Minecraft client, CompletableFuture<int[]> result) {

@@ -52,6 +52,7 @@ public final class PreviewMeshProbe {
         PreviewTarget.register();
         PortalComposite.register();
         PortalPixelSwirl.register();
+        PortalSeam.register();
         PreviewDrops.register();
         PreviewSession.register();
         AutomaticPreviews.register();

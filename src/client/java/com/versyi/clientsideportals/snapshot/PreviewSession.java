@@ -102,6 +102,7 @@ final class PreviewSession {
                 || session.endArrival != null && session.endArrival.region() != region) return;
         session.decor = region.decor();
         session.chests = PreviewChests.capture(region);
+        if (session.unequal()) session.frameCaps = PortalFrameCaps.capture(region, session.destination);
         SectionPos root = session.anchor;
         // Keep candidates for the entire capture, not a nearest-N slice. Geometry is compiled
         // only when it is relevant to the aperture (or its hidden look-ahead margin).
@@ -285,6 +286,9 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, polygon);
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
+            if (session.unequal())
+                PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
+                        crossing.reveal(), false);
             boolean decorated = PortalPixelSwirl.draw(Minecraft.getInstance(), encoder, host, common, local, position,
                     surfaceBias, sign, crossing.reveal());
             long submit = PreviewTiming.start();
@@ -407,6 +411,7 @@ final class PreviewSession {
         PreviewTarget target;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
         List<PreviewChests.Chest> chests = List.of();
+        List<BlockPos> frameCaps = List.of();
         final TerrainFrameCache terrainCache = new TerrainFrameCache();
         Matrix4f lastProjection;
         Plan plan;
@@ -421,6 +426,10 @@ final class PreviewSession {
             this.anchor = SectionPos.of(destination == null ? endArrival.region().destinationAnchor() : destination.corner());
             this.endBounds = endOpening == null ? null : endOpening.tiles().stream().map(AABB::new)
                     .reduce(AABB::minmax).orElseThrow();
+        }
+
+        boolean unequal() {
+            return viewer != null && (viewer.width() != destination.width() || viewer.height() != destination.height());
         }
 
         boolean hasTerrain() {
@@ -541,6 +550,15 @@ final class PreviewSession {
             long decorations = PreviewTiming.start();
             dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
             PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
+            if (unequal()) {
+                // Behind the detached plane by more than the terrain cut bias, in world-size blocks.
+                double edgeOffset = (plane.x + plane.z) * 0.173;
+                Vec3 localOrigin = sectionOrigin(anchor);
+                PortalFrameCaps.draw(client, encoder, target.target(), destination, frameCaps, localOrigin, clip, plane,
+                        edgeOffset);
+                PortalSeam.draw(encoder, target.target(), clip, destination, localOrigin, edgeOffset - (plane.x + plane.z) * 0.002,
+                        0, true);
+            }
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }
