@@ -45,6 +45,7 @@ final class PreviewSession {
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
     private static long frames;
+    private static long worldFrames;
     private static long endFrames;
     private static long landingFrames;
     private static long dropDraws;
@@ -53,6 +54,7 @@ final class PreviewSession {
     private static long sourceSideFrames;
 
     static void register() {
+        NativePreviewProps.register();
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Active session = active;
@@ -64,6 +66,8 @@ final class PreviewSession {
             }
             if (session.viewer != null && session.view != null && System.nanoTime() - session.lastVisibleNs < 160_000_000L)
                 session.projectiles.tick(session.level, session.viewer, session.destination);
+            if (session.view != null && System.nanoTime() - session.lastVisibleNs < 250_000_000L)
+                session.tickProps(client);
             if (session.plan != null) {
                 try {
                     session.buildNext();
@@ -111,6 +115,7 @@ final class PreviewSession {
                 || session.endArrival != null && session.endArrival.region() != region) return;
         session.atmosphere = region.atmosphere();
         session.decor = region.decor();
+        session.historicalProps = session.decor.historical();
         session.chests = PreviewChests.capture(region);
         if (session.unequal()) session.frameCaps = PortalFrameCaps.capture(region, session.destination);
         SectionPos root = session.anchor;
@@ -169,8 +174,7 @@ final class PreviewSession {
             current.terrainCache.invalidate();
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
             current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, current.atmosphere);
-            PreviewDrops.draw(client, encoder, current.target.target(), current.decor, sectionOrigin(current.anchor),
-                    eye, clip, plane);
+            current.drawProps(client, encoder, eye, clip, plane, current.propsForRender());
             PreviewChests.draw(client, encoder, current.target.target(), current.chests, sectionOrigin(current.anchor),
                     eye, clip, plane);
             encoder.submit();
@@ -237,7 +241,10 @@ final class PreviewSession {
         return true;
     }
 
+    static long worldFrameCount() { return worldFrames; }
+
     private static void draw(LevelRenderContext context) {
+        worldFrames++;
         Active session = active;
         if (session == null) return;
         var camera = context.levelState().cameraRenderState;
@@ -253,9 +260,15 @@ final class PreviewSession {
         if (position.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE) return;
         boolean normalZ = local.axis() == Direction.Axis.X;
         double signed = normalZ ? position.z - center.z : position.x - center.x;
-        var crossing = session.traversal.sample(signed);
+        // Teleports and discontinuous camera jumps are not physical traversal.
+        // A stale entry sign could otherwise hold the old film indefinitely at
+        // a fixed cross-plane distance while the player strafes.
+        if (session.lastNetherCamera != null && session.lastNetherCamera.distanceToSqr(position) > 1.0)
+            session.traversal.reset();
+        session.lastNetherCamera = position;
+        var crossing = session.traversal.sample(signed, withinOpening(local, position));
         session.lastTraversal = crossing;
-        if (crossing.entrySide() == 0 || crossing.reveal() >= 1 || Math.abs(signed) < 0.045) return;
+        if (crossing.entrySide() == 0 || crossing.reveal() >= 1) return;
         if (signed * crossing.entrySide() < 0) {
             var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
             double towardEntry = (normalZ ? direction.z : direction.x) * crossing.entrySide();
@@ -273,7 +286,7 @@ final class PreviewSession {
         Vec3 destinationEye = mapping.mapPoint(position);
         Vec3 origin = new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
         Vec3 localEye = destinationEye.subtract(origin);
-        var common = new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix);
+        var common = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
         var clip = mapping.orientForTarget(common)
                 .translate((float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
 
@@ -282,10 +295,13 @@ final class PreviewSession {
         Vec3 normal = mapping.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
         Vector4f plane = new Vector4f((float) normal.x, 0, (float) normal.z,
                 (float) (-normal.dot(destinationPlane) - 0.15));
-        // Keep the mask tight to the native face. A bias proportional to camera distance
-        // intersected the vanilla quad as the player approached and left a purple sliver.
+        // Submit both native film planes at once. Switching planes by perpendicular
+        // camera distance alone flickers at grazing angles: close to the plane is
+        // not the same as close to every point on the opening along the view ray.
+        // Keep the depth test for frame, terrain and hand occlusion.
+        var faces = maskFaces(local, position, signed, sign);
+        var points = faces.stream().flatMap(List::stream).toList();
         double surfaceBias = maskDepth(signed, sign);
-        var polygon = mask(local, position, surfaceBias);
         if (camera.cullFrustum != null) {
             var p = local.corner();
             var box = new net.minecraft.world.phys.AABB(p.getX(), p.getY(), p.getZ(),
@@ -295,13 +311,13 @@ final class PreviewSession {
         }
         long start = PreviewTiming.start();
         try {
-            var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon),
+            var layers = session.select(clip, ApertureSectionCull.fromMask(common, points),
                     localEye, Minecraft.getInstance().options.getEffectiveRenderDistance());
-            if (layers.isEmpty()) return;
+            if (layers.isEmpty() && !session.hasTerrain()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, polygon);
-            PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
+            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points);
+            PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal());
             if (session.unequal())
                 PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
                         crossing.reveal(), false);
@@ -312,6 +328,7 @@ final class PreviewSession {
             PreviewTiming.submit(submit);
             PreviewTiming.draw(start, decorated);
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
+            // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
             frames++;
         } catch (RuntimeException failure) {
@@ -331,7 +348,7 @@ final class PreviewSession {
         var map = new EndViewTransform(center, session.endArrival);
         Vec3 destinationEye = map.mapPoint(eye).subtract(new Vec3(
                 session.anchor.x() * 16.0, session.anchor.y() * 16.0, session.anchor.z() * 16.0));
-        var source = new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix);
+        var source = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
         var target = map.orientForTarget(source)
                 .translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
         var quads = opening.tiles().stream().map(pos -> {
@@ -364,6 +381,21 @@ final class PreviewSession {
 
     static long endFrameCount() {
         return endFrames;
+    }
+
+    static boolean withinOpening(PortalOpening opening, Vec3 eye) {
+        var corner = opening.corner();
+        double across = opening.axis() == Direction.Axis.X ? eye.x - corner.getX() : eye.z - corner.getZ();
+        double height = eye.y - corner.getY();
+        return across >= 0 && across <= opening.width() && height >= 0 && height <= opening.height();
+    }
+
+    static List<List<Vector3fc>> maskFaces(PortalOpening opening, Vec3 eye, double signed, double entrySide) {
+        double toward = Math.abs(signed) < 1.0e-5 ? entrySide : Math.copySign(1, signed);
+        // Offset each plane just toward the camera, so the nearest valid fragment
+        // covers the corresponding vanilla film without moving it out of the frame.
+        return List.of(mask(opening, eye, -PORTAL_FACE + PORTAL_DEPTH_BIAS * toward),
+                mask(opening, eye, PORTAL_FACE + PORTAL_DEPTH_BIAS * toward));
     }
 
     static double maskDepth(double signed, double entrySide) {
@@ -437,6 +469,7 @@ final class PreviewSession {
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
         ApertureTraversal.Sample lastTraversal;
+        Vec3 lastNetherCamera;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
@@ -444,6 +477,11 @@ final class PreviewSession {
         List<PreviewChests.Chest> chests = List.of();
         List<BlockPos> frameCaps = List.of();
         final TerrainFrameCache terrainCache = new TerrainFrameCache();
+        final LocalPreviewProps localProps = new LocalPreviewProps();
+        LocalPreviewProps.View historicalProps;
+        LocalPreviewProps.View lastTargetProps;
+        long lastPropsDrawNanos;
+        boolean propFailureLogged;
         Matrix4f lastProjection;
         Plan plan;
 
@@ -594,6 +632,36 @@ final class PreviewSession {
             if (old != null) old.buffers.close();
         }
 
+        void tickProps(Minecraft client) {
+            var destinationDimension = destination != null ? destination.dimension()
+                    : endArrival.region().destinationDimension();
+            var position = destination != null ? NetherViewTransform.center(destination) : endArrival.position();
+            localProps.tick(client, destinationDimension, position);
+        }
+
+        LocalPreviewProps.View propsForRender() {
+            var local = localProps.view();
+            return local == null ? historicalProps : local;
+        }
+
+        void drawProps(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                       Vec3 eye, Matrix4f clip, Vector4f plane, LocalPreviewProps.View props) {
+            Vec3 origin = sectionOrigin(anchor);
+            if (props == null) {
+                dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, origin, eye, clip, plane);
+                return;
+            }
+            try {
+                dropDraws += NativePreviewProps.draw(client, encoder, target.target(), props, origin, eye, clip, plane);
+            } catch (RuntimeException failure) {
+                // A broken or unsupported prop must never turn off the aperture.
+                if (!propFailureLogged) {
+                    LoggerFactory.getLogger("client_side_portals").warn("Detached prop rendering unavailable", failure);
+                    propFailureLogged = true;
+                }
+            }
+        }
+
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask) {
@@ -601,7 +669,14 @@ final class PreviewSession {
             long now = System.nanoTime();
             var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
             boolean movingProjectile = projectiles.animating(now);
-            if (!movingProjectile && !lastTargetHadProjectile && terrainCache.usable(clip, plane, layers, window, now)) {
+            var props = propsForRender();
+            boolean present = hasProps(props);
+            boolean propsChanged = (present || hasProps(lastTargetProps)) && !Objects.equals(props, lastTargetProps);
+            // On a stationary camera, refresh animated props at up to 30 Hz. Movement
+            // always reprojects at full frame rate, and appearance/removal is immediate.
+            boolean propsFrameDue = present && now - lastPropsDrawNanos >= 33_333_333L;
+            if (!movingProjectile && !lastTargetHadProjectile && !propsFrameDue && !propsChanged
+                    && terrainCache.usable(clip, plane, layers, window, now)) {
                 reusedTerrainFrames++;
                 return;
             }
@@ -609,7 +684,9 @@ final class PreviewSession {
             target.drawUploaded(client, encoder, layers, clip, plane, eye, window, atmosphere);
             PreviewTiming.terrain(record);
             long decorations = PreviewTiming.start();
-            dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
+            drawProps(client, encoder, eye, clip, plane, props);
+            lastTargetProps = props;
+            lastPropsDrawNanos = now;
             PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
             if (unequal()) {
                 // Behind the detached plane by more than the terrain cut bias, in world-size blocks.
@@ -625,6 +702,10 @@ final class PreviewSession {
             lastTargetHadProjectile = movingProjectile;
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
+        }
+
+        private static boolean hasProps(LocalPreviewProps.View props) {
+            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty());
         }
 
         void target(int width, int height) {

@@ -13,10 +13,13 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -117,6 +120,7 @@ public final class NetherSnapshots {
         var included = new java.util.HashSet<ChunkPos>();
         var blockEntities = new ListTag();
         var items = new ListTag();
+        var boats = new ListTag();
         var itemOps = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
         for (int z = center.z() - radius; z <= center.z() + radius; z++) {
             for (int x = center.x() - radius; x <= center.x() + radius; x++) {
@@ -142,23 +146,43 @@ public final class NetherSnapshots {
             }
         }
         for (Entity entity : level.entitiesForRendering()) {
-            if (items.size() >= MAX_VISUAL_RECORDS) break;
-            if (entity instanceof ItemEntity drop && included.contains(entity.chunkPosition())) {
-                CompoundTag visual = new CompoundTag();
-                visual.putDouble("x", drop.getX());
-                visual.putDouble("y", drop.getY());
-                visual.putDouble("z", drop.getZ());
-                // Save only item identity and count; no books, container items, or arbitrary components.
+            if (items.size() >= MAX_VISUAL_RECORDS && boats.size() >= SnapshotDecor.BOAT_LIMIT) break;
+            if (entity.isRemoved() || entity.isInvisible() || !included.contains(entity.chunkPosition())) continue;
+            if (entity instanceof ItemEntity drop && items.size() < MAX_VISUAL_RECORDS) {
                 ItemStack stack = drop.getItem();
                 if (stack.isEmpty()) continue;
+                CompoundTag visual = visualPosition(level, drop);
+                // Only item identity, count, and visual timing; no arbitrary components.
                 visual.store("stack", ItemStack.CODEC, itemOps, new ItemStack(stack.getItem(), stack.getCount()));
+                visual.putInt("age", drop.getAge());
+                visual.putFloat("bob", drop.bobOffs);
                 items.add(visual);
+            } else if (entity instanceof AbstractBoat boat && boats.size() < SnapshotDecor.BOAT_LIMIT
+                    && SnapshotDecor.isKnownBoat(boat.getType())) {
+                CompoundTag visual = visualPosition(level, boat);
+                // Keep only pose/model information, never riders or chest inventory.
+                visual.putString("type", BuiltInRegistries.ENTITY_TYPE.getKey(boat.getType()).toString());
+                visual.putFloat("yaw", boat.getYRot());
+                visual.putFloat("pitch", boat.getXRot());
+                visual.putBoolean("underwater", boat.isUnderWater());
+                boats.add(visual);
             }
         }
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
-        return new Capture(columns, sections, blockEntities, items, level.getMinSectionY(),
+        return new Capture(columns, sections, blockEntities, items, boats, level.getMinSectionY(),
                 level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec(),
                 SnapshotAtmosphere.capture(level, atmospherePosition));
+    }
+
+    private static CompoundTag visualPosition(ClientLevel level, Entity entity) {
+        CompoundTag visual = new CompoundTag();
+        visual.putDouble("x", entity.getX());
+        visual.putDouble("y", entity.getY());
+        visual.putDouble("z", entity.getZ());
+        var lightPos = BlockPos.containing(entity.getLightProbePosition(1));
+        visual.putInt("light", LightCoordsUtil.pack(entity.isOnFire() ? 15 : level.getBrightness(LightLayer.BLOCK, lightPos),
+                level.getBrightness(LightLayer.SKY, lightPos)));
+        return visual;
     }
 
     private static CompoundTag coordinates(int x, int y, int z) {
@@ -191,6 +215,7 @@ public final class NetherSnapshots {
         root.putLongArray("loadedColumns", data.columns.stream().mapToLong(ChunkPos::pack).toArray());
         root.put("blockEntities", data.blockEntities);
         root.put("items", data.items);
+        if (!data.boats.isEmpty()) root.put("boats", data.boats);
         root.put("atmosphere", data.atmosphere.toTag());
         ListTag sections = new ListTag();
         for (Section section : data.sections) {
@@ -227,7 +252,7 @@ public final class NetherSnapshots {
 
     record Section(int x, int y, int z, PalettedContainer<BlockState> states, SnapshotBiomes biomes) {}
 
-    record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items,
+    record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items, ListTag boats,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec,
                            SnapshotAtmosphere atmosphere) {}
 

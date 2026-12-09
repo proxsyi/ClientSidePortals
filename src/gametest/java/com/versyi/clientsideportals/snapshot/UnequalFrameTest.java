@@ -75,7 +75,9 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
             verifyObservedProjectile(context, server);
+            verifyPropsThroughPortal(context, server);
             verifyWarmBeforeTurn(context, server);
+            verifyMovingNearFrame(context, server);
         }
     }
 
@@ -89,6 +91,14 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             if (PreviewSession.maskDepth(0.1 * side, side) * side >= 0)
                 throw new AssertionError("Slab-inside viewer should use the visible opposite face");
         }
+        var side = new ApertureTraversal();
+        if (side.sample(-0.22, false).entrySide() != -1 || side.sample(0.22, false).entrySide() != 1
+                || side.sample(-0.22, true).reveal() <= 0)
+            throw new AssertionError("The side tracker conflated circumnavigation and an actual crossing");
+        if (PreviewSession.maskFaces(LARGE, Vec3.ZERO, -0.04, -1).size() != 2
+                || !PreviewSession.withinOpening(LARGE, new Vec3(7.95, 82, 2.4))
+                || PreviewSession.withinOpening(LARGE, new Vec3(8.05, 82, 2.4)))
+            throw new AssertionError("Native face pair or horizontal aperture footprint is incorrect");
         if (!LARGE.contains(LARGE.corner()) || LARGE.contains(LARGE.corner().above(LARGE.height()))
                 || LARGE.contains(LARGE.corner().north()) || LARGE.contains(LARGE.corner().west()))
             throw new AssertionError("Portal interior permits an edge, frame, or neighboring depth");
@@ -104,6 +114,29 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || PortalProjectiles.intersection(LARGE, before.add(7, 0, 0), after.add(7, 0, 0)) != null
                 || PortalProjectiles.intersection(LARGE, before, before.add(1, 0, 0)) != null)
             throw new AssertionError("Projectile preview admitted an outside/parallel path or missed a valid crossing");
+    }
+
+    private static void verifyPropsThroughPortal(ClientGameTestContext context, TestServerContext server) {
+        long beforeDrop = context.computeOnClient(client -> PreviewSession.dropDrawCount());
+        server.runCommand("execute in minecraft:the_nether run summon minecraft:item 5.1 49.4 6.1 "
+                + "{Item:{id:\"minecraft:stone\",count:1},Tags:[\"portal_props_render\"]}");
+        context.waitFor(client -> PreviewSession.dropDrawCount() > beforeDrop, 55);
+        PortalShowcaseCapture.clip(context, "live-drop-in-portal", 16, 1);
+        server.runCommand("execute in minecraft:the_nether run kill @e[tag=portal_props_render]");
+        context.waitTicks(16);
+        long afterPickup = context.computeOnClient(client -> PreviewSession.dropDrawCount());
+        context.waitTicks(6);
+        if (context.computeOnClient(client -> PreviewSession.dropDrawCount()) != afterPickup)
+            throw new AssertionError("Removed destination item still rendered through the portal");
+        server.runCommand("execute in minecraft:the_nether run summon minecraft:oak_boat 5.1 49.1 6.5 "
+                + "{Tags:[\"portal_props_render\"]}");
+        context.waitFor(client -> PreviewSession.dropDrawCount() > afterPickup, 55);
+        if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
+            throw new AssertionError("Displaying a destination boat moved the source player");
+        PortalShowcaseCapture.clip(context, "live-boat-in-portal", 16, 1);
+        server.runCommand("execute in minecraft:the_nether run kill @e[tag=portal_props_render]");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "A fresh native item and placed boat drew through the existing preview without a crossing; removing the item cleared it");
     }
 
     private static void verifyWarmBeforeTurn(ClientGameTestContext context, TestServerContext server) {
@@ -125,6 +158,58 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Nearby hidden Nether preview preloaded multiple sections, drew nothing until the turn");
         PortalShowcaseCapture.clip(context, "preloaded-portal", 20, 1);
+    }
+
+    private static void verifyMovingNearFrame(ClientGameTestContext context, TestServerContext server) {
+        // Move the player across the previous face-switch boundary beside the
+        // inner rim, then walk around rather than through the obsidian frame.
+        String[] positions = {"7.55 82 1.90 32 0", "7.55 82 2.22 32 0",
+                "7.55 82 2.33 32 0", "7.55 82 2.395 32 0", "7.55 82 2.46 32 0",
+                "10.5 82 2.22 60 0", "10.5 82 2.78 120 0", "7.55 82 3.05 148 0"};
+        for (int i = 0; i < positions.length; i++) {
+            long frames = context.computeOnClient(client -> PreviewSession.frameCount());
+            server.runCommand("tp @a " + positions[i]);
+            if (i == 5 || i == 6) {
+                context.waitTicks(4);
+                var state = context.computeOnClient(client -> PreviewSession.lastTraversal());
+                if (state != null && state.reveal() != 0)
+                    throw new AssertionError("Walking alongside the frame started a crossing dissolve");
+            } else {
+                context.waitFor(client -> PreviewSession.frameCount() > frames, 28);
+            }
+            PortalShowcaseCapture.still(context, "moving-rim-" + i);
+        }
+        long beforeCameraJump = context.computeOnClient(client -> PreviewSession.frameCount());
+        server.runCommand("tp @a 3.5 81 1.55 0 0");
+        context.waitFor(client -> client.player.onGround() && Math.abs(client.player.getZ() - 1.55) < 0.2
+                && PreviewSession.frameCount() > beforeCameraJump && PreviewSession.lastTraversal().entrySide() < 0, 40);
+        double startX = context.computeOnClient(client -> client.player.getX());
+        var input = context.getInput();
+        input.holdKey(options -> options.keyLeft);
+        try {
+            for (int sample = 0; sample < 6; sample++) {
+                long[] before = context.computeOnClient(client ->
+                        new long[]{PreviewSession.worldFrameCount(), PreviewSession.frameCount()});
+                context.waitFor(client -> PreviewSession.worldFrameCount() >= before[0] + 2, 20);
+                boolean uninterrupted = context.computeOnClient(client ->
+                        PreviewSession.worldFrameCount() - before[0] == PreviewSession.frameCount() - before[1]);
+                if (!uninterrupted)
+                    throw new AssertionError("Portal missed a rendered world frame while the player strafed");
+            }
+            if (PortalShowcaseCapture.enabled()) {
+                input.releaseKey(options -> options.keyLeft);
+                input.holdKey(options -> options.keyRight);
+                PortalShowcaseCapture.clip(context, "moving-portal-preview", 16, 1);
+                input.releaseKey(options -> options.keyRight);
+            } else if (Math.abs(context.computeOnClient(client -> client.player.getX()) - startX) < 0.5) {
+                throw new AssertionError("Movement regression did not actually move the player");
+            }
+        } finally {
+            input.releaseKey(options -> options.keyLeft);
+            input.releaseKey(options -> options.keyRight);
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Close-angle motion and physical strafing kept submitting the aperture; circling the frame did not start a dissolve");
     }
 
     private static void verifyObservedProjectile(ClientGameTestContext context, TestServerContext server) {

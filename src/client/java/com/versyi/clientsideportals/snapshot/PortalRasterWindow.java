@@ -9,6 +9,12 @@ import java.util.List;
 /** Conservative offscreen scissor; the full aperture is still composited at native depth. */
 record PortalRasterWindow(int x, int y, int width, int height) {
     private static final int GUARD = 2;
+    private static final int TILE = 8;
+
+    boolean contains(PortalRasterWindow other) {
+        return x <= other.x && y <= other.y
+                && x + width >= other.x + other.width && y + height >= other.y + other.height;
+    }
 
     static PortalRasterWindow fromMask(Matrix4fc view, List<? extends Vector3fc> corners, int width, int height) {
         if (corners.isEmpty()) return null;
@@ -33,6 +39,9 @@ record PortalRasterWindow(int x, int y, int width, int height) {
     private static int edge(float ndc, int size, boolean ceil) {
         double pixels = (Math.clamp(ndc, -1f, 1f) + 1.0) * size * 0.5;
         int rounded = ceil ? (int) Math.ceil(pixels) + GUARD : (int) Math.floor(pixels) - GUARD;
-        return Math.clamp(rounded, 0, size);
+        // Outward rounding keeps native raster coverage and reduces tiny scissor
+        // reallocations as a stationary player's final bob phase settles.
+        int tiled = Math.floorDiv(rounded + (ceil ? TILE - 1 : 0), TILE) * TILE;
+        return Math.clamp(tiled, 0, size);
     }
 }

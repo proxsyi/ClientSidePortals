@@ -506,6 +506,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         try {
             for (var opening : List.of(left, right)) {
                 CompoundTag tag = encoded.copy();
+                // This benchmark measures stationary terrain reuse, not scene
+                // refreshes caused by an animated dropped item or vessel.
+                tag.remove("items");
+                tag.remove("boats");
                 tag.put("viewer", opening.toTag());
                 NbtIo.writeCompressed(tag, NetherSnapshots.fileFor(cache, opening));
             }
@@ -532,7 +536,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         long reusedBefore = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
         String withPreview = FramePacing.measure(context);
         long reused = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount()) - reusedBefore;
-        if (reused < 5) throw new AssertionError("A stationary camera failed to reuse cached terrain frames: " + reused);
+        if (reused < 5) throw new AssertionError("A stationary camera failed to reuse cached terrain frames: " + reused + "; " + withPreview);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Stationary portal reused {} terrain frames without stopping host composition", reused);
         context.runOnClient(client -> {
@@ -847,6 +851,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
         server.runCommand("fill -2 80 -1 2 80 1 minecraft:stone");
         server.runCommand("fill -2 80 3 2 80 6 minecraft:stone");
+        // Begin on the near side. A multi-block teleport is now correctly
+        // treated as a camera jump, not a legitimate mid-portal step.
+        server.runCommand("tp @a 0.5 81 2.15 0 0");
+        context.waitFor(client -> client.player.getZ() > 2.0 && client.player.getZ() < 2.2
+                && PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().entrySide() < 0, 40);
         long sourceFrames = context.computeOnClient(client -> PreviewSession.sourceSideFrameCount());
         long prepared = context.computeOnClient(client -> PreviewSession.landingFrameCount());
         server.runCommand("tp @a 0.5 81 2.78 180 0");
