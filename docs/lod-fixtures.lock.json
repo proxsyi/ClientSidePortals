@@ -1,0 +1,21 @@
+{
+  "minecraft": "26.3",
+  "loader": "fabric",
+  "sodium": {
+    "filename": "sodium-fabric-0.9.4+mc26.3.jar",
+    "url": "https://cdn.modrinth.com/data/AANobbMI/versions/WpLMZKBh/sodium-fabric-0.9.4%2Bmc26.3.jar",
+    "sha512": "d606baea4b347afd1b210e0d27a465946e0ca0a78af61dd25b620c54637e68bdb5bd2075ad9d58b14f859e7ed837babffd746ee3b51fe4e02c00aa09650d0c3b"
+  },
+  "profiles": {
+    "voxy": {
+      "filename": "voxy-0.2.21-beta.jar",
+      "url": "https://cdn.modrinth.com/data/fxxUqruK/versions/5tsTC1sY/voxy-0.2.21-beta.jar",
+      "sha512": "b9620d4afcc465e62ee4fa1542f53bd509a645d122bfb1175f3928db8625da3d1daca0a1389e932d31d5d9a03a98ddc454d3a6cbc6db3b608fff8e5ffb61a28b"
+    },
+    "distant-horizons": {
+      "filename": "DistantHorizons-3.4.1-26.3-fabric-neoforge.jar",
+      "url": "https://cdn.modrinth.com/data/uCdwusMi/versions/IhoXrCRh/DistantHorizons-3.4.1-26.3-fabric-neoforge.jar",
+      "sha512": "0028faf112b8d06ce99796805aab8a32e7cc7c1054c0c1d12e62ce6a2ca00d78c60469e1e2fc93a4fbb78210a744c3078327fe588b9f1ada32641af8b3bec225"
+    }
+  }
+}
