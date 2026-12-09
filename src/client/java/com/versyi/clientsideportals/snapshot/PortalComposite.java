@@ -38,6 +38,9 @@ final class PortalComposite {
             .withCull(false)
             .build());
 
+    private static final int[] QUAD_TRIANGLES = {0, 1, 2, 0, 2, 3};
+    private static final int MAX_QUADS = 128;
+
     private PortalComposite() {}
 
     static void register() {}
@@ -48,19 +51,28 @@ final class PortalComposite {
 
     static void draw(RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
                      List<Vector3fc> clockwise, float reveal) {
-        if (preview == host || !host.hasDepth() || clockwise.size() != 4) {
-            throw new IllegalArgumentException("Compositing requires separate targets, host depth and a rectangular aperture");
+        drawTiles(preview, host, clipFromLocal, List.of(clockwise), reveal);
+    }
+
+    static void drawTiles(RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
+                          List<? extends List<? extends Vector3fc>> quads, float reveal) {
+        if (preview == host || !host.hasDepth() || quads.isEmpty() || quads.size() > MAX_QUADS
+                || quads.stream().anyMatch(quad -> quad.size() != 4)) {
+            throw new IllegalArgumentException("Compositing requires separate targets, host depth and aperture quads");
         }
+        int vertexCount = quads.size() * QUAD_TRIANGLES.length;
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         var heap = encoder.transientMemory();
         GpuBufferSlice vertices;
         GpuBufferSlice view;
-        try (var mapped = heap.allocateGpuMapped(6 * 3 * 4, 16, GpuBuffer.USAGE_VERTEX)) {
+        try (var mapped = heap.allocateGpuMapped(vertexCount * 3 * Float.BYTES, 16, GpuBuffer.USAGE_VERTEX)) {
             int i = 0;
-            for (int index : new int[]{0, 1, 2, 0, 2, 3}) {
-                var p = clockwise.get(index);
-                mapped.data().putFloat(i, p.x()).putFloat(i + 4, p.y()).putFloat(i + 8, p.z());
-                i += 12;
+            for (var quad : quads) {
+                for (int index : QUAD_TRIANGLES) {
+                    var p = quad.get(index);
+                    mapped.data().putFloat(i, p.x()).putFloat(i + 4, p.y()).putFloat(i + 8, p.z());
+                    i += 12;
+                }
             }
             vertices = mapped.slice();
         }
@@ -77,7 +89,7 @@ final class PortalComposite {
             pass.setUniform("PortalColor", preview.getColorTextureView(),
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.setVertexBuffer(0, vertices);
-            pass.draw(6, 1, 0, 0);
+            pass.draw(vertexCount, 1, 0, 0);
         }
         encoder.submit();
     }

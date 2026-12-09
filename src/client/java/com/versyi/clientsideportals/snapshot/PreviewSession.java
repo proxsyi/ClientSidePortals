@@ -16,6 +16,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.NetherPortalBlock;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -34,6 +35,7 @@ final class PreviewSession {
     private static final int MAX_PROTOTYPE_SECTIONS = 64;
     private static Active active;
     private static long frames;
+    private static long endFrames;
 
     static void register() {
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
@@ -62,9 +64,9 @@ final class PreviewSession {
             throw new IllegalArgumentException("This prototype requires equal-size openings");
         }
         stop();
-        var next = new Active(level, viewer, destination);
+        var next = new Active(level, viewer, destination, null, null);
         try {
-            next.append(SectionPos.of(destination.corner()), mesh);
+            next.append(next.anchor, mesh);
             if (!next.layers.isEmpty()) active = next;
         } catch (RuntimeException e) {
             next.close();
@@ -72,10 +74,28 @@ final class PreviewSession {
         }
     }
 
+    static void startEnd(Minecraft client, ClientLevel level, EndPortalPatch opening, SnapshotRegion.EndArrival arrival,
+                         SnapshotBlockLight light) {
+        stop();
+        var next = new Active(level, null, null, opening, arrival);
+        try {
+            var region = arrival.region();
+            PreviewMeshProbe.compile(client, level, region, light, mesh -> next.append(next.anchor, mesh));
+            active = next;
+            queueNearby(client, region, light);
+            if (next.layers.isEmpty() && next.plan == null) stop();
+        } catch (RuntimeException e) {
+            if (active == next) stop();
+            else next.close();
+            throw e;
+        }
+    }
+
     static void queueNearby(Minecraft client, SnapshotRegion region, SnapshotBlockLight light) {
         Active session = active;
-        if (session == null || !session.destination.equals(region.destination())) return;
-        SectionPos root = SectionPos.of(session.destination.corner());
+        if (session == null || !Objects.equals(session.destination, region.destination())
+                || session.endArrival != null && session.endArrival.region() != region) return;
+        SectionPos root = session.anchor;
         var queue = new ArrayDeque<>(region.sectionsNear(root, MAX_PROTOTYPE_SECTIONS));
         queue.remove(root);
         if (queue.isEmpty()) return;
@@ -89,7 +109,11 @@ final class PreviewSession {
     }
 
     static boolean isActiveFor(ClientLevel level, PortalOpening portal) {
-        return active != null && active.level == level && active.viewer.equals(portal);
+        return active != null && active.level == level && portal.equals(active.viewer);
+    }
+
+    static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
+        return active != null && active.level == level && portal.equals(active.endOpening);
     }
 
     static int meshedSectionCount() {
@@ -107,6 +131,10 @@ final class PreviewSession {
     }
 
     private static boolean stillLit(Active session) {
+        if (session.endOpening != null) {
+            var opening = session.endOpening;
+            return EndPortalPatch.at(session.level, opening.tiles().getFirst()).filter(opening::equals).isPresent();
+        }
         PortalOpening opening = session.viewer;
         for (int dy = 0; dy < opening.height(); dy++) {
             for (int dx = 0; dx < opening.width(); dx++) {
@@ -126,6 +154,10 @@ final class PreviewSession {
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
+        if (session.endOpening != null) {
+            drawEnd(context, session);
+            return;
+        }
         Vec3 position = camera.pos;
         PortalOpening local = session.viewer;
         Vec3 center = NetherViewTransform.center(local);
@@ -171,6 +203,42 @@ final class PreviewSession {
         }
     }
 
+    private static void drawEnd(LevelRenderContext context, Active session) {
+        var camera = context.levelState().cameraRenderState;
+        var host = context.gameRenderer().mainRenderTarget();
+        var opening = session.endOpening;
+        Vec3 eye = camera.pos;
+        Vec3 center = EndViewTransform.center(opening);
+        if (eye.y <= center.y + 0.025 || eye.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE
+                || session.layers.isEmpty()
+                || camera.cullFrustum != null && !camera.cullFrustum.isVisible(session.endBounds)) return;
+        var map = new EndViewTransform(center, session.endArrival);
+        Vec3 destinationEye = map.mapPoint(eye).subtract(new Vec3(
+                session.anchor.x() * 16.0, session.anchor.y() * 16.0, session.anchor.z() * 16.0));
+        var source = new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix);
+        var target = map.orientForTarget(source)
+                .translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
+        var quads = opening.tiles().stream().map(pos -> {
+            double x = pos.getX() - eye.x, z = pos.getZ() - eye.z, y = center.y - eye.y;
+            return List.of(vector(x, y, z), vector(x + 1, y, z),
+                    vector(x + 1, y, z + 1), vector(x, y, z + 1));
+        }).toList();
+        try {
+            session.target(host.width, host.height);
+            session.target.drawUploaded(Minecraft.getInstance(), session.layers, target, new Vector4f(0, 0, 0, 1));
+            PortalComposite.drawTiles(session.target.target(), host, source, quads, 0);
+            frames++;
+            endFrames++;
+        } catch (RuntimeException failure) {
+            LoggerFactory.getLogger("client_side_portals").warn("End preview disabled after render error", failure);
+            stop();
+        }
+    }
+
+    static long endFrameCount() {
+        return endFrames;
+    }
+
     private static List<Vector3fc> mask(PortalOpening portal, Vec3 eye, double normalBias) {
         boolean z = portal.axis() == Direction.Axis.X;
         var p = portal.corner();
@@ -194,6 +262,10 @@ final class PreviewSession {
         final ClientLevel level;
         final PortalOpening viewer;
         final PortalOpening destination;
+        final EndPortalPatch endOpening;
+        final SnapshotRegion.EndArrival endArrival;
+        final SectionPos anchor;
+        final AABB endBounds;
         final List<GpuBuffer> buffers = new ArrayList<>();
         final List<PreviewTarget.Layer> layers = new ArrayList<>();
         final ApertureTraversal traversal = new ApertureTraversal();
@@ -202,14 +274,20 @@ final class PreviewSession {
         Plan plan;
         int meshedSections;
 
-        Active(ClientLevel level, PortalOpening viewer, PortalOpening destination) {
+        Active(ClientLevel level, PortalOpening viewer, PortalOpening destination,
+               EndPortalPatch endOpening, SnapshotRegion.EndArrival endArrival) {
             this.level = Objects.requireNonNull(level);
             this.viewer = viewer;
             this.destination = destination;
+            this.endOpening = endOpening;
+            this.endArrival = endArrival;
+            this.anchor = SectionPos.of(destination == null ? endArrival.region().destinationAnchor() : destination.corner());
+            this.endBounds = endOpening == null ? null : endOpening.tiles().stream().map(AABB::new)
+                    .reduce(AABB::minmax).orElseThrow();
         }
 
         void append(SectionPos section, SectionCompiler.Results mesh) {
-            SectionPos start = SectionPos.of(destination.corner());
+            SectionPos start = anchor;
             for (var layer : List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT)) {
                 var source = mesh.renderedLayers.get(layer);
                 if (source == null) continue;

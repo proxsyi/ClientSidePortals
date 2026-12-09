@@ -32,14 +32,18 @@ final class SnapshotRegion {
     private static final int MAX_VERTICAL_SECTIONS = 256;
     private static final long MAX_BYTES = 96L * 1024 * 1024;
     private final PortalOpening destination;
+    private final String destinationDimension;
+    private final BlockPos destinationAnchor;
     private final int minY;
     private final int maxY;
     private final Set<Long> columns;
     private final Map<SectionKey, PalettedContainer<BlockState>> blocks;
 
-    private SnapshotRegion(PortalOpening destination, int minY, int maxY, Set<Long> columns,
+    private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
                            Map<SectionKey, PalettedContainer<BlockState>> blocks) {
         this.destination = destination;
+        this.destinationDimension = dimension;
+        this.destinationAnchor = anchor;
         this.minY = minY;
         this.maxY = maxY;
         this.columns = Set.copyOf(columns);
@@ -60,6 +64,54 @@ final class SnapshotRegion {
             throw new IOException("Portal snapshot belongs to a different opening");
         }
 
+        SnapshotRegion result = readTerrain(root, destination, destination.dimension(), destination.corner(), codec);
+        // Detect a missing/invalid destination portal rather than reading an unlinked scene.
+        BlockPos p = destination.corner();
+        for (int row = 0; row < destination.height(); row++) {
+            for (int col = 0; col < destination.width(); col++) {
+                BlockPos block = p.offset(destination.axis() == Direction.Axis.X ? col : 0,
+                        row, destination.axis() == Direction.Axis.Z ? col : 0);
+                if (result.blockState(block).filter(s -> s.is(Blocks.NETHER_PORTAL)
+                        && s.getValue(net.minecraft.world.level.block.NetherPortalBlock.AXIS) == destination.axis()).isEmpty()) {
+                    throw new IOException("Destination opening is incomplete in the saved snapshot");
+                }
+            }
+        }
+        return result;
+    }
+
+    static EndArrival readEnd(Path file, EndPortalPatch expectedViewer,
+                              Codec<PalettedContainer<BlockState>> codec) throws IOException {
+        if (Files.size(file) > MAX_BYTES) throw new IOException("Compressed End snapshot exceeds limit");
+        CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.create(MAX_BYTES));
+        if (requireInt(root, "schema") != SCHEMA
+                || requireInt(root, "dataVersion") != SharedConstants.getCurrentVersion().dataVersion().version()
+                || !root.getStringOr("route", "").equals("end_portal")
+                || !expectedViewer.toTag().equals(root.getCompoundOrEmpty("viewer"))) {
+            throw new IOException("End route belongs to a different opening or snapshot schema");
+        }
+        CompoundTag arrival = root.getCompoundOrEmpty("arrival");
+        String target = arrival.getStringOr("dimension", "");
+        if (net.minecraft.resources.Identifier.tryParse(target) == null || !target.contains(":")
+                || target.equals(expectedViewer.dimension())
+                || target.equals("minecraft:the_end") == expectedViewer.dimension().equals("minecraft:the_end")) {
+            throw new IOException("Invalid End route destination");
+        }
+        double x = arrival.getDoubleOr("x", Double.NaN), y = arrival.getDoubleOr("y", Double.NaN),
+                z = arrival.getDoubleOr("z", Double.NaN);
+        float yaw = arrival.getFloatOr("yaw", Float.NaN), pitch = arrival.getFloatOr("pitch", Float.NaN);
+        if (!Double.isFinite(x) || Math.abs(x) > 30_000_000 || !Double.isFinite(z) || Math.abs(z) > 30_000_000
+                || !Double.isFinite(y) || Math.abs(y) > 4096 || !Float.isFinite(yaw)
+                || !Float.isFinite(pitch) || Math.abs(pitch) > 90) {
+            throw new IOException("Invalid End arrival pose");
+        }
+        return new EndArrival(readTerrain(root, null, target, BlockPos.containing(x, y, z), codec),
+                new net.minecraft.world.phys.Vec3(x, y, z), yaw, pitch);
+    }
+
+    private static SnapshotRegion readTerrain(CompoundTag root, PortalOpening destination, String dimension,
+                                              BlockPos anchor, Codec<PalettedContainer<BlockState>> codec)
+            throws IOException {
         int min = requireInt(root, "minSectionY");
         int max = requireInt(root, "maxSectionY");
         if (min < -MAX_VERTICAL_SECTIONS || max > MAX_VERTICAL_SECTIONS
@@ -89,21 +141,21 @@ final class SnapshotRegion {
                     .orElseThrow(() -> new IOException("Cannot decode a block-state palette"));
             states.put(key, palette);
         }
-        SnapshotRegion result = new SnapshotRegion(destination, min, max, columns, states);
-        // Detect a missing/invalid destination portal rather than reading an unlinked scene.
-        BlockPos p = destination.corner();
-        for (int row = 0; row < destination.height(); row++) {
-            for (int col = 0; col < destination.width(); col++) {
-                BlockPos block = p.offset(destination.axis() == Direction.Axis.X ? col : 0,
-                        row, destination.axis() == Direction.Axis.Z ? col : 0);
-                if (result.blockState(block).filter(s -> s.is(Blocks.NETHER_PORTAL)
-                        && s.getValue(net.minecraft.world.level.block.NetherPortalBlock.AXIS) == destination.axis()).isEmpty()) {
-                    throw new IOException("Destination opening is incomplete in the saved snapshot");
-                }
-            }
+        if (!columns.contains(ChunkPos.pack(anchor.getX() >> 4, anchor.getZ() >> 4))) {
+            throw new IOException("Snapshot omits the arrival chunk");
         }
-        return result;
+        return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states);
     }
+
+    String destinationDimension() {
+        return destinationDimension;
+    }
+
+    BlockPos destinationAnchor() {
+        return destinationAnchor;
+    }
+
+    record EndArrival(SnapshotRegion region, net.minecraft.world.phys.Vec3 position, float yaw, float pitch) {}
 
     Optional<BlockState> blockState(BlockPos pos) {
         int x = pos.getX() >> 4, y = pos.getY() >> 4, z = pos.getZ() >> 4;

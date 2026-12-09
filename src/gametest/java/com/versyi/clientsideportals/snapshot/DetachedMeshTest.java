@@ -46,6 +46,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var aperture = new CompletableFuture<PixelBounds>();
             var blocked = new CompletableFuture<PixelBounds>();
             var dissolving = new CompletableFuture<PixelBounds>();
+            var tileSamples = new CompletableFuture<Boolean>();
             context.runOnClient(client -> {
                 var level = client.level;
                 var player = client.player;
@@ -65,8 +66,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     var host = new PreviewTarget(160, 90);
                     var foreground = new PreviewTarget(160, 90);
                     var half = new PreviewTarget(160, 90);
+                    var tiled = new PreviewTarget(160, 90);
                     clearHost(host, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
                     clearHost(half, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+                    clearHost(tiled, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
                     clearHost(foreground, 1.0);
                     var mask = List.<org.joml.Vector3fc>of(
                             new Vector3f(-0.5f, -0.5f, 0.5f), new Vector3f(0.5f, -0.5f, 0.5f),
@@ -74,6 +77,18 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     PortalComposite.draw(shown.target(), host.target(), new Matrix4f(), mask);
                     PortalComposite.draw(shown.target(), foreground.target(), new Matrix4f(), mask);
                     PortalComposite.draw(shown.target(), half.target(), new Matrix4f(), mask, 0.5f);
+                    PortalComposite.drawTiles(shown.target(), tiled.target(), new Matrix4f(),
+                            List.of(tile(-0.8f, -0.3f), tile(0.3f, 0.8f)), 0);
+                    Screenshot.takeScreenshot(tiled.target(), image -> {
+                        try (image) {
+                            int outside = image.getPixel(0, 0);
+                            tileSamples.complete(image.getPixel(37, 45) != outside
+                                    && image.getPixel(80, 45) == outside
+                                    && image.getPixel(123, 45) != outside);
+                        } finally {
+                            tiled.close();
+                        }
+                    });
                     boundsBack(half, dissolving);
                     boundsBack(host, aperture);
                     boundsBack(foreground, blocked);
@@ -95,7 +110,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                                 result.vertices(), result.layers());
             });
             context.waitFor(client -> visible.isDone() && clipped.isDone()
-                    && aperture.isDone() && blocked.isDone() && dissolving.isDone(), 300);
+                    && aperture.isDone() && blocked.isDone() && dissolving.isDone() && tileSamples.isDone(), 300);
+            if (!tileSamples.join()) throw new AssertionError("Multi-tile mask covered a hole or missed a lit tile");
             long pixels = visible.join();
             if (pixels < 30 || clipped.join() != 0) {
                 throw new AssertionError("Offscreen portal pixel check: drawn=" + pixels + " clipped=" + clipped.join());
@@ -255,6 +271,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
 
     private static PortalOpening viewerOpening() {
         return new PortalOpening("minecraft:overworld", new BlockPos(0, 81, 2), Direction.Axis.X, 2, 3);
+    }
+
+    private static List<org.joml.Vector3fc> tile(float left, float right) {
+        return List.of(new Vector3f(left, -0.5f, 0.5f), new Vector3f(right, -0.5f, 0.5f),
+                new Vector3f(right, 0.5f, 0.5f), new Vector3f(left, 0.5f, 0.5f));
     }
 
     private static void clearHost(PreviewTarget view, double depth) {

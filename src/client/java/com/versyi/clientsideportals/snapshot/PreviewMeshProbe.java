@@ -124,7 +124,7 @@ public final class PreviewMeshProbe {
         var compiler = new SectionCompiler(false, false, models.getBlockStateModelSet(),
                 models.getFluidStateModelSet(), client.getBlockColors());
         var input = new DetachedSectionRegion(level, region, light);
-        SectionPos section = SectionPos.of(region.destination().corner());
+        SectionPos section = SectionPos.of(region.destinationAnchor());
         try (var buffers = new SectionBufferBuilderPack()) {
             long start = System.nanoTime();
             var compiled = compiler.compile(section, input, VertexSorting.DISTANCE_TO_ORIGIN, buffers);

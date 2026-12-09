@@ -1,0 +1,145 @@
+package com.versyi.clientsideportals.snapshot;
+
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.screens.WinScreen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.Strategy;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+@SuppressWarnings("UnstableApiUsage")
+public final class EndRouteTest implements FabricClientGameTest {
+    @Override
+    public void runTest(ClientGameTestContext context) {
+        try (var game = context.worldBuilder().create()) {
+            game.getConnection().waitForChunksRender();
+            var server = game.getServer();
+            var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
+                    .resolve("client-side-portals").resolve("end-routes"));
+            server.runCommand("fill 2 79 2 8 79 8 minecraft:stone");
+            server.runCommand("tp @a 7.5 80 7.5");
+            server.runCommand("spawnpoint @a 7 80 7");
+            server.runCommand("fill 3 80 3 5 80 5 minecraft:end_portal");
+            context.waitFor(client -> client.level != null && client.level.getBlockState(new BlockPos(4, 80, 4))
+                    .is(Blocks.END_PORTAL), 300);
+            long initialCaptures = EndSnapshotCapture.completedCount();
+            var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(4, 80, 4)).orElseThrow());
+            server.runCommand("tp @a 4.5 80 4.5");
+            context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
+            context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
+            assertRoute(dir, entrance, "minecraft:the_end", 9);
+            server.runCommand("gamemode creative @a");
+            server.runCommand("execute in minecraft:the_end run forceload add 96 0 111 15");
+            server.runCommand("execute in minecraft:the_end run tp @a 107.5 91 6.5");
+            context.waitFor(client -> client.player != null && client.player.getX() > 106
+                    && client.level.dimension().equals(Level.END) && client.level.hasChunk(6, 0), 240);
+            server.runCommand("execute in minecraft:the_end run fill 100 89 0 108 89 7 minecraft:stone");
+            server.runCommand("execute in minecraft:the_end run fill 102 90 1 104 90 3 minecraft:end_portal");
+            server.runCommand("execute in minecraft:the_end run setblock 103 90 2 minecraft:bedrock");
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(103, 90, 2)).is(Blocks.BEDROCK)
+                    && client.level.getBlockState(new BlockPos(102, 90, 1)).is(Blocks.END_PORTAL), 200);
+            var exit = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(102, 90, 1)).orElseThrow());
+            context.waitTicks(310); // Let the native arrival cooldown expire.
+            long previous = EndSnapshotCapture.completedCount();
+            server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5");
+            context.waitFor(client -> client.gui.screen() instanceof WinScreen
+                    || client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
+            context.runOnClient(client -> {
+                if (client.gui.screen() instanceof WinScreen credits) credits.onClose();
+            });
+            context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
+            context.waitFor(client -> EndSnapshotCapture.completedCount() > previous, 400);
+            var returnRoute = assertRoute(dir, exit, "minecraft:overworld", 8);
+            if (returnRoute.position().distanceToSqr(7.5, 80.0, 7.5) > 16) {
+                throw new AssertionError("End return did not record the new player spawn: " + returnRoute.position());
+            }
+            // Hit the cached entrance from above without touching or teleporting through it.
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
+            server.runCommand("tp @a 4.5 89 4.5 0 90");
+            server.runOnServer(instance -> {
+                var player = instance.getPlayerList().getPlayers().getFirst();
+                player.getAbilities().flying = true;
+                player.onUpdateAbilities();
+            });
+            context.waitFor(client -> client.player != null && client.player.getY() > 88.5
+                    && client.player.getXRot() == 90 && client.player.getAbilities().flying, 160);
+            context.waitTicks(6);
+            int[] vanilla = sampleCenter(context);
+            long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitFor(client -> PreviewSession.isActiveFor(client.level, entrance)
+                    && PreviewSession.endFrameCount() > frames + 3, 200);
+            int[] cached = sampleCenter(context);
+            int changed = 0;
+            for (int i = 0; i < vanilla.length; i++) if (vanilla[i] != cached[i]) changed++;
+            if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Automatic End preview changed {} of {} pixel samples in the horizontal aperture", changed, vanilla.length);
+            long beforeBreak = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            server.runCommand("fill 3 80 3 5 80 5 minecraft:air");
+            context.waitFor(client -> !PreviewSession.isActiveFor(client.level, entrance), 100);
+            long stopped = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            context.waitTicks(8);
+            if (context.computeOnClient(client -> PreviewSession.endFrameCount()) != stopped || stopped < beforeBreak)
+                throw new AssertionError("Extinguished End opening continued drawing");
+        }
+    }
+
+    private static int[] sampleCenter(ClientGameTestContext context) {
+        var result = new CompletableFuture<int[]>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                int cx = image.getWidth() / 2, cy = image.getHeight() / 2;
+                int[] pixels = new int[225];
+                int i = 0;
+                for (int y = cy - 7; y <= cy + 7; y++) {
+                    for (int x = cx - 7; x <= cx + 7; x++) pixels[i++] = image.getPixel(x, y);
+                }
+                result.complete(pixels);
+            } catch (RuntimeException ex) {
+                result.completeExceptionally(ex);
+            }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
+    }
+
+    private static SnapshotRegion.EndArrival assertRoute(Path dir, EndPortalPatch viewer, String target, int tileCount) {
+        Path file = NetherSnapshots.fileFor(dir, viewer.key());
+        var codec = PalettedContainer.codecRW(BlockState.CODEC,
+                Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+        try {
+            var arrival = SnapshotRegion.readEnd(file, viewer, codec);
+            if (!arrival.region().destinationDimension().equals(target) || viewer.tiles().size() != tileCount
+                    || arrival.region().sectionCount() == 0) throw new AssertionError("Incomplete End route");
+            try {
+                SnapshotRegion.readEnd(file, new EndPortalPatch(viewer.dimension(), List.of()), codec);
+                throw new AssertionError("An unrelated opening accepted the saved destination");
+            } catch (IOException expected) {
+                // Exact tile identity is required for replay.
+            }
+            LoggerFactory.getLogger("client_side_portals_test")
+                    .info("End route saved {} exact portal tiles and native terrain from {} to {}",
+                            tileCount, viewer.dimension(), target);
+            return arrival;
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+}

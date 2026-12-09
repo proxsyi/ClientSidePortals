@@ -68,17 +68,17 @@ final class AutomaticPreviews {
             wanted = null;
             return;
         }
-        PortalOpening portal = sight(client, level);
-        var next = portal == null ? null : new Request(level, portal);
+        var next = sight(client, level);
         if (!java.util.Objects.equals(wanted, next)) {
             wanted = next;
             retryTick = tick;
         }
-        if (next == null || busy || tick < retryTick || PreviewSession.isActiveFor(level, portal)) return;
+        if (next == null || busy || tick < retryTick || next.active()) return;
         retryTick = tick + 60;
 
         Path directory = server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals");
-        Path file = NetherSnapshots.fileFor(directory, portal);
+        Path file = next.end != null ? NetherSnapshots.fileFor(directory.resolve("end-routes"), next.end.key())
+                : NetherSnapshots.fileFor(directory, next.nether);
         var paletteCodec = PalettedContainer.codecRW(BlockState.CODEC,
                 Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
         long started = generation;
@@ -86,10 +86,14 @@ final class AutomaticPreviews {
         CompletableFuture.supplyAsync(() -> {
             if (!Files.isRegularFile(file)) return null;
             try {
-                SnapshotRegion region = SnapshotRegion.read(file, portal, paletteCodec);
+                if (next.end != null) {
+                    var arrival = SnapshotRegion.readEnd(file, next.end, paletteCodec);
+                    return new Prepared(arrival.region(), SnapshotBlockLight.rebuild(arrival.region()), arrival);
+                }
+                SnapshotRegion region = SnapshotRegion.read(file, next.nether, paletteCodec);
                 PortalOpening target = region.destination();
-                if (portal.width() != target.width() || portal.height() != target.height()) return null;
-                return new Prepared(region, SnapshotBlockLight.rebuild(region));
+                if (next.nether.width() != target.width() || next.nether.height() != target.height()) return null;
+                return new Prepared(region, SnapshotBlockLight.rebuild(region), null);
             } catch (IOException | RuntimeException e) {
                 throw new CompletionException(e);
             }
@@ -102,10 +106,14 @@ final class AutomaticPreviews {
                 return;
             }
             if (prepared == null) return;
-            if (!portal.equals(sight(client, level))) return;
+            if (!next.equals(sight(client, level))) return;
             try {
+                if (prepared.arrival != null) {
+                    PreviewSession.startEnd(client, level, next.end, prepared.arrival, prepared.light);
+                    return;
+                }
                 PreviewMeshProbe.compile(client, level, prepared.region, prepared.light, mesh -> {
-                    PreviewSession.start(level, portal, prepared.region.destination(), mesh);
+                    PreviewSession.start(level, next.nether, prepared.region.destination(), mesh);
                     PreviewSession.queueNearby(client, prepared.region, prepared.light);
                 });
             } catch (RuntimeException e) {
@@ -114,7 +122,7 @@ final class AutomaticPreviews {
         }));
     }
 
-    private static PortalOpening sight(Minecraft client, ClientLevel level) {
+    private static Request sight(Minecraft client, ClientLevel level) {
         var camera = client.gameRenderer.mainCamera();
         if (camera == null) return null;
         Vec3 eye = camera.position();
@@ -127,18 +135,29 @@ final class AutomaticPreviews {
                     (world, pos) -> {
                         if (!world.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return OCCLUDED;
                         var state = world.getBlockState(pos);
-                        if (state.is(Blocks.NETHER_PORTAL)) return new Sighting(pos.immutable());
+                        if (state.is(Blocks.NETHER_PORTAL) || state.is(Blocks.END_PORTAL))
+                            return new Sighting(pos.immutable());
                         return state.isSolidRender() ? OCCLUDED : null;
                     }, ignored -> OCCLUDED);
             if (result.pos != null) {
-                var opening = PortalOpening.at(level, result.pos);
-                if (opening.isPresent()) return opening.get();
+                if (level.getBlockState(result.pos).is(Blocks.END_PORTAL)) {
+                    var opening = EndPortalPatch.at(level, result.pos);
+                    if (opening.isPresent() && eye.y > EndViewTransform.center(opening.get()).y + 0.025)
+                        return new Request(level, null, opening.get());
+                } else {
+                    var opening = PortalOpening.at(level, result.pos);
+                    if (opening.isPresent()) return new Request(level, opening.get(), null);
+                }
             }
         }
         return null;
     }
 
     private record Sighting(BlockPos pos) {}
-    private record Request(ClientLevel level, PortalOpening portal) {}
-    private record Prepared(SnapshotRegion region, SnapshotBlockLight light) {}
+    private record Request(ClientLevel level, PortalOpening nether, EndPortalPatch end) {
+        boolean active() {
+            return end != null ? PreviewSession.isActiveFor(level, end) : PreviewSession.isActiveFor(level, nether);
+        }
+    }
+    private record Prepared(SnapshotRegion region, SnapshotBlockLight light, SnapshotRegion.EndArrival arrival) {}
 }

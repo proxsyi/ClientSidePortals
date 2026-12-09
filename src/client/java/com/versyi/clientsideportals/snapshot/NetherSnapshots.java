@@ -112,7 +112,7 @@ public final class NetherSnapshots {
                 || (old.dimension().equals(Level.NETHER) && next.dimension().equals(Level.OVERWORLD));
     }
 
-    private static Capture capture(ClientLevel level, ChunkPos center, int renderDistance) {
+    static Capture capture(ClientLevel level, ChunkPos center, int renderDistance) {
         int radius = Math.min(32, Math.max(0, renderDistance));
         var columns = new ArrayList<ChunkPos>();
         var sections = new ArrayList<Section>();
@@ -170,21 +170,22 @@ public final class NetherSnapshots {
     }
 
     static Path fileFor(Path directory, PortalOpening opening) {
+        return fileFor(directory, opening.storageKey());
+    }
+
+    static Path fileFor(Path directory, String key) {
         try {
-            byte[] data = opening.storageKey().getBytes(StandardCharsets.UTF_8);
+            byte[] data = key.getBytes(StandardCharsets.UTF_8);
             return directory.resolve(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data)) + ".nbt");
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
     }
 
-    private static Path write(Path dir, PortalOpening source, PortalOpening viewer, Capture data) throws IOException {
-        Files.createDirectories(dir);
+    static CompoundTag encodeRegion(Capture data) {
         CompoundTag root = new CompoundTag();
         root.putInt("schema", SnapshotRegion.SCHEMA);
         root.putInt("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
-        root.put("destination", source.toTag());
-        root.put("viewer", viewer.toTag());
         root.putInt("minSectionY", data.minSectionY);
         root.putInt("maxSectionY", data.maxSectionY);
         root.putLongArray("loadedColumns", data.columns.stream().mapToLong(ChunkPos::pack).toArray());
@@ -198,13 +199,21 @@ public final class NetherSnapshots {
             sections.add(tag);
         }
         root.put("sections", sections);
+        return root;
+    }
+
+    private static Path write(Path dir, PortalOpening source, PortalOpening viewer, Capture data) throws IOException {
+        Files.createDirectories(dir);
+        CompoundTag root = encodeRegion(data);
+        root.put("destination", source.toTag());
+        root.put("viewer", viewer.toTag());
         Path file = fileFor(dir, viewer);
         Path stage = Files.createTempFile(dir, "snapshot-", ".tmp");
         try {
             NbtIo.writeCompressed(root, stage);
             // Read back with a byte budget before replacing the previous usable snapshot.
             SnapshotRegion verified = SnapshotRegion.read(stage, viewer, data.codec);
-            if (!verified.destination().equals(source) || verified.sectionCount() != sections.size()) {
+            if (!verified.destination().equals(source) || verified.sectionCount() != data.sections().size()) {
                 throw new IOException("Snapshot verification failed");
             }
             Files.move(stage, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -214,9 +223,9 @@ public final class NetherSnapshots {
         }
     }
 
-    private record Section(int x, int y, int z, PalettedContainer<BlockState> states) {}
+    record Section(int x, int y, int z, PalettedContainer<BlockState> states) {}
 
-    private record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items,
+    record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec) {}
 
     private static final class Pending {
