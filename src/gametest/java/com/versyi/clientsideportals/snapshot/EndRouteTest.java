@@ -6,6 +6,7 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.WinScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -32,6 +33,8 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("fill 2 79 2 8 79 8 minecraft:stone");
             server.runCommand("tp @a 7.5 80 7.5");
             server.runCommand("spawnpoint @a 7 80 7");
+            server.runCommand("fill 13 80 8 19 84 12 minecraft:stone hollow");
+            server.runCommand("setblock 15 81 10 minecraft:glowstone");
             server.runCommand("fill 3 80 3 5 80 5 minecraft:end_portal");
             context.waitFor(client -> client.level != null && client.level.getBlockState(new BlockPos(4, 80, 4))
                     .is(Blocks.END_PORTAL), 300);
@@ -66,6 +69,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             if (returnRoute.position().distanceToSqr(7.5, 80.0, 7.5) > 16) {
                 throw new AssertionError("End return did not record the new player spawn: " + returnRoute.position());
             }
+            assertLightParity(context, returnRoute.region());
             // Hit the cached entrance from above without touching or teleporting through it.
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
@@ -125,6 +129,28 @@ public final class EndRouteTest implements FabricClientGameTest {
                     "Automatic End return preview changed {} of {} pixel samples without altering the cached route",
                     returnChanged, returnPixels.length);
         }
+    }
+
+    private static void assertLightParity(ClientGameTestContext context, SnapshotRegion returned) {
+        var roof = new BlockPos(16, 85, 10);
+        var under = new BlockPos(16, 81, 10);
+        var far = new BlockPos(18, 82, 10);
+        var probes = List.of(roof, under, far);
+        var expected = List.of(0, 15, 14, 0, 11, 0);
+        var live = context.computeOnClient(client -> {
+            var light = client.level.getLightEngine();
+            return probes.stream().flatMap(pos -> java.util.stream.Stream.of(
+                    light.getLayerListener(LightLayer.BLOCK).getLightValue(pos),
+                    light.getLayerListener(LightLayer.SKY).getLightValue(pos))).toList();
+        });
+        var detached = SnapshotBlockLight.rebuild(returned);
+        var rebuilt = probes.stream().flatMap(pos -> java.util.stream.Stream.of(
+                detached.at(pos, LightLayer.BLOCK).orElse(-1), detached.at(pos, LightLayer.SKY).orElse(-1))).toList();
+        if (!live.equals(rebuilt) || !live.equals(expected)) {
+            throw new AssertionError("Rebuilt light diverged from native light: live=" + live + ", rebuilt=" + rebuilt);
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Detached block and sky light match live Minecraft above a roof and across a sealed chunk boundary: {}", rebuilt);
     }
 
     private static int[] sampleCenter(ClientGameTestContext context) {
