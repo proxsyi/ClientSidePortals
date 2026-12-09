@@ -44,6 +44,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         verifyDestinationCull();
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader")) {
+                server.runCommand("gamerule minecraft:advance_time false");
+                server.runCommand("time set noon");
+                server.runCommand("weather clear");
+            }
             game.getConnection().waitForChunksRender();
             verifySeamPixels(context);
             verifyMatchingFrameBridge(context);
@@ -70,6 +75,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, SMALL, LARGE);
             server.runCommand("execute in minecraft:the_nether run tp @a 5.0 49 -2.5 0 -2");
             verifyAperture(context, SMALL, "beta-small-to-large");
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader"))
+                IrisShaderActivationTest.verifyIsolatedSurface(context, "Overworld-bound Nether");
 
             context.waitTicks(310);
             server.runCommand("execute in minecraft:the_nether run tp @a 5.0 49 4.5 0 0");
@@ -78,6 +85,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader")) {
+                IrisShaderActivationTest.verifyIsolatedSurface(context, "Nether-bound");
+                IrisShaderActivationTest.verifyShadowPreflight(context, server, LARGE);
+                IrisShaderActivationTest.verifySildurStockShadow(context, server, LARGE);
+            }
             verifyOutlineSuppression(context);
             verifyCapturedRoots(folder);
             verifyObservedProjectile(context, server);
