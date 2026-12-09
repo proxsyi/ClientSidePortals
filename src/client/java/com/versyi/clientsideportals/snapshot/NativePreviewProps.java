@@ -343,7 +343,7 @@ final class NativePreviewProps {
             if (draws.isEmpty()) return;
             try (var pass = encoder.createRenderPass(() -> "Native detached item and boat models",
                     target.getColorTextureView(), Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
+                pass.setPipeline(NativeArrivalPipelines.compiled(PIPELINE));
                 pass.setUniform("PropView", uniform);
                 for (var draw : draws) {
                     pass.setUniform("PropTexture", draw.texture, draw.sampler);
@@ -422,7 +422,7 @@ final class NativePreviewProps {
             var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             try (var pass = encoder.createRenderPass(() -> "Native detached lit entity models", target.getColorTextureView(),
                     Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(BOAT_PIPELINE));
+                pass.setPipeline(NativeArrivalPipelines.compiled(BOAT_PIPELINE));
                 pass.setUniform("Lighting", lighting);
                 // Per-boat UVs address the independent destination block and sky levels.
                 pass.setUniform("BoatLightmap", lightmap, nearest);

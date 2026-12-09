@@ -333,7 +333,7 @@ final class PreviewSession {
         List<PreviewTarget.Layer> layers = (!validate || current.hasLandingForeground(clip, bounds, eye, distance, plane))
                 ? current.select(clip, bounds, eye, distance, plane) : List.of();
         if (layers.isEmpty() && validate) return null;
-        try {
+        try (var nativePipelines = NativeArrivalPipelines.begin()) {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
