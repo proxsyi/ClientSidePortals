@@ -68,10 +68,17 @@ public final class LoopbackServerTest implements FabricClientGameTest {
             context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
             context.waitFor(client -> client.level == null && client.getConnection() == null
                     && PortalCacheScope.current(client) == null, 160);
+            // Drain the old socket before reconnecting. A rejoin must have a
+            // new live session object but the same persistent cache directory.
+            context.waitTicks(20);
             LOG.info("CSP_LOOPBACK_RECONNECT");
             connect(context, endpoint);
             context.waitFor(client -> client.level != null && client.player != null
-                    && client.level.dimension() == Level.OVERWORLD && scope.equals(PortalCacheScope.current(client)), 600);
+                    && client.level.dimension() == Level.OVERWORLD
+                    && PortalCacheScope.current(client) != null, 600);
+            var rejoinedScope = context.computeOnClient(PortalCacheScope::current);
+            if (rejoinedScope.session() == scope.session() || !rejoinedScope.directory().equals(scope.directory()))
+                throw new AssertionError("Rejoin did not acquire a new session backed by the same saved portal cache");
             LOG.info("CSP_LOOPBACK_RECONNECT_READY");
             context.waitFor(client -> client.player != null && client.player.getZ() < 0
                     && PreviewSession.isPreparedFor(client.level, overworld), 450);
