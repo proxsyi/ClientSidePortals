@@ -5,14 +5,12 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,20 +46,21 @@ public final class EndSnapshotCapture {
 
     public static void beforeRespawn(Minecraft client, ClientLevel target) {
         pending = null;
+        var scope = PortalCacheScope.current(client);
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || client.level == null
-                || client.player == null || client.getSingleplayerServer() == null || target == null
+                || client.player == null || scope == null || target == null
                 || WRITING.get()) return;
         if (client.level.dimension().equals(Level.END) == target.dimension().equals(Level.END)) return;
         var patch = EndPortalPatch.touching(client.level, client.player.getBoundingBox());
         if (patch.isEmpty()) return;
-        pending = new Pending(client.getSingleplayerServer(), target, patch.get());
+        pending = new Pending(scope, target, patch.get());
     }
 
     private static void tick(Minecraft client) {
         Pending state = pending;
         if (state == null) return;
         var player = client.player;
-        if (client.level != state.target || client.getSingleplayerServer() != state.server || player == null
+        if (client.level != state.target || !state.scope.equals(PortalCacheScope.current(client)) || player == null
                 || state.remaining-- <= 0) {
             pending = null;
             return;
@@ -88,7 +87,7 @@ public final class EndSnapshotCapture {
             LOGGER.warn("Could not capture the observed End route", ex);
             return;
         }
-        Path dir = state.server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals").resolve("end-routes");
+        Path dir = state.scope.directory().resolve("end-routes");
         DISK.execute(() -> {
             try {
                 write(state, capture, dir);
@@ -137,7 +136,7 @@ public final class EndSnapshotCapture {
     }
 
     private static final class Pending {
-        final IntegratedServer server;
+        final PortalCacheScope scope;
         final ClientLevel target;
         final EndPortalPatch patch;
         int remaining = 300;
@@ -146,8 +145,8 @@ public final class EndSnapshotCapture {
         float yaw;
         float pitch;
 
-        Pending(IntegratedServer server, ClientLevel target, EndPortalPatch patch) {
-            this.server = server;
+        Pending(PortalCacheScope scope, ClientLevel target, EndPortalPatch patch) {
+            this.scope = scope;
             this.target = target;
             this.patch = patch;
         }

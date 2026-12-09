@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 public final class DetachedMeshTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         try (var singleplayer = context.worldBuilder().create()) {
             singleplayer.getConnection().waitForChunksRender();
             var fixture = fixture();
@@ -193,6 +194,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         var disabled = new CompletableFuture<int[]>();
         context.runOnClient(client -> readPortalCenter(client, disabled));
         context.waitFor(client -> disabled.isDone(), 100);
+        if (!rotated) PortalShowcaseCapture.still(context, "nether-vanilla-fallback");
         var shown = new CompletableFuture<int[]>();
         server.runCommand("fill -1 80 0 2 84 0 minecraft:stone");
         context.waitFor(client -> client.level.getBlockState(new BlockPos(1, 82, 0)).is(Blocks.STONE), 120);
@@ -226,6 +228,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test")
                     .info("Automatically activated {} two-section portal preview changed {} of {} sampled pixels",
                             rotated ? "rotated" : "aligned", changed, before.length);
+            PortalShowcaseCapture.still(context, rotated ? "nether-rotated-view" : "nether-cached-view");
             if (!rotated) {
                 long beforeSwirl = context.computeOnClient(client -> PortalPixelSwirl.drawCount());
                 var withSwirl = new CompletableFuture<int[]>();
@@ -241,6 +244,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     if (altered < 24) throw new AssertionError("Instanced portal pixels were not visible: " + altered);
                     LoggerFactory.getLogger("client_side_portals_test")
                             .info("Opt-in portal cube swirl changed {} center pixels in the live view", altered);
+                    PortalShowcaseCapture.still(context, "nether-pixel-swirl");
+                    PortalShowcaseCapture.clip(context, "swirl", 24, 2);
                 } finally {
                     context.runOnClient(client -> PortalPixelSwirl.toggle());
                 }
@@ -318,6 +323,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         long preparedCamera = context.computeOnClient(client -> PreviewSession.landingFrameCount());
         context.waitFor(client -> client.player != null && !client.player.isCreative()
                 && PreviewSession.isActiveFor(client.level, portal), 240);
+        if (!rotated) assertSurvivalRunThrough(context, server);
 
         // First touch, then step back before vanilla's normal survival charge completes.
         server.runCommand("tp @a 0.5 81 2.5 0 0");
@@ -336,6 +342,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         server.runCommand("tp @a 0.5 81 2.5 0 0");
         context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
         var predicted = context.computeOnClient(PreviewMeshProbe::predictedNetherLanding);
+        if (!rotated && PortalShowcaseCapture.enabled()) {
+            context.waitTicks(44);
+            PortalShowcaseCapture.clip(context, "crossing", 34, 2);
+            PortalShowcaseCapture.still(context, "nether-live-arrival");
+        }
         context.waitFor(client -> client.level != null && client.level.dimension().equals(
                 net.minecraft.world.level.Level.NETHER) && client.player != null
                 && !(client.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen), 480);
@@ -375,6 +386,34 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     "{} survival portal landed at {} and dissolved its cached scene; retreat did not commit",
                     rotated ? "Rotated" : "Aligned", landing);
         }
+    }
+
+    private static void assertSurvivalRunThrough(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        server.runCommand("fill -2 80 -1 2 80 1 minecraft:stone");
+        server.runCommand("fill -2 80 3 2 80 6 minecraft:stone");
+        server.runCommand("tp @a 0.5 81 0.25 0 0");
+        context.waitFor(client -> Math.abs(client.player.getZ() - 0.25) < 0.1 && client.player.onGround(), 60);
+        long prepared = context.computeOnClient(client -> PreviewSession.landingFrameCount());
+        var input = context.getInput();
+        input.holdKey(options -> options.keySprint);
+        input.holdKey(options -> options.keyUp);
+        input.holdKey(options -> options.keyJump);
+        try {
+            context.waitFor(client -> client.player.getY() > 81.25, 20);
+            input.releaseKey(options -> options.keyJump);
+            context.waitFor(client -> client.player.getZ() > 3.4, 40);
+        } finally {
+            input.releaseKey(options -> options.keyJump);
+            input.releaseKey(options -> options.keyUp);
+            input.releaseKey(options -> options.keySprint);
+        }
+        if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
+                || context.computeOnClient(client -> PreviewSession.landingFrameCount()) != prepared) {
+            throw new AssertionError("A physical sprint/jump through the aperture committed a transfer");
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Survival sprint and jump crossed the portal plane without committing a transfer");
     }
 
     private static void assertRotatedReturn(ClientGameTestContext context,

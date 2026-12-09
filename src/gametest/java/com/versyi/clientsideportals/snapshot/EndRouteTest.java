@@ -26,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 public final class EndRouteTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();
             var server = game.getServer();
@@ -98,6 +99,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Automatic End preview changed {} of {} pixel samples in the horizontal aperture", changed, vanilla.length);
+            PortalShowcaseCapture.still(context, "end-preview");
             long beforeBreak = context.computeOnClient(client -> PreviewSession.endFrameCount());
             server.runCommand("fill 3 80 3 5 80 5 minecraft:air");
             context.waitFor(client -> !PreviewSession.isActiveFor(client.level, entrance), 100);
@@ -131,6 +133,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Automatic End return preview changed {} of {} pixel samples without altering the cached route",
                     returnChanged, returnPixels.length);
+            PortalShowcaseCapture.still(context, "end-return-preview");
         }
     }
 

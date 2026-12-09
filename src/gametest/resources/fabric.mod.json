@@ -4,6 +4,6 @@
   "version": "0.0.0-dev",
   "environment": "client",
   "entrypoints": {
-    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.DetachedMeshTest", "com.versyi.clientsideportals.snapshot.EndRouteTest"]
+    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.DetachedMeshTest", "com.versyi.clientsideportals.snapshot.EndRouteTest", "com.versyi.clientsideportals.snapshot.LoopbackServerTest"]
   }
 }

@@ -16,7 +16,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +33,7 @@ public final class PreviewMeshProbe {
     private PreviewMeshProbe() {}
 
     public static boolean preparedLocalCrossing(Minecraft client) {
-        if (client.level == null || client.player == null || client.getSingleplayerServer() == null
+        if (client.level == null || client.player == null || PortalCacheScope.current(client) == null
                 || client.player.isCreative() || client.player.isSpectator()) return false;
         return PortalOpening.nearPlayer(client.level, client.player.getBoundingBox(), 0.2)
                 .filter(portal -> PreviewSession.isPreparedFor(client.level, portal)).isPresent();
@@ -80,9 +79,9 @@ public final class PreviewMeshProbe {
     private static int run(FabricClientCommandSource source, boolean preview) {
         Minecraft client = source.getClient();
         ClientLevel level = client.level;
-        var server = client.getSingleplayerServer();
-        if (pending || server == null || level == null) {
-            source.sendError(Component.literal("Mesh probe needs an idle local singleplayer client."));
+        var scope = PortalCacheScope.current(client);
+        if (pending || scope == null || level == null) {
+            source.sendError(Component.literal("Mesh probe needs an idle client with an enabled portal cache."));
             return 0;
         }
         var opening = PortalOpening.nearPlayer(level, source.getPlayer().getBoundingBox(), 8);
@@ -90,7 +89,7 @@ public final class PreviewMeshProbe {
             source.sendError(Component.literal("Move within eight blocks of a lit Nether portal."));
             return 0;
         }
-        Path folder = server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals");
+        Path folder = scope.directory();
         Path file = NetherSnapshots.fileFor(folder, opening.get());
         if (!Files.isRegularFile(file)) {
             source.sendError(Component.literal("No saved destination for this opening. Cross in both directions first."));
@@ -108,7 +107,7 @@ public final class PreviewMeshProbe {
             }
         }).whenComplete((prepared, failure) -> client.execute(() -> {
             pending = false;
-            if (client.level != level) return;
+            if (client.level != level || !scope.equals(PortalCacheScope.current(client))) return;
             if (failure != null) {
                 LOGGER.warn("Could not prepare detached terrain", failure);
                 source.sendError(Component.literal("Could not prepare the portal snapshot."));

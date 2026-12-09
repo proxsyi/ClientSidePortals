@@ -5,7 +5,6 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -25,7 +24,6 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,15 +61,15 @@ public final class NetherSnapshots {
         pending = null;
         ClientLevel old = minecraft.level;
         LocalPlayer player = minecraft.player;
-        IntegratedServer server = minecraft.getSingleplayerServer();
-        if (old == null || player == null || server == null || WRITE_PENDING.get() ||
+        PortalCacheScope scope = PortalCacheScope.current(minecraft);
+        if (old == null || player == null || scope == null || WRITE_PENDING.get() ||
                 !isNetherPair(old, next)) return;
         Optional<PortalOpening> origin = PortalOpening.nearPlayer(old, player.getBoundingBox(), 0.35);
         if (origin.isEmpty()) return;
         try {
             long start = System.nanoTime();
             Capture snapshot = capture(old, player.chunkPosition(), minecraft.options.getEffectiveRenderDistance());
-            pending = new Pending(server, next, origin.get(), snapshot, 80);
+            pending = new Pending(scope, next, origin.get(), snapshot, 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
         } catch (RuntimeException ex) {
@@ -83,7 +81,7 @@ public final class NetherSnapshots {
         Pending current = pending;
         if (current == null) return;
         LocalPlayer player = minecraft.player;
-        if (minecraft.getSingleplayerServer() != current.server || minecraft.level != current.next ||
+        if (!current.scope.equals(PortalCacheScope.current(minecraft)) || minecraft.level != current.next ||
                 player == null || current.remaining-- <= 0) {
             pending = null;
             return;
@@ -91,7 +89,7 @@ public final class NetherSnapshots {
         Optional<PortalOpening> target = PortalOpening.nearPlayer(current.next, player.getBoundingBox(), 1.6);
         if (target.isEmpty()) return;
         pending = null;
-        Path directory = current.server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals");
+        Path directory = current.scope.directory();
         if (!WRITE_PENDING.compareAndSet(false, true)) return;
         DISK.execute(() -> {
             try {
@@ -231,14 +229,14 @@ public final class NetherSnapshots {
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec) {}
 
     private static final class Pending {
-        final IntegratedServer server;
+        final PortalCacheScope scope;
         final ClientLevel next;
         final PortalOpening origin;
         final Capture capture;
         int remaining;
 
-        Pending(IntegratedServer server, ClientLevel next, PortalOpening origin, Capture capture, int remaining) {
-            this.server = server;
+        Pending(PortalCacheScope scope, ClientLevel next, PortalOpening origin, Capture capture, int remaining) {
+            this.scope = scope;
             this.next = next;
             this.origin = origin;
             this.capture = capture;

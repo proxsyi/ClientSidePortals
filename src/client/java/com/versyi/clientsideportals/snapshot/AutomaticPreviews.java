@@ -10,7 +10,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
-import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -63,8 +62,8 @@ final class AutomaticPreviews {
     private static void tick(Minecraft client) {
         if (++tick % 4 != 0 || !enabled) return;
         ClientLevel level = client.level;
-        var server = client.getSingleplayerServer();
-        if (level == null || server == null || client.player == null) {
+        var scope = PortalCacheScope.current(client);
+        if (level == null || scope == null || client.player == null) {
             wanted = null;
             return;
         }
@@ -76,7 +75,7 @@ final class AutomaticPreviews {
         if (next == null || busy || tick < retryTick || next.active()) return;
         retryTick = tick + 60;
 
-        Path directory = server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals");
+        Path directory = scope.directory();
         Path file = next.end != null ? NetherSnapshots.fileFor(directory.resolve("end-routes"), next.end.key())
                 : NetherSnapshots.fileFor(directory, next.nether);
         var paletteCodec = PalettedContainer.codecRW(BlockState.CODEC,
@@ -100,7 +99,7 @@ final class AutomaticPreviews {
         }, WORKER).whenComplete((prepared, failure) -> client.execute(() -> {
             busy = false;
             if (!enabled || started != generation || !next.equals(wanted) || client.level != level
-                    || client.getSingleplayerServer() != server) return;
+                    || !scope.equals(PortalCacheScope.current(client))) return;
             if (failure != null) {
                 LOGGER.debug("Portal cache unavailable; keeping vanilla", failure);
                 return;

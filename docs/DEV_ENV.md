@@ -59,3 +59,15 @@ Run `/cspmesh pixels` in the dev instance to toggle an optional Nether overlay. 
 A prepared Nether crossing predicts vanilla's landing position and yaw from the source and saved destination opening. It discards the held view if the server's actual arrival is too different and reveals from the fallback veil instead. The aligned Survival fixture now links to a real, separately built vanilla destination. A covering dissolve is not proof of frame-exact continuity, especially for rotated or relinked routes.
 
 Run `/cspmesh stats` once to start a bounded timing sample and again to stop and see p95 CPU time for the preview render submission (before the optional overlay), incremental section compilation, and pixel effect. It does not wait for the GPU or measure overall frame time. Use comparable views and separately test larger snapshots, multiple visible openings, and the effect off/on before setting a release budget.
+
+### Vanilla loopback and gameplay capture
+
+The optional dedicated-server fixture runs an unmodified 26.3 server on `127.0.0.1` only. Supply the official server JAR and a vanilla `eula.txt` the operator has personally accepted:
+
+```sh
+python3 docs/scripts/vanilla_loopback.py --server-jar /path/to/minecraft-server.jar --eula /path/to/eula.txt
+```
+
+It allows only the synthetic test player, uses a disposable world under `build/`, and stops both processes on exit. The client tests real Survival transfers, persists only locally observed snapshots, and checks a return preview. No server plugin, custom portal packets, or peer sharing is used. The remote-cache code is opt-in and currently accepts only verified loopback endpoints in a dev launch; ordinary online servers retain vanilla behavior.
+
+Use `-PportalMediaDir=run/showcase` with the isolated client gametest to record actual PNG frames for short clips. The capture is off by default and must never be pointed at a personal save. The optional pixel effect now shares the preview submission; `/cspmesh stats` distinguishes CPU figures with and without it.

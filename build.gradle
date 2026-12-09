@@ -123,3 +123,15 @@ fabricApi {
 loom.runs.named('clientGameTest') {
     runDir 'build/portal-client-test'
 }
+
+tasks.named('runClientGameTest', JavaExec) {
+    def loopbackPort = providers.gradleProperty('portalVanillaPort')
+    def mediaDir = providers.gradleProperty('portalMediaDir')
+    if (mediaDir.isPresent()) {
+        systemProperty 'clientSidePortals.mediaDir', file(mediaDir.get()).absolutePath
+    }
+    if (loopbackPort.isPresent()) {
+        systemProperty 'clientSidePortals.loopbackFixture', 'true'
+        systemProperty 'clientSidePortals.loopbackPort', loopbackPort.get()
+    }
+}
