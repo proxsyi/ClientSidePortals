@@ -27,7 +27,7 @@ public final class IrisRenderBridge {
     private static float previousYaw, previousPitch;
     private static boolean moving;
     private static int examples;
-    private static MatrixTrace early, irisEntry, irisRestore;
+    private static MatrixTrace early, levelEntry, irisEntry, irisRestore;
     private static long tracedEntry, tracedRestore, tracedCompose;
     private static final Set<String> traceExamples = new HashSet<>();
 
@@ -42,6 +42,7 @@ public final class IrisRenderBridge {
         accounted = false;
         if (IRIS == null || !IRIS.active() || IRIS.shadows() || view == null || !view.initialized) {
             previousPosition = null;
+            early = levelEntry = irisEntry = irisRestore = null;
             return;
         }
         moving = previousPosition != null && (!previousPosition.equals(view.pos)
@@ -50,7 +51,13 @@ public final class IrisRenderBridge {
         previousYaw = view.yRot;
         previousPitch = view.xRot;
         early = MatrixTrace.read(view);
-        irisEntry = irisRestore = null;
+        levelEntry = irisEntry = irisRestore = null;
+    }
+
+    /** After Iris applies real-view bob, but before its light-camera substitution. */
+    public static void measureEffectiveCamera(CameraRenderState view) {
+        if (!MEASURE || early == null || view == null || !view.initialized || IRIS.shadows()) return;
+        levelEntry = MatrixTrace.read(view);
         long start = System.nanoTime();
         permit = PreviewSession.shadowPreflight(view);
         long elapsed = System.nanoTime() - start;
@@ -80,10 +87,11 @@ public final class IrisRenderBridge {
     static long[] traceCounts() { return new long[]{tracedEntry, tracedRestore, tracedCompose}; }
 
     private static void traceCompose(CameraRenderState state) {
-        if (early == null || irisEntry == null || irisRestore == null || state == null) return;
+        if (early == null || levelEntry == null || irisEntry == null || irisRestore == null || state == null) return;
         tracedCompose++;
         var compose = MatrixTrace.read(state);
-        String changes = "early→entry " + early.changes(irisEntry)
+        String changes = "early→level " + early.changes(levelEntry)
+                + "; level→entry " + levelEntry.changes(irisEntry)
                 + "; entry→restore " + irisEntry.changes(irisRestore)
                 + "; restore→compose " + irisRestore.changes(compose);
         if (traceExamples.size() < 20 && traceExamples.add(changes)) {
@@ -98,6 +106,18 @@ public final class IrisRenderBridge {
             var actual = HostProjection.traceProjection(state.projectionMatrix);
             return new MatrixTrace(state.projectionMatrix.get(new float[16]), actual.get(new float[16]),
                     state.viewRotationMatrix.get(new float[16]), actual.mul(state.viewRotationMatrix).get(new float[16]));
+        }
+
+        boolean exact(MatrixTrace next) {
+            return next != null && sameBits(stateProjection, next.stateProjection)
+                    && sameBits(uploadedProjection, next.uploadedProjection) && sameBits(viewRotation, next.viewRotation)
+                    && sameBits(product, next.product);
+        }
+
+        private static boolean sameBits(float[] a, float[] b) {
+            for (int i = 0; i < a.length; i++)
+                if (Float.floatToRawIntBits(a[i]) != Float.floatToRawIntBits(b[i])) return false;
+            return true;
         }
 
         String changes(MatrixTrace next) {
@@ -124,12 +144,14 @@ public final class IrisRenderBridge {
     static void shadowComposition(PreviewSession.ShadowProof after) {
         if (!hasPendingShadowPermit()) return;
         accounted = true;
-        if (permit.equals(after)) {
+        if (permit.equals(after) && levelEntry != null && levelEntry.exact(irisEntry) && levelEntry.exact(irisRestore)) {
             matched++;
             if (moving) motionMatched++;
         } else {
             if (examples++ < 5) LoggerFactory.getLogger("client_side_portals").info(
-                    "Iris shadow preflight composition mismatch: {}", permit.describeMismatch(after));
+                    "Iris shadow preflight composition mismatch: {}; level/entry exact={}; level/restore exact={}",
+                    permit.describeMismatch(after), levelEntry != null && levelEntry.exact(irisEntry),
+                    levelEntry != null && levelEntry.exact(irisRestore));
             recordMiss();
         }
     }
