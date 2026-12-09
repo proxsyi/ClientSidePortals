@@ -7,6 +7,9 @@ import java.util.concurrent.CompletableFuture;
 
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.LoggerFactory;
 
@@ -101,32 +104,54 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         });
     }
 
-    static void verifySildurStockShadow(ClientGameTestContext context, PortalOpening opening) {
+    static void verifySildurStockShadow(ClientGameTestContext context, TestServerContext server,
+                                        PortalOpening opening) {
         if (!Boolean.getBoolean("clientSidePortals.irisShadowDiagnostic")) return;
         if (!expectedPack().startsWith("Sildur's Enhanced Default"))
             throw new AssertionError("This fixture toggles an option specific to the pinned Sildur pack");
-        context.waitTicks(12);
-        int preview = floorPurplePixels(context);
-        PortalShowcaseCapture.still(context, "sildur-floor-preview");
-        context.runOnClient(client -> {
-            AutomaticPreviews.enable(false);
-            PreviewSession.stop();
+        boolean hideHud = context.computeOnClient(client -> {
+            if (client.gui.hud.isHidden()) return false;
+            client.gui.hud.toggle();
+            return true;
         });
         try {
+            context.waitTicks(12);
+            FloorShadow noGlass = floorShadow(context);
+            // Stained glass shares the portal's source section but not its opening.
+            var glass = new BlockPos(9, 81, 2);
+            server.runCommand("fill 9 81 2 10 86 2 minecraft:cyan_stained_glass");
+            context.waitFor(client -> client.level.getBlockState(glass).is(Blocks.STAINED_GLASS.cyan()), 100);
+            context.waitTicks(24);
+            FloorShadow preview = floorShadow(context);
+            PortalShowcaseCapture.still(context, "sildur-floor-preview");
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
             context.waitTicks(16);
-            int stock = floorPurplePixels(context);
+            FloorShadow stock = floorShadow(context);
             PortalShowcaseCapture.still(context, "sildur-floor-stock");
             setSildurColoredShadows(context, false);
-            int shadowOff = floorPurplePixels(context);
+            FloorShadow shadowOff = floorShadow(context);
             PortalShowcaseCapture.still(context, "sildur-floor-colored-shadow-disabled");
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Sildur floor shadow diagnostic: preview {}, stock {}, stock with colored shadows off {} purple pixels",
-                    preview, stock, shadowOff);
-            if (preview < 150 || stock < preview * 0.8 || shadowOff > stock * 0.2)
+                    "Sildur floor shadows: no-glass {} purple/{} cyan; preview {} purple/{} cyan; "
+                            + "stock {} purple/{} cyan; colored shadows off {} purple/{} cyan",
+                    noGlass.purple(), noGlass.cyan(), preview.purple(), preview.cyan(), stock.purple(),
+                    stock.cyan(), shadowOff.purple(), shadowOff.cyan());
+            if (preview.purple() < 150 || stock.purple() < preview.purple() * 0.8
+                    || shadowOff.purple() > stock.purple() * 0.2)
                 throw new AssertionError("Control did not isolate stock portal from Sildur colored shadows");
+            if (preview.cyan() - noGlass.cyan() < 100 || stock.cyan() < preview.cyan() * 0.8
+                    || shadowOff.cyan() > stock.cyan() * 0.2)
+                throw new AssertionError("Control did not isolate independent stained-glass shadows");
         } finally {
+            server.runCommand("fill 9 81 2 10 86 2 minecraft:air");
             setSildurColoredShadows(context, true);
-            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(true);
+                if (hideHud) client.gui.hud.toggle();
+            });
         }
         // Reload retired the old meshes. Wait for the first complete new
         // composition before handing back to the ordinary outline fixture.
@@ -151,19 +176,25 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         context.waitTicks(24);
     }
 
-    private static int floorPurplePixels(ClientGameTestContext context) {
-        var result = new CompletableFuture<Integer>();
+    private record FloorShadow(int purple, int cyan) {}
+
+    private static FloorShadow floorShadow(ClientGameTestContext context) {
+        var result = new CompletableFuture<FloorShadow>();
         context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
-                int count = 0;
+                int purple = 0, cyan = 0;
                 for (int y = image.getHeight() * 77 / 100; y < image.getHeight() * 81 / 100; y++) {
-                    for (int x = image.getWidth() * 35 / 100; x < image.getWidth() * 60 / 100; x++) {
+                    for (int x = image.getWidth() * 35 / 100; x < image.getWidth() * 97 / 100; x++) {
                         int color = image.getPixel(x, y);
                         int r = (color >>> 16) & 255, g = (color >>> 8) & 255, b = color & 255;
-                        if (b > r + 10 && r > g + 7 && b > g + 22) count++;
+                        if (x < image.getWidth() * 60 / 100) {
+                            if (b > r + 10 && r > g + 7 && b > g + 22) purple++;
+                        } else if (x >= image.getWidth() * 65 / 100 && g > r + 14 && b > r + 18 && Math.abs(b - g) < 38) {
+                            cyan++;
+                        }
                     }
                 }
-                result.complete(count);
+                result.complete(new FloorShadow(purple, cyan));
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
             }
