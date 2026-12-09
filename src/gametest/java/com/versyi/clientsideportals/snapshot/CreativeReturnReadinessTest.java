@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import org.slf4j.LoggerFactory;
@@ -71,9 +72,13 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     || context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels) {
                 throw new AssertionError("Uncached crossing did not use the unanimated native fallback");
             }
-            game.getConnection().waitForChunksRender();
+            if (replay == null) game.getConnection().waitForChunksRender();
+            // Fabric's generic checkpoint waits for a full nominal square of FULL
+            // chunks. At the QA render distance, unclipped corners need not arrive.
+            // The focused control instead waits for the actual camera, geometry and preview.
             server.runCommand(NETHER + "tp @a 4.5 49 7.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
+                    && (replay == null || focusedNetherPocketReady(client))
                     && PreviewSession.isPreparedFor(client.level, NETHER_OPENING)
                     && PreviewSession.activeTarget() != null, 180);
             // Let the real portal cooldown expire while facing the opening and warming its view.
@@ -211,6 +216,17 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     timedReturn ? "Timed Survival" : creative ? "Instant Creative" : "Zero-delay Survival",
                     snapshotEnabled ? "enabled" : "disabled");
         }
+    }
+
+    private static boolean focusedNetherPocketReady(net.minecraft.client.Minecraft client) {
+        // Both the return opening and the backed-up player position are in chunk (0, 0).
+        return client.player != null && client.player.isCreative() && !client.player.isSpectator()
+                && client.gui.screen() == null && client.level.hasChunk(0, 0)
+                && client.player.position().distanceToSqr(4.5, 49, 7.5) < 1e-6
+                && Math.abs(Mth.wrapDegrees(client.player.getYRot() - 180)) < 1e-4
+                && Math.abs(client.player.getXRot()) < 1e-4
+                && client.level.getBlockState(new BlockPos(4, 48, 7)).is(Blocks.OBSIDIAN)
+                && PortalOpening.at(client.level, NETHER_OPENING.corner()).filter(NETHER_OPENING::equals).isPresent();
     }
 
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,
