@@ -173,7 +173,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             if (!fresh.unwrapKey().orElseThrow().identifier().equals(expected))
                 throw new AssertionError("Live fixture biome is not swamp");
             var resolver = BiomeColors.WATER_COLOR_RESOLVER;
-            int live = resolver.getColor(fresh.value(), point.getX(), point.getZ());
+            int live = world.calculateBlockTint(point, resolver);
             int detached = new DetachedSectionRegion(world, saved, light).getBlockTint(point, resolver);
             if (live != detached || detached == -1) throw new AssertionError("Destination water tint did not round-trip");
             return detached;

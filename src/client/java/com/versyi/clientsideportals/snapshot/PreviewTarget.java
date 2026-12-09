@@ -66,6 +66,7 @@ final class PreviewTarget implements AutoCloseable {
     private SnapshotLighting renderedLighting;
     private net.minecraft.client.renderer.Lightmap lightmap;
     private float lastGamma = Float.NaN;
+    private float lastBlockFactor = Float.NaN;
 
     // Explicit initialization before the game prepares shader pipelines.
     static void register() { DetachedSky.register(); UnreadySections.register(); }
@@ -87,9 +88,12 @@ final class PreviewTarget implements AutoCloseable {
         if (lighting == null) return client.gameRenderer.levelLightmap();
         if (lightmap == null) lightmap = new net.minecraft.client.renderer.Lightmap();
         float gamma = client.options.gamma().get().floatValue();
-        if (gamma != lastGamma || !lighting.equals(renderedLighting)) {
-            lightmap.render(lighting.renderState(gamma));
+        var local = client.gameRenderer.gameRenderState().lightmapRenderState;
+        float blockFactor = local.blockFactor > 0f && Float.isFinite(local.blockFactor) ? local.blockFactor : 1.4f;
+        if (gamma != lastGamma || blockFactor != lastBlockFactor || !lighting.equals(renderedLighting)) {
+            lightmap.render(lighting.renderState(gamma, blockFactor));
             lastGamma = gamma;
+            lastBlockFactor = blockFactor;
             renderedLighting = lighting;
         }
         return lightmap.getTextureView();
