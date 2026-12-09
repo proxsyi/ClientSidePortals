@@ -10,6 +10,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -88,6 +89,7 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                         var captured = NetherSnapshots.capture(client.level, new ChunkPos(0, 0), eye, 1);
                         var region = SnapshotRegion.fromCapture(opening, captured);
                         var light = SnapshotBlockLight.rebuild(region);
+                        logLightingInputs(client, region, light, eye);
                         var atmosphere = SnapshotNetherFog.create(client.level, region)
                                 .at(eye, client.options.getEffectiveRenderDistance());
                         PreviewMeshProbe.compile(client, client.level, region, light, mesh -> {
@@ -118,6 +120,25 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                 context.runOnClient(client -> { if (client.gui.hud.isHidden()) client.gui.hud.toggle(); });
             }
             verify(live.join(), detached.join());
+        }
+    }
+
+    private static void logLightingInputs(net.minecraft.client.Minecraft client, SnapshotRegion region,
+                                          SnapshotBlockLight rebuilt, Vec3 eye) {
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        var nativeLight = client.gameRenderer.gameRenderState().lightmapRenderState;
+        log.info("Matched Nether lightmap at {}: captured={}, live skylight={}, live block tint={}, live sky tint={}, live ambient={}",
+                eye, region.lighting(), nativeLight.skyFactor, nativeLight.blockLightTint,
+                nativeLight.skyLightColor, nativeLight.ambientColor);
+        for (var probe : PROBES) {
+            // Examine the air immediately in front of the wall face (or above the floor).
+            var pos = BlockPos.containing(probe.x, probe.y + 0.01f, probe.z - 0.01f);
+            var blockLight = rebuilt.engine().getLayerListener(LightLayer.BLOCK);
+            var skyLight = rebuilt.engine().getLayerListener(LightLayer.SKY);
+            log.info("Matched Nether probe {} at {}: native light block/sky={}/{}, rebuilt={}/{}",
+                    probe.name, pos, client.level.getBrightness(LightLayer.BLOCK, pos),
+                    client.level.getBrightness(LightLayer.SKY, pos), blockLight.getLightValue(pos),
+                    skyLight.getLightValue(pos));
         }
     }
 
