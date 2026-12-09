@@ -43,6 +43,11 @@ public final class PreviewMeshProbe {
         return PreviewSession.predictedNetherLanding(client);
     }
 
+    public static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client,
+                                                                                      NetherLanding landing) {
+        return PreviewSession.retainArrival(client, landing);
+    }
+
     public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
         return PreviewSession.preparedNetherFrame(client, landing);
     }

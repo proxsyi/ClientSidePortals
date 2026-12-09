@@ -8,6 +8,9 @@
   "entrypoints": {
     "client": [
       "com.versyi.clientsideportals.PortalClient"
+    ],
+    "modmenu": [
+      "com.versyi.clientsideportals.config.PortalModMenu"
     ]
   },
   "depends": {

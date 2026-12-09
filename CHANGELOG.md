@@ -28,6 +28,6 @@
 - Prioritize exact sections from the moving camera and prewarm nearby opposite approaches. Keep the current camera live across an established portal; mark only genuinely unready depth rather than flashing the vanilla film or holding an older frame.
 - Correct diagonal paths around the obsidian frame so the preview switches to the newly visible side.
 - Bridge matching obsidian frames with native inner-face textures without widening the portal view.
-- Hold the arrival preview during confirmed instant local transfers and blend into the live view; reserve the pixel breakaway for timed transfers.
+- Render the saved Nether-route destination around the real moving camera during confirmed local arrivals, then blend into the live view. A default-on Mod Menu setting controls this arrival-only feature.
 - Prepare the return preview from the scene just left, without waiting on disk or reusing an obsolete saved view.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

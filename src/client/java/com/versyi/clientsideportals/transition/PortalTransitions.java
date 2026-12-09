@@ -2,6 +2,9 @@ package com.versyi.clientsideportals.transition;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import org.slf4j.LoggerFactory;
+import com.versyi.clientsideportals.config.PortalSettings;
+import com.versyi.clientsideportals.snapshot.PreviewMeshProbe;
+import net.minecraft.world.phys.Vec3;
 import com.versyi.clientsideportals.snapshot.NetherLanding;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
@@ -15,13 +18,13 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
-/** Developer-only visual cover. It observes the teleport; it never drives or delays it. */
+/** Developer-only destination view; never changes the server teleport or collision state. */
 public final class PortalTransitions {
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final long LOADING_TEXT_NS = 1_000_000_000L;
     private static final long INSTANT_SETTLE_NS = 100_000_000L;
-    private static final long INSTANT_HOLD_LIMIT_NS = 900_000_000L;
+    private static final long ARRIVAL_HOLD_LIMIT_NS = 2_500_000_000L;
     private static final long INSTANT_BLEND_NS = 140_000_000L;
     private static final int PIXELS_X = 26;
     private static final int PIXELS_Y = 15;
@@ -42,9 +45,11 @@ public final class PortalTransitions {
     private static long instantPreviewFrames;
     private static long instantPreviewBlends;
     private static long instantFallbacks;
-    private static boolean copyFailureLogged;
     private static long instantReadyReturns;
     private static long instantWaitingForSceneFrames;
+    private static long movingSnapshotFrames;
+    private static long snapshotFrames;
+    private static long earlySnapshotInputs;
 
     private PortalTransitions() {}
 
@@ -53,10 +58,29 @@ public final class PortalTransitions {
         LevelRenderEvents.END_MAIN.register(context -> {
             var client = Minecraft.getInstance();
             Crossing state = crossing;
-            if (state == null || state.destination != client.level || state.ready != 0
-                    || client.gui.screen() instanceof LevelLoadingScreen) return;
+            if (state == null || state.destination != client.level) return;
+            state.frame = null;
             var camera = context.levelState().cameraRenderState;
             if (camera == null || !camera.initialized || camera.blockPos == null || client.player == null) return;
+            if (state.snapshot != null && state.confirmed && camera.isFirstPerson && !camera.isPanoramicMode) {
+                try {
+                    state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, camera.projectionMatrix);
+                    if (state.frame != null) {
+                        snapshotFrames++;
+                        if (state.lastSnapshotEye != null && state.lastSnapshotEye.distanceToSqr(camera.pos) > 1e-6)
+                            movingSnapshotFrames++;
+                        state.lastSnapshotEye = camera.pos;
+                    } else {
+                        replace(null);
+                        return;
+                    }
+                } catch (RuntimeException failure) {
+                    LoggerFactory.getLogger("client_side_portals").debug("Could not render snapshot arrival", failure);
+                    replace(null);
+                    return;
+                }
+            }
+            if (state.ready != 0 || client.gui.screen() instanceof LevelLoadingScreen) return;
             // Native loading can time out before a section compiles. Keep observing the renderer;
             // never delay the transfer itself or reopen Minecraft's loading screen.
             boolean withinTerrain = !state.destination.isOutsideBuildHeight(camera.blockPos.getY())
@@ -64,7 +88,7 @@ public final class PortalTransitions {
             boolean cameraReady = !withinTerrain
                     || client.levelRenderer.isSectionCompiledAndVisible(camera.blockPos, 0L);
             long now = System.nanoTime();
-            if (state.instant) {
+            if (state.instant || state.snapshot != null) {
                 if (!instantReadyToReveal(state, client, camera.blockPos.getX() >> 4,
                         camera.blockPos.getZ() >> 4, withinTerrain, cameraReady, now)) return;
             } else if (!cameraReady) return;
@@ -78,37 +102,45 @@ public final class PortalTransitions {
             if (state == null) return;
             if (client.level != state.destination || System.nanoTime() - state.committed > TIMEOUT_NS) {
                 replace(null);
+            } else if (state.snapshot != null && state.ready == 0) {
+                try {
+                    state.snapshot.warm();
+                } catch (RuntimeException failure) {
+                    LoggerFactory.getLogger("client_side_portals").debug("Could not prepare snapshot arrival terrain", failure);
+                    replace(null);
+                }
             }
         });
     }
 
-    public static void commitInstant(ClientLevel destination, RenderTarget preview, NetherLanding expected) {
+    /** Retain a validated destination view before the source ClientLevel is detached. */
+    public static boolean commitSnapshot(Minecraft client, ClientLevel destination, NetherLanding expected,
+                                         boolean instant) {
+        if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !PortalSettings.snapshotArrival()
+                || destination == null || expected == null || !client.hasSingleplayerServer()) return false;
+        SnapshotArrival snapshot = PreviewMeshProbe.retainArrival(client, expected);
+        if (snapshot == null) return false;
+        var state = new Crossing(destination, System.nanoTime(), expected, instant);
+        state.snapshot = snapshot;
+        replace(state);
+        if (instant) {
+            instantCommits++;
+            instantPreviewCommits++;
+        }
+        return true;
+    }
+
+    public static void useNativeInstantArrival(ClientLevel destination) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
         instantCommits++;
-        replace(null);
-        try {
-            FrozenArrival frozen = FrozenArrival.copy(preview);
-            if (frozen != null && expected != null) {
-                Crossing state = new Crossing(destination, System.nanoTime(), expected, true);
-                state.frozen = frozen;
-                replace(state);
-                instantPreviewCommits++;
-                return;
-            } else if (frozen != null) frozen.retire();
-        } catch (RuntimeException failure) {
-            if (!copyFailureLogged) {
-                LoggerFactory.getLogger("client_side_portals").warn("Could not preserve instant portal preview", failure);
-                copyFailureLogged = true;
-            }
-        }
-        // No partial or wrong-direction snapshot, and no animated breakup, on an instant fallback.
         instantFallbacks++;
+        replace(null);
     }
 
     private static void replace(Crossing following) {
         Crossing previous = crossing;
         crossing = following;
-        if (previous != null && previous.frozen != null) previous.frozen.retire();
+        if (previous != null && previous.snapshot != null) previous.snapshot.close();
     }
 
     private static boolean instantReadyToReveal(Crossing state, Minecraft client, int chunkX, int chunkZ,
@@ -116,7 +148,7 @@ public final class PortalTransitions {
         if (state.firstHudFrame == 0) state.firstHudFrame = now;
         // An active renderer can continuously rebuild. Never hold the player's view
         // indefinitely, nor require a world/chunk/tick action to satisfy this visual check.
-        if (now - state.firstHudFrame >= INSTANT_HOLD_LIMIT_NS) return true;
+        if (now - state.firstHudFrame >= ARRIVAL_HOLD_LIMIT_NS) return true;
         boolean sceneReady = state.confirmed && cameraReady && (!withinTerrain
                 || (hasNearbyColumns(state.destination, chunkX, chunkZ) && client.levelRenderer.hasRenderedAllSections()));
         int loadedColumns = state.destination.getChunkSource().getLoadedChunksCount();
@@ -131,6 +163,22 @@ public final class PortalTransitions {
         }
         instantWaitingForSceneFrames++;
         return false;
+    }
+
+    /**
+     * Vanilla has received the world packets by the time it asks whether the player's mesh compiled.
+     * Close only this render gate, and only after the matching snapshot drew and actual collision columns
+     * arrived. Movement and interactions always use the real level; the preview is never installed.
+     */
+    public static boolean canUseAuthoritativeTerrain(Minecraft client) {
+        var state = crossing;
+        if (state == null || state.snapshot == null || !state.confirmed || state.frame == null
+                || state.destination != client.level || client.player == null || !client.player.isAlive()
+                || !client.hasSingleplayerServer() || !(client.gui.screen() instanceof LevelLoadingScreen)) return false;
+        var pos = client.player.blockPosition();
+        if (!hasNearbyColumns(state.destination, pos.getX() >> 4, pos.getZ() >> 4)) return false;
+        earlySnapshotInputs++;
+        return true;
     }
 
     private static boolean hasNearbyColumns(ClientLevel level, int centerX, int centerZ) {
@@ -176,9 +224,10 @@ public final class PortalTransitions {
                                   LevelLoadingScreen.Reason reason) {
         Crossing state = loadingState(client, reason);
         if (state == null) return false;
-        if (state.instant) {
-            state.frozen.draw(graphics, 255);
-            instantPreviewFrames++;
+        if (state.snapshot != null) {
+            if (state.frame == null) return false;
+            ArrivalOverlay.draw(state.frame, graphics, 255);
+            if (state.instant) instantPreviewFrames++;
             return true;
         }
         int[] confirmedColors = state.confirmed && !state.rejectPreview ? state.pixels : null;
@@ -217,8 +266,8 @@ public final class PortalTransitions {
             state.pixels = null;
             state.rejectPreview = true;
             rejectedArrivals++;
-            if (state.instant) {
-                instantFallbacks++;
+            if (state.instant || state.snapshot != null) {
+                if (state.instant) instantFallbacks++;
                 replace(null);
             }
         } else {
@@ -230,16 +279,17 @@ public final class PortalTransitions {
         Crossing state = crossing;
         if (state == null || client.level != state.destination || client.gui.screen() != null) return;
         long now = System.nanoTime();
-        if (state.ready == 0 && state.instant) {
+        if (state.ready == 0 && (state.instant || state.snapshot != null)) {
             if (state.firstHudFrame == 0) state.firstHudFrame = now;
-            if (now - state.firstHudFrame >= INSTANT_HOLD_LIMIT_NS) state.ready = now;
+            if (now - state.firstHudFrame >= ARRIVAL_HOLD_LIMIT_NS) state.ready = now;
         }
         if (state.ready == 0) {
             long elapsed = now - state.committed;
             if (elapsed >= TIMEOUT_NS) return;
-            if (state.instant) {
-                state.frozen.draw(graphics, 255);
-                instantPreviewFrames++;
+            if (state.snapshot != null) {
+                if (state.frame == null) return;
+                ArrivalOverlay.draw(state.frame, graphics, 255);
+                if (state.instant) instantPreviewFrames++;
             } else pixels(graphics, 0, state.confirmed && !state.rejectPreview ? state.pixels : null);
             if (!state.instant && elapsed >= LOADING_TEXT_NS)
                 graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
@@ -248,15 +298,15 @@ public final class PortalTransitions {
             return;
         }
         long elapsed = now - state.ready;
-        if (elapsed >= (state.instant ? INSTANT_BLEND_NS : DISSOLVE_NS)) {
+        if (elapsed >= (state.instant || state.snapshot != null ? INSTANT_BLEND_NS : DISSOLVE_NS)) {
             replace(null);
             completed++;
             return;
         }
-        if (state.instant) {
+        if (state.instant || state.snapshot != null) {
             int alpha = Math.clamp(Math.round(255 * (1f - elapsed / (float) INSTANT_BLEND_NS)), 0, 255);
-            state.frozen.draw(graphics, alpha);
-            instantPreviewBlends++;
+            if (state.frame != null) ArrivalOverlay.draw(state.frame, graphics, alpha);
+            if (state.instant) instantPreviewBlends++;
             return;
         }
         float t = Math.max(0, elapsed / (float) DISSOLVE_NS);
@@ -308,6 +358,10 @@ public final class PortalTransitions {
     public static long instantReadyReturnCount() { return instantReadyReturns; }
     public static long instantWaitingForSceneFrameCount() { return instantWaitingForSceneFrames; }
 
+    public static long earlySnapshotInputCount() { return earlySnapshotInputs; }
+    public static long snapshotFrameCount() { return snapshotFrames; }
+    public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
+
     private static final class Crossing {
         final ClientLevel destination;
         final long committed;
@@ -318,7 +372,9 @@ public final class PortalTransitions {
         int lastLoadedColumns = -1;
         long ready;
         int[] pixels;
-        FrozenArrival frozen;
+        SnapshotArrival snapshot;
+        RenderTarget frame;
+        Vec3 lastSnapshotEye;
         boolean revealStarted;
         boolean confirmed;
         boolean rejectPreview;

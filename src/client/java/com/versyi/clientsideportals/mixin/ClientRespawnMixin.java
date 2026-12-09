@@ -5,6 +5,7 @@ import com.versyi.clientsideportals.snapshot.NetherSnapshots;
 import com.versyi.clientsideportals.snapshot.PreviewMeshProbe;
 import com.versyi.clientsideportals.snapshot.PortalCacheScope;
 import com.versyi.clientsideportals.transition.PortalTransitions;
+import com.versyi.clientsideportals.config.PortalSettings;
 import com.versyi.clientsideportals.transition.LocalPortalCommit;
 import net.minecraft.util.Mth;
 import net.minecraft.client.Minecraft;
@@ -42,15 +43,22 @@ abstract class ClientRespawnMixin {
         if (NetherSnapshots.isNetherPair(client.level, destination)) {
             var commit = LocalPortalCommit.take(client, client.level, destination);
             var predicted = PreviewMeshProbe.predictedNetherLanding(client);
-            if (commit != null && commit.instant()) {
+            if (commit != null) {
                 var authoritative = commit.landing();
                 boolean sameLink = predicted != null && predicted.position().distanceToSqr(authoritative.position()) <= 2.25
                         && Math.abs(Mth.wrapDegrees(predicted.yaw() - authoritative.yaw())) <= 35
                         && Math.abs(predicted.pitch() - authoritative.pitch()) <= 30;
-                PortalTransitions.commitInstant(destination,
-                        sameLink ? PreviewMeshProbe.preparedNetherFrame(client, authoritative) : null, authoritative);
-            } else if (commit != null && (PreviewMeshProbe.preparedLocalCrossing(client) || predicted != null)) {
-                PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client, predicted), predicted);
+                boolean snapshot = sameLink && PortalTransitions.commitSnapshot(client, destination, authoritative,
+                        commit.instant());
+                if (!snapshot && commit.instant()) {
+                    PortalTransitions.useNativeInstantArrival(destination);
+                } else if (!snapshot && (PreviewMeshProbe.preparedLocalCrossing(client) || predicted != null)) {
+                    if (PortalSettings.legacyTransitionTest()) {
+                        PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client, predicted), predicted);
+                    } else if (PortalSettings.snapshotArrival()) {
+                        PortalTransitions.commit(destination, null, predicted);
+                    }
+                }
             }
         }
         NetherSnapshots.beforeRespawn(client, destination);

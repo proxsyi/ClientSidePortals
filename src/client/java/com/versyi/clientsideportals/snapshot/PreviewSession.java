@@ -214,14 +214,48 @@ final class PreviewSession {
         if (current == null || current.level != client.level || current.viewer == null || current.target == null
                 || current.lastProjection == null || landing == null || client.player == null
                 || !client.options.getCameraType().isFirstPerson()) return null;
-        // The aperture camera preserves its geometric projection. Vanilla's committed camera is
-        // different on some rotated links, so render a separate view for the handoff instead.
-        Vec3 eye = landing.position().add(0, client.player.getEyeHeight(), 0)
-                .subtract(new Vec3(current.anchor.x() * 16.0, current.anchor.y() * 16.0, current.anchor.z() * 16.0));
-        Vec3 direction = Vec3.directionFromRotation(landing.pitch(), landing.yaw());
-        Vec3 up = Vec3.directionFromRotation(landing.pitch() - 90, landing.yaw());
+        return drawArrival(client, current, landing.position().add(0, client.player.getEyeHeight(), 0),
+                landing.yaw(), landing.pitch(), current.lastProjection, true);
+    }
+
+    static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client, NetherLanding landing) {
+        Active current = active;
+        if (preparedNetherFrame(client, landing) == null) return null;
+        current.arrivalReferences++;
+        return new com.versyi.clientsideportals.transition.SnapshotArrival() {
+            private boolean closed;
+
+            @Override
+            public com.mojang.blaze3d.pipeline.RenderTarget draw(Minecraft minecraft, Vec3 eye, float yaw,
+                                                               float pitch, Matrix4f projection) {
+                if (closed || current.models != minecraft.getModelManager().getBlockStateModelSet()
+                        || current.snapshotForDisplay == null
+                        || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
+                current.target(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
+                return drawArrival(minecraft, current, eye, yaw, pitch, projection == null ? current.lastProjection : projection, false);
+            }
+
+            @Override public void warm() {
+                if (!closed && current.plan != null) current.buildNext();
+            }
+
+            @Override public void close() {
+                if (closed) return;
+                closed = true;
+                current.arrivalReferences--;
+                retireIfUnused(current);
+            }
+        };
+    }
+
+    private static com.mojang.blaze3d.pipeline.RenderTarget drawArrival(Minecraft client, Active current,
+            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate) {
+        // Use the destination camera, never reproject a photograph of the portal.
+        Vec3 eye = worldEye.subtract(sectionOrigin(current.anchor));
+        Vec3 direction = Vec3.directionFromRotation(pitch, yaw);
+        Vec3 up = Vec3.directionFromRotation(pitch - 90, yaw);
         Vec3 look = eye.add(direction);
-        var clip = new Matrix4f(current.lastProjection)
+        var clip = new Matrix4f(projection)
                 .lookAt((float) eye.x, (float) eye.y, (float) eye.z, (float) look.x, (float) look.y, (float) look.z,
                         (float) up.x, (float) up.y, (float) up.z);
         var plane = new Vector4f(0, 0, 0, 1);
@@ -230,9 +264,9 @@ final class PreviewSession {
         // The landing camera can see uncached sides of the opening, particularly
         // when facing back out of the Nether. Do not freeze a partially populated
         // Overworld frame; the existing transition veil remains safe without it.
-        List<PreviewTarget.Layer> layers = current.hasLandingForeground(clip, bounds, eye, distance, plane)
+        List<PreviewTarget.Layer> layers = (!validate || current.hasLandingForeground(clip, bounds, eye, distance, plane))
                 ? current.select(clip, bounds, eye, distance, plane) : List.of();
-        if (layers.isEmpty()) return null;
+        if (layers.isEmpty() && validate) return null;
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
@@ -244,6 +278,8 @@ final class PreviewSession {
             current.drawProps(client, encoder, eye, clip, plane, current.propsForRender());
             PreviewChests.draw(client, encoder, current.target.target(), current.chests, sectionOrigin(current.anchor),
                     eye, clip, plane);
+            if (!validate) UnreadySections.draw(encoder, current.target.target(), current.anchor,
+                    current.visibleMissingSections(), clip, plane, null);
             encoder.submit();
             landingFrames++;
             return current.target.target();
@@ -294,7 +330,14 @@ final class PreviewSession {
     static void stop() {
         Active previous = active;
         active = null;
-        if (previous != null) RenderSystem.queueFencedTask(previous::close);
+        if (previous != null) {
+            previous.detached = true;
+            retireIfUnused(previous);
+        }
+    }
+
+    private static void retireIfUnused(Active session) {
+        if (session.detached && session.arrivalReferences == 0) RenderSystem.queueFencedTask(session::close);
     }
 
     static long frameCount() {
@@ -619,6 +662,8 @@ final class PreviewSession {
     }
 
     private static final class Active implements AutoCloseable {
+        int arrivalReferences;
+        boolean detached;
         final ClientLevel level;
         final PortalOpening viewer;
         final PortalOpening destination;

@@ -4,6 +4,10 @@ plugins {
 }
 
 repositories {
+    maven {
+        url = uri("https://api.modrinth.com/maven")
+        content { includeGroup("maven.modrinth") }
+    }
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
 	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
@@ -23,6 +27,8 @@ loom {
 }
 
 dependencies {
+    // Compile the optional settings entrypoint without including Mod Menu in the mod.
+    clientCompileOnly("maven.modrinth:modmenu:21.0.2") { transitive = false }
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"

@@ -13,7 +13,7 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 
-/** Real Nether returns in default Creative and configured zero-delay Survival. */
+/** Real Nether returns in Creative, zero-delay Survival, and timed Survival. */
 @SuppressWarnings("UnstableApiUsage")
 public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     private static final String HOLD_SCENE = "clientSidePortals.testHoldCreativeArrivalScene";
@@ -25,11 +25,20 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
-        runFixture(context, true);
-        runFixture(context, false);
+        String setting = "clientSidePortals.testSnapshotArrival";
+        try {
+            System.setProperty(setting, "true");
+            runFixture(context, true, true, false);
+            runFixture(context, false, true, false);
+            runFixture(context, false, true, true);
+            System.setProperty(setting, "false");
+            runFixture(context, true, false, false);
+        } finally {
+            System.clearProperty(setting);
+        }
     }
 
-    private static void runFixture(ClientGameTestContext context, boolean creative) {
+    private static void runFixture(ClientGameTestContext context, boolean creative, boolean snapshotEnabled, boolean timedReturn) {
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             game.getConnection().waitForChunksRender();
@@ -60,6 +69,13 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             // Let the real portal cooldown expire while facing the opening and warming its view.
             context.waitTicks(320);
 
+            if (timedReturn) {
+                server.runCommand("gamerule minecraft:players_nether_portal_default_delay 20");
+                // Align half a block outside the lit opening; forward input enters it.
+                server.runCommand(NETHER + "tp @a 4.5 49 5.075 180 0");
+                context.waitFor(client -> client.player.getZ() > 5.03 && client.player.getZ() < 5.1, 30);
+            }
+
             long committed = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
             long gpuCopied = context.computeOnClient(client -> PortalTransitions.instantPreviewCommitCount());
             long completed = context.computeOnClient(client -> PortalTransitions.completedCount());
@@ -70,38 +86,64 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             long blendFrames = context.computeOnClient(client -> PortalTransitions.instantPreviewBlendCount());
             long hudHold = context.computeOnClient(client -> PortalTransitions.deferredHudCoverFrameCount());
             long sceneHold = context.computeOnClient(client -> PortalTransitions.instantWaitingForSceneFrameCount());
+            long snapshotFrames = context.computeOnClient(client -> PortalTransitions.snapshotFrameCount());
+            long earlyInput = context.computeOnClient(client -> PortalTransitions.earlySnapshotInputCount());
             try {
                 System.setProperty(HOLD_SCENE, "true");
-                server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
+                if (snapshotEnabled) System.setProperty("clientSidePortals.testHoldArrivalSectionCallback", "true");
+                if (timedReturn) {
+                    context.getInput().holdKeyFor(options -> options.keyUp, 6);
+                } else server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
                         && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null
-                        && PortalTransitions.instantCommitCount() == committed + 1, 240);
-                if (context.computeOnClient(c -> PortalTransitions.instantPreviewCommitCount()) != gpuCopied + 1
+                        && PortalTransitions.instantCommitCount() == committed + (timedReturn ? 0 : 1), 240);
+                if (!snapshotEnabled) {
+                    if (context.computeOnClient(c -> PortalTransitions.snapshotFrameCount()) != snapshotFrames
+                            || context.computeOnClient(c -> PortalTransitions.earlySnapshotInputCount()) != earlyInput
+                            || context.computeOnClient(c -> PortalTransitions.instantPreviewCommitCount()) != gpuCopied
+                            || context.computeOnClient(c -> PortalTransitions.instantFallbackCount()) != fallback + 1) {
+                        throw new AssertionError("Disabled arrival did not preserve native loading");
+                    }
+                    return;
+                }
+                if (context.computeOnClient(c -> PortalTransitions.instantPreviewCommitCount()) != gpuCopied + (timedReturn ? 0 : 1)
                         || context.computeOnClient(c -> PortalTransitions.instantFallbackCount()) != fallback) {
                     throw new AssertionError("Prepared instant route never committed the matched GPU preview: " + creative);
                 }
                 context.waitFor(client -> PortalTransitions.instantWaitingForSceneFrameCount() > sceneHold
                         && PortalTransitions.deferredHudCoverFrameCount() > hudHold
-                        && PortalTransitions.instantPreviewFrameCount() > previewFrames, 50);
+                        && (timedReturn ? PortalTransitions.snapshotFrameCount() > snapshotFrames
+                                : PortalTransitions.instantPreviewFrameCount() > previewFrames), 50);
                 if (context.computeOnClient(c -> PortalTransitions.instantPreviewBlendCount()) != blendFrames)
                     throw new AssertionError("Instant preview faded while terrain was held unready");
                 var arrival = context.computeOnClient(client -> client.player.position());
+                long movingFrames = context.computeOnClient(client -> PortalTransitions.movingSnapshotFrameCount());
                 context.getInput().holdKeyFor(options -> options.keyDown, 4);
                 context.waitFor(client -> client.player.position().distanceToSqr(arrival) > 0.0075, 15);
-                PortalShowcaseCapture.still(context, creative ? "instant-creative-held-preview" : "instant-survival-held-preview");
+                context.waitFor(client -> PortalTransitions.movingSnapshotFrameCount() > movingFrames, 10);
+                if (context.computeOnClient(client -> PortalTransitions.snapshotFrameCount()) <= snapshotFrames
+                        || context.computeOnClient(client -> PortalTransitions.earlySnapshotInputCount()) <= earlyInput
+                        || context.computeOnClient(client -> PortalTransitions.instantPreviewBlendCount()) != blendFrames) {
+                    throw new AssertionError("Snapshot did not follow actual player motion before live terrain was ready");
+                }
+                PortalShowcaseCapture.still(context, timedReturn ? "timed-survival-held-preview"
+                        : creative ? "instant-creative-held-preview" : "instant-survival-held-preview");
             } finally {
                 System.clearProperty(HOLD_SCENE);
+                System.clearProperty("clientSidePortals.testHoldArrivalSectionCallback");
             }
             context.waitFor(client -> !(client.gui.screen() instanceof LevelLoadingScreen)
                     && PortalTransitions.completedCount() == completed + 1
-                    && PortalTransitions.instantPreviewBlendCount() > blendFrames, 120);
+                    && (timedReturn || PortalTransitions.instantPreviewBlendCount() > blendFrames), 120);
             if (context.computeOnClient(c -> PortalTransitions.revealFrameCount()) != breakFrames
                     || context.computeOnClient(c -> PortalTransitions.sampledFrameCount()) != sampled)
-                throw new AssertionError("Instant arrival used the timed animation or CPU tile readback");
-            PortalShowcaseCapture.still(context, creative ? "instant-creative-live" : "instant-survival-live");
+                throw new AssertionError("Snapshot arrival used the legacy animation or CPU tile readback");
+            if (snapshotEnabled) PortalShowcaseCapture.still(context, timedReturn ? "timed-survival-live"
+                    : creative ? "instant-creative-live" : "instant-survival-live");
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Instant {} Nether return kept one GPU preview while live terrain loaded, allowed movement, "
-                            + "and blended without timed pixel breakup", creative ? "Creative" : "zero-delay Survival");
+                    "{} Nether return passed with snapshot arrival {}: movement and handoff, no legacy tile readback",
+                    timedReturn ? "Timed Survival" : creative ? "Instant Creative" : "Zero-delay Survival",
+                    snapshotEnabled ? "enabled" : "disabled");
         }
     }
 

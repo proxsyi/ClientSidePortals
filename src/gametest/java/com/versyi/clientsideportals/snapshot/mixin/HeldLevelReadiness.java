@@ -16,4 +16,10 @@ abstract class HeldLevelReadiness {
     private void clientSidePortals$hold(CallbackInfoReturnable<Boolean> ci) {
         if (ci.getReturnValueZ() && Boolean.getBoolean(CSP_HOLD)) ci.setReturnValue(false);
     }
+    @Inject(method = "getPlayerCompiledSectionCallback", at = @At("RETURN"), cancellable = true)
+    private void clientSidePortals$holdArrivalMesh(CallbackInfoReturnable<Runnable> ci) {
+        if (ci.getReturnValue() != null && Boolean.getBoolean("clientSidePortals.testHoldArrivalSectionCallback")) {
+            ci.setReturnValue(() -> {});
+        }
+    }
 }

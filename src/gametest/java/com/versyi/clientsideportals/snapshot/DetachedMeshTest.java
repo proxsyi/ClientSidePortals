@@ -241,16 +241,31 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Rust culling evaluated {} actual gameplay sections", inGameChecks);
             }
-            assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag(), false, false);
+            withLegacyTransitions(() -> assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag(), false, false));
         }
         try (var rotated = context.worldBuilder().create()) {
             rotated.getConnection().waitForChunksRender();
-            assertSurvivalDissolve(context, rotated.getServer(), fixture(true).tag(), true, false);
-            assertRotatedReturn(context, rotated.getServer());
+            withLegacyTransitions(() -> assertSurvivalDissolve(context, rotated.getServer(), fixture(true).tag(), true, false));
+            withLegacyTransitions(() -> assertRotatedReturn(context, rotated.getServer()));
         }
         try (var relinked = context.worldBuilder().create()) {
             relinked.getConnection().waitForChunksRender();
-            assertSurvivalDissolve(context, relinked.getServer(), fixture(true).tag(), true, true);
+            withLegacyTransitions(() -> assertSurvivalDissolve(context, relinked.getServer(), fixture(true).tag(), true, true));
+        }
+    }
+
+    private static void withLegacyTransitions(Runnable fixture) {
+        String setting = "clientSidePortals.testSnapshotArrival";
+        String prior = System.setProperty(setting, "false");
+        String legacy = "clientSidePortals.testLegacyTransition";
+        String previousLegacy = System.setProperty(legacy, "true");
+        try {
+            fixture.run();
+        } finally {
+            if (prior == null) System.clearProperty(setting);
+            else System.setProperty(setting, prior);
+            if (previousLegacy == null) System.clearProperty(legacy);
+            else System.setProperty(legacy, previousLegacy);
         }
     }
 
