@@ -37,7 +37,7 @@ public final class PreviewMeshProbe {
         if (client.level == null || client.player == null || client.getSingleplayerServer() == null
                 || client.player.isCreative() || client.player.isSpectator()) return false;
         return PortalOpening.nearPlayer(client.level, client.player.getBoundingBox(), 0.2)
-                .filter(portal -> PreviewSession.isActiveFor(client.level, portal)).isPresent();
+                .filter(portal -> PreviewSession.isPreparedFor(client.level, portal)).isPresent();
     }
 
     public static void register() {

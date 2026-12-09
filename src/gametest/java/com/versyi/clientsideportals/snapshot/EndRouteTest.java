@@ -98,6 +98,32 @@ public final class EndRouteTest implements FabricClientGameTest {
             context.waitTicks(8);
             if (context.computeOnClient(client -> PreviewSession.endFrameCount()) != stopped || stopped < beforeBreak)
                 throw new AssertionError("Extinguished End opening continued drawing");
+
+            // View the already-cached return from above. An ordinary dimension change away from a
+            // portal is only test navigation and must not create or replace a learned route.
+            long routeCount = EndSnapshotCapture.completedCount();
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
+            server.runCommand("execute in minecraft:the_end run tp @a 102.5 98 1.5 0 90");
+            context.waitFor(client -> client.level.dimension().equals(Level.END)
+                    && client.player.getY() > 97.5 && client.player.getXRot() == 90
+                    && client.level.getBlockState(new BlockPos(102, 90, 1)).is(Blocks.END_PORTAL), 240);
+            context.waitTicks(8);
+            int[] returnVanilla = sampleCenter(context);
+            long returningFrames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
+                    && PreviewSession.endFrameCount() > returningFrames + 3, 200);
+            int[] returnPixels = sampleCenter(context);
+            int returnChanged = 0;
+            for (int i = 0; i < returnPixels.length; i++) if (returnPixels[i] != returnVanilla[i]) returnChanged++;
+            if (returnChanged < 90 || EndSnapshotCapture.completedCount() != routeCount)
+                throw new AssertionError("Return preview missing or nonportal teleport recorded: " + returnChanged);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Automatic End return preview changed {} of {} pixel samples without altering the cached route",
+                    returnChanged, returnPixels.length);
         }
     }
 

@@ -24,15 +24,17 @@ import org.joml.Vector3fc;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 
 /** Developer-only live pass for bounded captured regions and aligned Nether openings. */
 final class PreviewSession {
     private static final double MAX_DISTANCE = 20;
-    private static final int MAX_PROTOTYPE_SECTIONS = 64;
+    private static final int MAX_RESIDENT_SECTIONS = 96;
+    private static final long MAX_RESIDENT_BYTES = 96L * 1024 * 1024;
+    private static final int PLAN_TICKS_WITHOUT_VIEW = 3;
     private static Active active;
     private static long frames;
     private static long endFrames;
@@ -67,7 +69,7 @@ final class PreviewSession {
         var next = new Active(level, viewer, destination, null, null);
         try {
             next.append(next.anchor, mesh);
-            if (!next.layers.isEmpty()) active = next;
+            active = next; // An empty root can still have visible terrain in adjacent sections.
         } catch (RuntimeException e) {
             next.close();
             throw e;
@@ -83,7 +85,7 @@ final class PreviewSession {
             PreviewMeshProbe.compile(client, level, region, light, mesh -> next.append(next.anchor, mesh));
             active = next;
             queueNearby(client, region, light);
-            if (next.layers.isEmpty() && next.plan == null) stop();
+            if (!next.hasTerrain() && next.plan == null) stop();
         } catch (RuntimeException e) {
             if (active == next) stop();
             else next.close();
@@ -96,13 +98,14 @@ final class PreviewSession {
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
         SectionPos root = session.anchor;
-        var queue = new ArrayDeque<>(region.sectionsNear(root, MAX_PROTOTYPE_SECTIONS));
-        queue.remove(root);
-        if (queue.isEmpty()) return;
+        // Keep candidates for the entire capture, not a nearest-N slice. Geometry is compiled
+        // only when it is relevant to the aperture (or its hidden look-ahead margin).
+        var candidates = region.sectionsNear(root, SnapshotRegion.MAX_SECTIONS);
+        if (candidates.stream().allMatch(root::equals)) return;
         var modelManager = client.getModelManager();
         session.models = modelManager.getBlockStateModelSet();
         session.finishPlan();
-        session.plan = new Plan(queue,
+        session.plan = new Plan(candidates,
                 new SectionCompiler(false, false, session.models, modelManager.getFluidStateModelSet(),
                         client.getBlockColors()),
                 new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
@@ -112,12 +115,16 @@ final class PreviewSession {
         return active != null && active.level == level && portal.equals(active.viewer);
     }
 
+    static boolean isPreparedFor(ClientLevel level, PortalOpening portal) {
+        return isActiveFor(level, portal) && active.hasTerrain();
+    }
+
     static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
         return active != null && active.level == level && portal.equals(active.endOpening);
     }
 
     static int meshedSectionCount() {
-        return active == null ? 0 : active.meshedSections;
+        return active == null ? 0 : active.resident.size();
     }
 
     static void stop() {
@@ -193,8 +200,10 @@ final class PreviewSession {
             if (!camera.cullFrustum.isVisible(box)) return;
         }
         try {
+            var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon));
+            if (layers.isEmpty()) return;
             session.target(host.width, host.height);
-            session.target.drawUploaded(Minecraft.getInstance(), session.layers, clip, plane);
+            session.target.drawUploaded(Minecraft.getInstance(), layers, clip, plane);
             PortalComposite.draw(session.target.target(), host, common, polygon, crossing.reveal());
             frames++;
         } catch (RuntimeException failure) {
@@ -210,7 +219,6 @@ final class PreviewSession {
         Vec3 eye = camera.pos;
         Vec3 center = EndViewTransform.center(opening);
         if (eye.y <= center.y + 0.025 || eye.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE
-                || session.layers.isEmpty()
                 || camera.cullFrustum != null && !camera.cullFrustum.isVisible(session.endBounds)) return;
         var map = new EndViewTransform(center, session.endArrival);
         Vec3 destinationEye = map.mapPoint(eye).subtract(new Vec3(
@@ -224,8 +232,11 @@ final class PreviewSession {
                     vector(x + 1, y, z + 1), vector(x, y, z + 1));
         }).toList();
         try {
+            var points = quads.stream().flatMap(List::stream).toList();
+            var layers = session.select(target, ApertureSectionCull.fromMask(source, points));
+            if (layers.isEmpty()) return;
             session.target(host.width, host.height);
-            session.target.drawUploaded(Minecraft.getInstance(), session.layers, target, new Vector4f(0, 0, 0, 1));
+            session.target.drawUploaded(Minecraft.getInstance(), layers, target, new Vector4f(0, 0, 0, 1));
             PortalComposite.drawTiles(session.target.target(), host, source, quads, 0);
             frames++;
             endFrames++;
@@ -255,8 +266,21 @@ final class PreviewSession {
         return new Vector3f((float) x, (float) y, (float) z);
     }
 
-    private record Plan(ArrayDeque<SectionPos> remaining, SectionCompiler compiler, DetachedSectionRegion region,
+    private record Plan(List<SectionPos> candidates, SectionCompiler compiler, DetachedSectionRegion region,
                         SectionBufferBuilderPack buffers) {}
+
+    private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds) {
+        boolean includes(SectionPos anchor, SectionPos section) {
+            return ApertureSectionCull.intersects(clip, bounds, (section.x() - anchor.x()) * 16f,
+                    (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f);
+        }
+    }
+
+    private record Resident(List<GpuBuffer> buffers, List<PreviewTarget.Layer> layers, long bytes) {
+        void close() {
+            buffers.forEach(GpuBuffer::close);
+        }
+    }
 
     private static final class Active implements AutoCloseable {
         final ClientLevel level;
@@ -266,13 +290,15 @@ final class PreviewSession {
         final SnapshotRegion.EndArrival endArrival;
         final SectionPos anchor;
         final AABB endBounds;
-        final List<GpuBuffer> buffers = new ArrayList<>();
-        final List<PreviewTarget.Layer> layers = new ArrayList<>();
+        final LinkedHashMap<SectionPos, Resident> resident = new LinkedHashMap<>();
+        long residentBytes;
+        Selection view;
+        int ticksWithoutView;
+        int nextCandidate;
         final ApertureTraversal traversal = new ApertureTraversal();
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         Plan plan;
-        int meshedSections;
 
         Active(ClientLevel level, PortalOpening viewer, PortalOpening destination,
                EndPortalPatch endOpening, SnapshotRegion.EndArrival endArrival) {
@@ -286,37 +312,83 @@ final class PreviewSession {
                     .reduce(AABB::minmax).orElseThrow();
         }
 
+        boolean hasTerrain() {
+            return resident.values().stream().anyMatch(section -> !section.layers.isEmpty());
+        }
+
         void append(SectionPos section, SectionCompiler.Results mesh) {
-            SectionPos start = anchor;
-            for (var layer : List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT)) {
-                var source = mesh.renderedLayers.get(layer);
-                if (source == null) continue;
-                GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "Snapshot section " + layer.label(),
-                        GpuBuffer.USAGE_VERTEX, source.vertexBuffer());
-                buffers.add(buffer);
-                layers.add(new PreviewTarget.Layer(buffer.slice(), source.drawState().indexCount(),
-                        (section.x() - start.x()) * 16f,
-                        (section.y() - start.y()) * 16f, (section.z() - start.z()) * 16f));
+            long bytes = 0;
+            var buffers = new ArrayList<GpuBuffer>();
+            var layers = new ArrayList<PreviewTarget.Layer>();
+            try {
+                for (var layer : List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT)) {
+                    var source = mesh.renderedLayers.get(layer);
+                    if (source == null) continue;
+                    var vertices = source.vertexBuffer();
+                    bytes += vertices.remaining();
+                    var buffer = RenderSystem.getDevice().createBuffer(() -> "Snapshot section " + layer.label(),
+                            GpuBuffer.USAGE_VERTEX, vertices);
+                    buffers.add(buffer);
+                    layers.add(new PreviewTarget.Layer(buffer.slice(), source.drawState().indexCount(),
+                            (section.x() - anchor.x()) * 16f,
+                            (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f));
+                }
+                resident.put(section, new Resident(buffers, layers, bytes));
+                residentBytes += bytes;
+            } catch (RuntimeException e) {
+                buffers.forEach(GpuBuffer::close);
+                throw e;
             }
-            meshedSections++;
+        }
+
+        List<PreviewTarget.Layer> select(Matrix4f clip, ApertureSectionCull.Bounds bounds) {
+            view = new Selection(clip, bounds);
+            ticksWithoutView = 0;
+            var visible = new ArrayList<PreviewTarget.Layer>();
+            for (var entry : resident.entrySet()) {
+                if (view.includes(anchor, entry.getKey())) visible.addAll(entry.getValue().layers);
+            }
+            return visible;
         }
 
         void buildNext() {
             Plan work = plan;
-            if (work == null) return;
-            SectionPos section = work.remaining.poll();
-            if (section == null) {
-                finishPlan();
-                return;
+            Selection selection = view;
+            if (work == null || selection == null || ++ticksWithoutView > PLAN_TICKS_WITHOUT_VIEW) return;
+            boolean atCapacity = resident.size() >= MAX_RESIDENT_SECTIONS || residentBytes >= MAX_RESIDENT_BYTES;
+            SectionPos evict = null;
+            if (atCapacity) {
+                for (SectionPos section : resident.keySet()) {
+                    if (!section.equals(anchor) && !selection.includes(anchor, section)) {
+                        evict = section;
+                        break;
+                    }
+                }
+                if (evict == null) return; // Prefer the already-visible sections over an unstable eviction loop.
             }
-            var mesh = work.compiler.compile(section, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers);
+            // Rotate the search to avoid repeatedly retesting an entire large capture at the camera edge.
+            SectionPos candidate = null;
+            for (int n = 0, total = work.candidates.size(); n < Math.min(total, 4096); n++) {
+                if (nextCandidate >= total) nextCandidate = 0;
+                SectionPos section = work.candidates.get(nextCandidate++);
+                if (!resident.containsKey(section) && selection.includes(anchor, section)) {
+                    candidate = section;
+                    break;
+                }
+            }
+            if (candidate == null) return;
+            if (evict != null) {
+                Resident old = resident.remove(evict);
+                residentBytes -= old.bytes;
+                RenderSystem.queueFencedTask(old::close);
+            }
+            var mesh = work.compiler.compile(candidate, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers);
             try {
-                append(section, mesh);
+                append(candidate, mesh);
             } finally {
                 mesh.release();
                 work.buffers.clearAll();
             }
-            if (work.remaining.isEmpty()) finishPlan();
         }
 
         void finishPlan() {
@@ -339,7 +411,7 @@ final class PreviewSession {
 
         @Override public void close() {
             finishPlan();
-            buffers.forEach(GpuBuffer::close);
+            resident.values().forEach(Resident::close);
             if (target != null) target.close();
         }
     }

@@ -178,6 +178,9 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         try {
             context.waitFor(client -> PreviewSession.meshedSectionCount() == 2
                     && PreviewSession.frameCount() > initialFrames + 2, 200);
+            context.waitTicks(8);
+            if (context.computeOnClient(client -> PreviewSession.meshedSectionCount()) != 2)
+                throw new AssertionError("Preview meshed a section outside the aperture look-ahead");
             context.runOnClient(client -> readPortalCenter(client, shown));
             context.waitFor(client -> shown.isDone(), 100);
             int changed = 0;
@@ -361,15 +364,19 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         var farStates = new PalettedContainer<>(air, strategy);
         for (int y = 0; y < 10; y++) {
             for (int x = 0; x < 12; x++) {
-                farStates.set(x, y, 0, Blocks.CRIMSON_PLANKS.defaultBlockState());
+                farStates.set(rotated ? 15 : x, y, rotated ? x : 0, Blocks.CRIMSON_PLANKS.defaultBlockState());
             }
         }
         var far = new CompoundTag();
-        far.putInt("x", 0);
+        far.putInt("x", rotated ? -1 : 0);
         far.putInt("y", 3);
-        far.putInt("z", 1);
+        far.putInt("z", rotated ? 0 : 1);
         far.put("states", codec.encodeStart(NbtOps.INSTANCE, farStates).getOrThrow());
         sections.add(far);
+        var outside = far.copy();
+        outside.putInt("x", 4);
+        outside.putInt("z", 0);
+        sections.add(outside);
         var tag = new CompoundTag();
         tag.putInt("schema", SnapshotRegion.SCHEMA);
         tag.putInt("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
@@ -377,7 +384,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         tag.put("destination", dest.toTag());
         tag.putInt("minSectionY", 0);
         tag.putInt("maxSectionY", 16);
-        tag.putLongArray("loadedColumns", new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(0, 1)});
+        tag.putLongArray("loadedColumns", new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(rotated ? -1 : 0, rotated ? 0 : 1), ChunkPos.pack(4, 0)});
         tag.put("sections", sections);
         try {
             var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");
