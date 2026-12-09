@@ -466,15 +466,30 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             context.waitTicks(45);
             int settled = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
             var enabled = FramePacing.measure(context);
+            var movingEnabled = FramePacing.measure(context, () -> strafeFixture(context));
+            server.runCommand("tp @a 1.0 80 -3.5 180 0");
+            context.waitFor(client -> Math.abs(Math.abs(client.player.getYRot()) - 180) < 1, 50);
+            context.waitTicks(8);
+            long offscreenDraws = context.computeOnClient(client -> PreviewSession.frameCount());
+            long offscreenChecks = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+            context.waitTicks(12);
+            if (context.computeOnClient(client -> PreviewSession.frameCount()) != offscreenDraws
+                    || context.computeOnClient(client -> PreviewSession.candidateCheckCount()) != offscreenChecks)
+                throw new AssertionError("A settled offscreen portal still submitted rendering or searched candidates");
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
+            server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+            context.waitFor(client -> Math.abs(client.player.getYRot()) < 1, 50);
             context.waitTicks(7);
             var disabled = FramePacing.measure(context);
+            var movingDisabled = FramePacing.measure(context, () -> strafeFixture(context));
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Broad fixture streamed {} / {} sections, stopped settled scans, and honored distance 2→8; preview [{}], off [{}]",
+                    "Broad fixture streamed {} / {} sections, stopped settled/offscreen work, and honored distance 2→8; preview [{}], off [{}]",
                     settled, sections.size(), enabled, disabled);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Broad fixture moving frame intervals: preview [{}], off [{}]", movingEnabled, movingDisabled);
         } finally {
             context.runOnClient(client -> {
                 client.options.renderDistance().set(priorDistance);
@@ -483,6 +498,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             });
             server.runCommand("setblock 0 81 2 minecraft:air");
         }
+    }
+
+    private static void strafeFixture(ClientGameTestContext context) {
+        var input = context.getInput();
+        input.holdKeyFor(options -> options.keyRight, 11);
+        input.holdKeyFor(options -> options.keyLeft, 11);
     }
 
     private static void assertBothOpeningsInView(ClientGameTestContext context, PortalOpening left, PortalOpening right) {

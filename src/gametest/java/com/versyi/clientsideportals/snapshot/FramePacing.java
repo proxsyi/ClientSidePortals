@@ -16,6 +16,10 @@ final class FramePacing {
     private long last;
 
     static String measure(ClientGameTestContext context) {
+        return measure(context, () -> {});
+    }
+
+    static String measure(ClientGameTestContext context, Runnable viewMotion) {
         var sample = new FramePacing();
         context.runOnClient(client -> {
             if (!registered) {
@@ -27,6 +31,7 @@ final class FramePacing {
             active = sample;
         });
         try {
+            viewMotion.run();
             context.waitFor(client -> sample.count == sample.intervals.length, 200);
             return context.computeOnClient(client -> sample.report());
         } finally {
@@ -44,8 +49,9 @@ final class FramePacing {
     private String report() {
         long[] sorted = intervals.clone();
         Arrays.sort(sorted);
-        return String.format(Locale.ROOT, "%d frame intervals, median %.2f ms, p95 %.2f ms",
+        return String.format(Locale.ROOT, "%d frame intervals, median %.2f ms, p95 %.2f ms, p99 %.2f ms",
                 sorted.length, sorted[sorted.length / 2] / 1_000_000.0,
-                sorted[(int) Math.ceil(sorted.length * 0.95) - 1] / 1_000_000.0);
+                sorted[(int) Math.ceil(sorted.length * 0.95) - 1] / 1_000_000.0,
+                sorted[(int) Math.ceil(sorted.length * 0.99) - 1] / 1_000_000.0);
     }
 }
