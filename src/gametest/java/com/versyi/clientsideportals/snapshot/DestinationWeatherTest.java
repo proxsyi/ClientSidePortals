@@ -13,6 +13,9 @@ import org.joml.Vector3fc;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.HashSet;
 import java.util.concurrent.CompletableFuture;
@@ -42,9 +45,9 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             server.runCommand("time set noon");
             server.runCommand("weather clear");
             server.runCommand("fill -14 80 -14 14 80 14 minecraft:stone");
-            server.runCommand("fill -1 93 3 1 93 5 minecraft:stone");
-            server.runCommand("fillbiome -14 64 -14 3 111 14 minecraft:plains");
-            server.runCommand("fillbiome 4 64 -14 14 111 14 minecraft:snowy_plains");
+            server.runCommand("fill -3 93 3 -1 93 5 minecraft:stone");
+            server.runCommand("fillbiome -14 64 -14 -1 111 14 minecraft:plains");
+            server.runCommand("fillbiome 0 64 -14 14 111 14 minecraft:snowy_plains");
             server.runCommand("tp @a 0.5 81 0.5 0 0");
             context.waitFor(client -> client.player.getY() >= 81 && client.level.getRainLevel(1) == 0
                     && client.levelRenderer.hasRenderedAllSections(), 120);
@@ -56,21 +59,22 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             var observed = context.computeOnClient(DestinationWeatherTest::capture);
             var rain = observed.columns().stream().filter(c -> !c.snow()).toList();
             var snow = observed.columns().stream().filter(SnapshotWeather.Column::snow).toList();
-            if (rain.isEmpty() || snow.isEmpty() || rain.stream().noneMatch(c -> c.x() == 0 && c.z() == 4
+            if (rain.isEmpty() || snow.isEmpty() || rain.stream().noneMatch(c -> c.x() == -2 && c.z() == 4
                     && c.topOfOccluder() == 94))
                 throw new AssertionError("Live Overworld did not capture mixed precipitation and roof occlusion");
 
             int oldRadius = context.computeOnClient(client -> client.options.weatherRadius().get());
             try {
                 context.runOnClient(client -> client.options.weatherRadius().set(10));
-                int[] dry = render(context, dryObservation, OPEN, 0);
+                saveNative(context, "native-mixed");
+                int[] dry = render(context, dryObservation, OPEN, 0, "preview-dry");
                 int[] absent = render(context, SnapshotWeather.DRY, OPEN, 0);
-                int[] wet = render(context, observed, OPEN, 0);
-                int[] moving = render(context, observed, OPEN, 350_000_000L);
+                int[] wet = render(context, observed, OPEN, 0, "preview-mixed");
+                int[] moving = render(context, observed, OPEN, 350_000_000L, "preview-mixed-later");
                 int[] clipped = render(context, observed, REJECT, 0);
                 int[] occluded = render(context, observed, OPEN, 0, true);
-                int[] rainOnly = render(context, subset(observed, rain), OPEN, 0);
-                int[] snowOnly = render(context, subset(observed, snow), OPEN, 0);
+                int[] rainOnly = render(context, subset(observed, rain), OPEN, 0, "preview-rain");
+                int[] snowOnly = render(context, subset(observed, snow), OPEN, 0, "preview-snow");
                 if (!java.util.Arrays.equals(dry, absent) || !java.util.Arrays.equals(dry, clipped)
                         || !java.util.Arrays.equals(dry, occluded))
                     throw new AssertionError("A dry/unknown, exit-clipped, or depth-occluded sample changed destination daylight");
@@ -100,11 +104,21 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
     }
 
     private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase) {
-        return render(context, weather, plane, phase, false);
+        return render(context, weather, plane, phase, false, null);
     }
 
     private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase,
                                 boolean occluder) {
+        return render(context, weather, plane, phase, occluder, null);
+    }
+
+    private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase,
+                                String still) {
+        return render(context, weather, plane, phase, false, still);
+    }
+
+    private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase,
+                                boolean occluder, String still) {
         var result = new CompletableFuture<int[]>();
         context.runOnClient(client -> {
             var projection = new Matrix4f().perspective((float) Math.toRadians(62), (float) W / H, 128, 0.1f, true)
@@ -125,6 +139,7 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             encoder.submit();
             Screenshot.takeScreenshot(host.target(), image -> {
                 try (image) {
+                    if (still != null) save(image, still);
                     int[] pixels = new int[W * H];
                     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) pixels[y * W + x] = image.getPixel(x, y);
                     result.complete(pixels);
@@ -136,6 +151,27 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
         });
         context.waitFor(client -> result.isDone(), 100);
         return result.join();
+    }
+
+    private static void saveNative(ClientGameTestContext context, String name) {
+        var result = new CompletableFuture<Void>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                save(image, name);
+                result.complete(null);
+            }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+    }
+
+    private static void save(com.mojang.blaze3d.platform.NativeImage image, String name) {
+        try {
+            var directory = Path.of("portal-weather-stills");
+            Files.createDirectories(directory);
+            image.writeToFile(directory.resolve(name + ".png"));
+        } catch (IOException ex) {
+            throw new java.io.UncheckedIOException(ex);
+        }
     }
 
     private static int changedInside(int[] before, int[] after) {
