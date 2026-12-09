@@ -41,6 +41,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         assertRigidMask(SMALL, LARGE);
         verifyProjectileIntersections();
         verifyThinNativeFace();
+        verifyDestinationCull();
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             game.getConnection().waitForChunksRender();
@@ -55,6 +56,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             setFrame(server, SMALL);
             // Mark real terrain beyond the narrow frame; a broad opening should still see its surroundings.
             server.runCommand("execute in minecraft:the_nether run fill -1 49 8 10 55 8 minecraft:red_concrete");
+            server.runCommand("execute in minecraft:the_nether run fill 4 49 7 5 49 7 minecraft:crimson_nylium");
+            server.runCommand("execute in minecraft:the_nether run fill 4 50 7 5 50 7 minecraft:crimson_roots");
             server.runCommand("fill -2 81 7 10 88 7 minecraft:lime_concrete");
             server.runCommand("gamemode survival @a");
             server.runCommand("tp @a 4.0 81 2.5 0 0");
@@ -74,8 +77,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            verifyOutlineSuppression(context);
+            verifyCapturedRoots(folder);
             verifyObservedProjectile(context, server);
             verifyPropsThroughPortal(context, server);
+            recordRootsWhileWalking(context, server);
             verifyWarmBeforeTurn(context, server);
             verifyMovingNearFrame(context, server);
         }
@@ -114,6 +120,53 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || PortalProjectiles.intersection(LARGE, before.add(7, 0, 0), after.add(7, 0, 0)) != null
                 || PortalProjectiles.intersection(LARGE, before, before.add(1, 0, 0)) != null)
             throw new AssertionError("Projectile preview admitted an outside/parallel path or missed a valid crossing");
+    }
+
+    private static void verifyCapturedRoots(Path folder) {
+        var codec = PalettedContainer.codecRW(BlockState.CODEC,
+                Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+        try {
+            var decoded = SnapshotRegion.read(NetherSnapshots.fileFor(folder, LARGE), LARGE, codec);
+            if (decoded.blockState(new BlockPos(4, 50, 7)).filter(s -> s.is(Blocks.CRIMSON_ROOTS)).isEmpty())
+                throw new AssertionError("Live crimson roots were absent from the detached Nether capture");
+        } catch (IOException problem) {
+            throw new UncheckedIOException(problem);
+        }
+    }
+
+    private static void recordRootsWhileWalking(ClientGameTestContext context, TestServerContext server) {
+        if (!PortalShowcaseCapture.enabled()) return;
+        server.runCommand("tp @a 3.3 82 -2.2 0 0");
+        context.waitTicks(6);
+        var input = context.getInput();
+        input.holdKey(options -> options.keyLeft);
+        try {
+            PortalShowcaseCapture.clip(context, "crimson-roots-walking", 14, 1);
+        } finally {
+            input.releaseKey(options -> options.keyLeft);
+        }
+    }
+
+    private static void verifyOutlineSuppression(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            if (!PreviewSession.hidePortalOutline(LARGE.corner())
+                    || PreviewSession.hidePortalOutline(LARGE.corner().west()))
+                throw new AssertionError("Suppress only the live portal film's outline, never obsidian");
+        });
+    }
+
+    private static void verifyDestinationCull() {
+        var exit = new Vector4f(0, 0, 1, -1);
+        if (ApertureSectionCull.inFrontOfExit(exit, 0, 0, -32)
+                || !ApertureSectionCull.inFrontOfExit(exit, 0, 0, 0))
+            throw new AssertionError("Destination culling rejected a partial section or retained the wrong half-space");
+        var projection = new Matrix4f().perspective(1.0f, 1.0f, 0.1f, 100f, true);
+        var grazing = java.util.List.of(new org.joml.Vector3f(0.1f, -0.2f, 0.1f),
+                new org.joml.Vector3f(0.42f, -0.2f, -1f), new org.joml.Vector3f(0.42f, 0.2f, -1f),
+                new org.joml.Vector3f(0.1f, 0.2f, 0.1f));
+        var bounds = ApertureSectionCull.fromMask(projection, grazing);
+        if (!(bounds.left() > 0.5f && bounds.right() > bounds.left()))
+            throw new AssertionError("Grazing view reverted to the full frustum: " + bounds);
     }
 
     private static void verifyPropsThroughPortal(ClientGameTestContext context, TestServerContext server) {

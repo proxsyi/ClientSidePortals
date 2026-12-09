@@ -28,12 +28,27 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
         var baseline = new CompletableFuture<Sample>();
         var aged = new CompletableFuture<Sample>();
         var excluded = new CompletableFuture<Sample>();
-        context.runOnClient(client -> {
-            capture(client, 1, new Vector4f(0, 0, 0, 1), baseline);
-            capture(client, 17, new Vector4f(0, 0, 0, 1), aged);
-            capture(client, 17, new Vector4f(0, 0, 0, -4), excluded);
-        });
-        context.waitFor(client -> baseline.isDone() && aged.isDone() && excluded.isDone(), 100);
+        var dark = new CompletableFuture<Sample>();
+        var blockOnly = new CompletableFuture<Sample>();
+        var skyOnly = new CompletableFuture<Sample>();
+        var turned = new CompletableFuture<Sample>();
+        var netherLight = new CompletableFuture<Sample>();
+        try (var world = context.worldBuilder().create()) {
+            world.getConnection().waitForChunksRender();
+            context.runOnClient(client -> {
+                var visible = new Vector4f(0, 0, 0, 1);
+                capture(client, 1, visible, LightCoordsUtil.FULL_BRIGHT, 35, baseline);
+                capture(client, 17, visible, LightCoordsUtil.FULL_BRIGHT, 35, aged);
+                capture(client, 17, new Vector4f(0, 0, 0, -4), LightCoordsUtil.FULL_BRIGHT, 35, excluded);
+                capture(client, 1, visible, LightCoordsUtil.pack(0, 0), 35, dark);
+                capture(client, 1, visible, LightCoordsUtil.pack(12, 0), 35, blockOnly);
+                capture(client, 1, visible, LightCoordsUtil.pack(0, 12), 35, skyOnly);
+                capture(client, 1, visible, LightCoordsUtil.FULL_BRIGHT, 110, turned);
+                capture(client, 1, visible, LightCoordsUtil.FULL_BRIGHT, 35, true, netherLight);
+            });
+            context.waitFor(client -> baseline.isDone() && aged.isDone() && excluded.isDone()
+                    && dark.isDone() && blockOnly.isDone() && skyOnly.isDone() && turned.isDone() && netherLight.isDone(), 100);
+        }
         var first = baseline.join();
         var next = aged.join();
         var clipped = excluded.join();
@@ -43,12 +58,34 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
             throw new AssertionError("Native age did not change the visible floating item: " + next);
         if (clipped.draws != 0 || clipped.itemPixels + clipped.boatPixels != 0)
             throw new AssertionError("Props escaped the detached exit plane: " + clipped);
+        var shadowed = dark.join();
+        var torch = blockOnly.join();
+        var daylight = skyOnly.join();
+        var yawChanged = turned.join();
+        var nether = netherLight.join();
+        if (shadowed.boatPixels != first.boatPixels || shadowed.boatRgb * 1.4 >= first.boatRgb)
+            throw new AssertionError("Native dark and bright boats did not differ in light: " + first + " vs " + shadowed);
+        if (torch.boatPixels != first.boatPixels || daylight.boatPixels != first.boatPixels
+                || torch.boatHash == daylight.boatHash)
+            throw new AssertionError("Boat lightmap collapsed independent block/sky channels: " + torch + " vs " + daylight);
+        if (nether.boatPixels != first.boatPixels || nether.boatHash == first.boatHash)
+            throw new AssertionError("Nether face lighting did not differ from the host direction: " + nether);
+        if (yawChanged.boatShapeHash == first.boatShapeHash)
+            throw new AssertionError("Boat silhouette did not reflect native yaw: " + first + " vs " + yawChanged);
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Detached vanilla drops and boats passed: stone stack {}→{} pixels, oak boat {} pixels, exit clipped",
-                first.itemPixels, next.itemPixels, first.boatPixels);
+                "Detached vanilla drops and boats passed: stone stack {}→{} pixels, oak boat {} pixels, exit clipped; "
+                        + "boat RGB sum bright={} dark={} block-only={} sky-only={}; Nether face light and yaw changed",
+                first.itemPixels, next.itemPixels, first.boatPixels, first.boatRgb, shadowed.boatRgb,
+                torch.boatRgb, daylight.boatRgb);
     }
 
-    private static void capture(Minecraft client, float age, Vector4f plane, CompletableFuture<Sample> result) {
+    private static void capture(Minecraft client, float age, Vector4f plane, int boatLight, float boatYaw,
+                                CompletableFuture<Sample> result) {
+        capture(client, age, plane, boatLight, boatYaw, false, result);
+    }
+
+    private static void capture(Minecraft client, float age, Vector4f plane, int boatLight, float boatYaw,
+                                boolean netherLighting, CompletableFuture<Sample> result) {
         var target = new PreviewTarget(WIDTH, HEIGHT);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         encoder.clearColorAndDepthTextures(target.target().getColorTexture(), new Vector4f(0.04f, 0.06f, 0.08f, 1),
@@ -59,9 +96,9 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
         var props = new LocalPreviewProps.View(
                 List.of(new LocalPreviewProps.Item(new Vec3(-1.25, 0.2, 0), new ItemStack(Items.STONE, 32),
                         age, 0.17f, 1, LightCoordsUtil.FULL_BRIGHT)),
-                List.of(new LocalPreviewProps.Boat(new Vec3(1.4, 0, 0), EntityTypes.OAK_BOAT, 35,
-                        0, age, 2, 0, 0, 0, 0, 0, 0, false, LightCoordsUtil.FULL_BRIGHT)));
-        final int rendered = NativePreviewProps.draw(client, encoder, target.target(), props, Vec3.ZERO, eye, clip, plane);
+                List.of(new LocalPreviewProps.Boat(new Vec3(1.4, 0, 0), EntityTypes.OAK_BOAT, boatYaw,
+                        0, age, 2, 0, 0, 0, 0, 0, 0, false, boatLight)));
+        final int rendered = NativePreviewProps.draw(client, encoder, target.target(), props, Vec3.ZERO, eye, clip, plane, netherLighting);
         encoder.submit();
         Screenshot.takeScreenshot(target.target(), image -> {
             try (image) {
@@ -69,6 +106,9 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
                 int itemPixels = 0;
                 int itemHash = 0;
                 int boatPixels = 0;
+                int boatHash = 0;
+                int boatShapeHash = 0;
+                long boatRgb = 0;
                 for (int y = 0; y < HEIGHT; y++) {
                     for (int x = 0; x < WIDTH; x++) {
                         int color = image.getPixel(x, y);
@@ -76,10 +116,15 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
                         if (x < WIDTH / 2) {
                             itemPixels++;
                             itemHash = 31 * itemHash + color + x * 17 + y;
-                        } else boatPixels++;
+                        } else {
+                            boatPixels++;
+                            boatHash = 31 * boatHash + color;
+                            boatShapeHash = 31 * boatShapeHash + x + WIDTH * y;
+                            boatRgb += ((color >>> 16) & 255) + ((color >>> 8) & 255) + (color & 255);
+                        }
                     }
                 }
-                result.complete(new Sample(rendered, itemPixels, boatPixels, itemHash));
+                result.complete(new Sample(rendered, itemPixels, boatPixels, itemHash, boatHash, boatShapeHash, boatRgb));
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
             } finally {
@@ -88,5 +133,6 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
         });
     }
 
-    private record Sample(int draws, int itemPixels, int boatPixels, int itemHash) {}
+    private record Sample(int draws, int itemPixels, int boatPixels, int itemHash, int boatHash,
+                          int boatShapeHash, long boatRgb) {}
 }

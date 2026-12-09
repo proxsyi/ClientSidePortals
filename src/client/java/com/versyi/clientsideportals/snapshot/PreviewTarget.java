@@ -46,7 +46,9 @@ final class PreviewTarget implements AutoCloseable {
                         .build())
                 .withVertexBinding(0, layer.vertexFormat())
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-                .withCull(false);
+                // Vanilla crossed plants contain opposite faces on the same plane.
+                // Keep native winding for cutout terrain so mirrored UVs do not z-fight.
+                .withCull(!transparent);
         if (transparent) builder.withShaderDefine("PORTAL_TRANSLUCENT")
                 .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                 .withDepthStencilState(new DepthStencilState(DepthStencilState.DEFAULT.depthTest(), false));
@@ -107,6 +109,8 @@ final class PreviewTarget implements AutoCloseable {
         var shader = RenderSystem.getCompiledPipeline(TERRAIN);
         var atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
         var sample = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        // Preserve pixel edges up close, but use the block atlas mip chain for distant plants.
+        var terrainSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST, true);
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var order = new java.util.ArrayList<>(layers);
         order.sort(java.util.Comparator.comparing((Layer layer) -> layer.sort != null)
@@ -164,7 +168,7 @@ final class PreviewTarget implements AutoCloseable {
             if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
             boolean transparent = false;
             pass.setPipeline(shader);
-            pass.setUniform("Sampler0", atlas, sample);
+            pass.setUniform("Sampler0", atlas, terrainSampler);
             pass.setUniform("Sampler2", client.gameRenderer.levelLightmap(), sample);
             if (opaqueIndices != 0) pass.setIndexBuffer(sequential.getBuffer(), sequential.type());
             for (Draw draw : draws) {
@@ -173,7 +177,7 @@ final class PreviewTarget implements AutoCloseable {
                     if (!transparent) {
                         transparent = true;
                         pass.setPipeline(RenderSystem.getCompiledPipeline(TRANSLUCENT));
-                        pass.setUniform("Sampler0", atlas, sample);
+                        pass.setUniform("Sampler0", atlas, terrainSampler);
                         pass.setUniform("Sampler2", client.gameRenderer.levelLightmap(), sample);
                     }
                     pass.setIndexBuffer(draw.indices.buffer(), layer.sort.indexType());

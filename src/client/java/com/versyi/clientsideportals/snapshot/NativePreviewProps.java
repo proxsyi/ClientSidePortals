@@ -5,10 +5,13 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.vertex.VertexFormat;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
@@ -60,6 +63,28 @@ final class NativePreviewProps {
             .withColorTargetState(ColorTargetState.DEFAULT)
             .withDepthStencilState(DepthStencilState.DEFAULT)
             .withCull(false).build());
+    private static final Identifier BOAT_SHADER = Identifier.fromNamespaceAndPath("client_side_portals", "core/snapshot_boats");
+    private static final VertexFormat BOAT_VERTICES = VertexFormat.builder(0)
+            .addAttribute("Position", GpuFormat.RGB32_FLOAT)
+            .addAttribute("UV0", GpuFormat.RG32_FLOAT)
+            .addAttribute("Normal", GpuFormat.RGB32_FLOAT).build();
+    private static final RenderPipeline BOAT_PIPELINE = RenderPipelines.register(RenderPipeline.builder()
+            .withLocation(Identifier.fromNamespaceAndPath("client_side_portals", "pipeline/snapshot_boats"))
+            .withVertexShader(BOAT_SHADER).withFragmentShader(BOAT_SHADER)
+            .withBindGroupLayout(BindGroupLayout.builder()
+                    .withUniform("BoatView", UniformType.UNIFORM_BUFFER)
+                    .withUniform("Lighting", UniformType.UNIFORM_BUFFER)
+                    .withUniform("BoatTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+                    .withUniform("BoatLightmap", UniformType.COMBINED_IMAGE_SAMPLER).build())
+            .withVertexBinding(0, BOAT_VERTICES)
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+            .withColorTargetState(ColorTargetState.DEFAULT)
+            .withDepthStencilState(DepthStencilState.DEFAULT)
+            .withCull(false).build());
+    // Match the two cardinal-light vectors in vanilla Lighting.updateLevel().
+    private static final Vector3f BOAT_LIGHT_0 = new Vector3f(0.2f, 1f, -0.7f).normalize();
+    private static final Vector3f BOAT_LIGHT_1 = new Vector3f(-0.2f, 1f, 0.7f).normalize();
+    private static final Vector3f BOAT_NETHER_LIGHT_1 = new Vector3f(-0.2f, -1f, 0.7f).normalize();
     private static final int LIMIT = 48;
     private static final int MAX_QUADS = 8192;
     private static final int[] TRIANGLES = {0, 1, 2, 0, 2, 3};
@@ -69,6 +94,11 @@ final class NativePreviewProps {
 
     static int draw(Minecraft client, CommandEncoder encoder, RenderTarget target, LocalPreviewProps.View props,
                     Vec3 origin, Vec3 eye, Matrix4f clip, Vector4f plane) {
+        return draw(client, encoder, target, props, origin, eye, clip, plane, false);
+    }
+
+    static int draw(Minecraft client, CommandEncoder encoder, RenderTarget target, LocalPreviewProps.View props,
+                    Vec3 origin, Vec3 eye, Matrix4f clip, Vector4f plane, boolean netherLighting) {
         if (props == null || props.items().isEmpty() && props.boats().isEmpty()) return 0;
         var output = new Geometry(client);
         var pose = new PoseStack();
@@ -120,6 +150,7 @@ final class NativePreviewProps {
             if (output.quads > before) rendered++;
         }
         output.draw(encoder, target, clip, plane);
+        output.drawBoats(encoder, target, clip, plane, netherLighting);
         return rendered;
     }
 
@@ -140,10 +171,15 @@ final class NativePreviewProps {
     }
 
     private record Vertex(float x, float y, float z, float u, float v, int argb) {}
+    private record BoatVertex(float x, float y, float z, float u, float v, float nx, float ny, float nz) {}
+    private record BoatMaterial(Identifier texture, int packedLight) {}
+    private record BoatDraw(GpuTextureView texture, GpuSampler sampler, GpuBufferSlice vertices,
+                            GpuBufferSlice view, int count) {}
 
     private static final class Geometry extends SubmitNodeStorage {
         final Minecraft client;
         final LinkedHashMap<Identifier, List<Vertex>> byTexture = new LinkedHashMap<>();
+        final LinkedHashMap<BoatMaterial, List<BoatVertex>> boats = new LinkedHashMap<>();
         int quads;
 
         Geometry(Minecraft client) { this.client = client; }
@@ -178,14 +214,14 @@ final class NativePreviewProps {
         public <S> void submitModel(Model<? super S> model, S state, PoseStack pose, Identifier texture,
                                     int light, int overlay, int outline) {
             if (quads >= MAX_QUADS || !(state instanceof BoatRenderState)) return;
-            var sampler = new ModelVertices();
+            var sampler = new BoatVertices();
             model.setupAnim(state);
             try {
-                model.renderToBuffer(pose, sampler, light, overlay, shaded(-1, light));
+                model.renderToBuffer(pose, sampler, light, overlay, -1);
             } finally {
                 model.resetPose();
             }
-            var vertices = byTexture.computeIfAbsent(texture, ignored -> new ArrayList<>());
+            var vertices = boats.computeIfAbsent(new BoatMaterial(texture, light), ignored -> new ArrayList<>());
             int accepted = Math.min(MAX_QUADS - quads, sampler.data.size() / 4);
             vertices.addAll(sampler.data.subList(0, accepted * 4));
             quads += accepted;
@@ -245,26 +281,96 @@ final class NativePreviewProps {
                 }
             }
         }
+        void drawBoats(CommandEncoder encoder, RenderTarget target, Matrix4f clip, Vector4f plane,
+                       boolean netherLighting) {
+            if (boats.isEmpty()) return;
+            var heap = encoder.transientMemory();
+            int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
+            var secondary = netherLighting ? BOAT_NETHER_LIGHT_1 : BOAT_LIGHT_1;
+            GpuBufferSlice lighting;
+            try (var mapped = heap.allocateGpuMapped(32, alignment, GpuBuffer.USAGE_UNIFORM)) {
+                mapped.data().putFloat(0, BOAT_LIGHT_0.x).putFloat(4, BOAT_LIGHT_0.y)
+                        .putFloat(8, BOAT_LIGHT_0.z).putFloat(12, 0f)
+                        .putFloat(16, secondary.x).putFloat(20, secondary.y)
+                        .putFloat(24, secondary.z).putFloat(28, 0f);
+                lighting = mapped.slice();
+            }
+            var draws = new ArrayList<BoatDraw>();
+            for (var entry : boats.entrySet()) {
+                var vertices = entry.getValue();
+                if (vertices.isEmpty()) continue;
+                var texture = client.getTextureManager().getTexture(entry.getKey().texture());
+                if (texture.getTextureView() == null || texture.getSampler() == null) continue;
+                int count = vertices.size() / 4 * 6;
+                GpuBufferSlice slice, view;
+                try (var mapped = heap.allocateGpuMapped(count * 32, 16, GpuBuffer.USAGE_VERTEX)) {
+                    var data = mapped.data();
+                    int offset = 0;
+                    for (int quad = 0; quad < vertices.size(); quad += 4) {
+                        for (int corner : TRIANGLES) {
+                            var v = vertices.get(quad + corner);
+                            data.putFloat(offset, v.x).putFloat(offset + 4, v.y).putFloat(offset + 8, v.z)
+                                    .putFloat(offset + 12, v.u).putFloat(offset + 16, v.v)
+                                    .putFloat(offset + 20, v.nx).putFloat(offset + 24, v.ny).putFloat(offset + 28, v.nz);
+                            offset += 32;
+                        }
+                    }
+                    slice = mapped.slice();
+                }
+                try (var mapped = heap.allocateGpuMapped(96, alignment, GpuBuffer.USAGE_UNIFORM)) {
+                    clip.get(0, mapped.data());
+                    plane.get(64, mapped.data());
+                    int light = entry.getKey().packedLight();
+                    mapped.data().putInt(80, LightCoordsUtil.block(light) << 4)
+                            .putInt(84, LightCoordsUtil.sky(light) << 4).putInt(88, 0).putInt(92, 0);
+                    view = mapped.slice();
+                }
+                draws.add(new BoatDraw(texture.getTextureView(), texture.getSampler(), slice, view, count));
+            }
+            if (draws.isEmpty()) return;
+            var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            try (var pass = encoder.createRenderPass(() -> "Native detached lit boats", target.getColorTextureView(),
+                    Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(BOAT_PIPELINE));
+                pass.setUniform("Lighting", lighting);
+                // The terrain and boats share the current Minecraft lightmap texture; the per-boat
+                // UVs are the two independent block & sky levels sampled in the destination.
+                pass.setUniform("BoatLightmap", client.gameRenderer.levelLightmap(), nearest);
+                for (var draw : draws) {
+                    pass.setUniform("BoatView", draw.view);
+                    pass.setUniform("BoatTexture", draw.texture, draw.sampler);
+                    pass.setVertexBuffer(0, draw.vertices);
+                    pass.draw(draw.count, 1, 0, 0);
+                }
+            }
+        }
     }
 
     private record Draw(GpuTextureView texture, GpuSampler sampler, GpuBufferSlice vertices, int count) {}
 
-    private static final class ModelVertices implements VertexConsumer {
-        final List<Vertex> data = new ArrayList<>();
-        private float x, y, z;
-        private int color = -1;
+    private static final class BoatVertices implements VertexConsumer {
+        final List<BoatVertex> data = new ArrayList<>();
+        private float x, y, z, u, v;
 
+        // ModelPart.Cube passes transformed normals with each submitted vertex.
+        @Override public void addVertex(float x, float y, float z, int color, float u, float v, int overlay,
+                                        int light, float nx, float ny, float nz) {
+            data.add(new BoatVertex(x, y, z, u, v, nx, ny, nz));
+        }
         @Override public VertexConsumer addVertex(float x, float y, float z) {
             this.x = x; this.y = y; this.z = z;
             return this;
         }
-        @Override public VertexConsumer setUv(float u, float v) { data.add(new Vertex(x, y, z, u, v, color)); return this; }
-        @Override public VertexConsumer setColor(int r, int g, int b, int a) { return setColor(a << 24 | r << 16 | g << 8 | b); }
-        @Override public VertexConsumer setColor(int argb) { color = argb; return this; }
+        @Override public VertexConsumer setUv(float u, float v) { this.u = u; this.v = v; return this; }
+        @Override public VertexConsumer setColor(int r, int g, int b, int a) { return this; }
+        @Override public VertexConsumer setColor(int argb) { return this; }
         @Override public VertexConsumer setUv1(int u, int v) { return this; }
         @Override public VertexConsumer setUv2(int u, int v) { return this; }
         @Override public VertexConsumer setUv3(float u, float v) { return this; }
-        @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+        @Override public VertexConsumer setNormal(float nx, float ny, float nz) {
+            data.add(new BoatVertex(x, y, z, u, v, nx, ny, nz));
+            return this;
+        }
         @Override public VertexConsumer setLineWidth(float width) { return this; }
     }
 }

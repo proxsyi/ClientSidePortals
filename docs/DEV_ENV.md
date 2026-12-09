@@ -117,3 +117,10 @@ Review the generated clips and original frames for visible seams, patches of mis
 - Local singleplayer previews may sample native dropped items and boat state in an already-loaded destination within 24 blocks. The sampler never requests a chunk, spawns an entity, or sends cross-client data. A successful empty sample replaces old props; when the destination unloads the last observed placement is visual only. A new crossing saves updated placement.
 - Item bob/spin and ordinary 3D item/boat models use Minecraft's own render state in the detached pass. Special item passes such as glint, boat passengers, and live multiplayer entity sharing are not covered. Old cache files without boat records remain readable.
 - The focused visual recorder exercises physical strafing as well as close camera poses, and records a newly observed destination item and boat in the same lit opening.
+
+### Grazing-angle and snapshot coverage
+
+- Capture the complete saved height of each already-loaded column in the client’s render radius. Extreme section-budget limits retain nearer complete columns and omit whole farther columns; they never turn partial columns into air.
+- The aperture scheduler clips near-camera quads before perspective division, rejects sections wholly behind the destination plane, and builds in-aperture sections before the look-ahead band. It retains at most 192 resident sections under the existing mesh-memory budget; the bounded tick-time batch warms new views without issuing chunk requests.
+- Preserve native quad winding and block-atlas mipmaps for cutout terrain, including double-sided crossed plants. Disable only the vanilla block-selection outline on an active Nether portal film, not outlines on obsidian or other blocks.
+- The detached boat path uses Minecraft’s normals and separate packed destination sky and block light samples. It still uses the client’s lightmap texture like detached terrain, not a full second world-lightmap simulation. The working item path is separate.

@@ -38,6 +38,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -114,6 +115,11 @@ public final class NetherSnapshots {
     }
 
     static Capture capture(ClientLevel level, ChunkPos center, net.minecraft.world.phys.Vec3 atmospherePosition, int renderDistance) {
+        return capture(level, center, atmospherePosition, renderDistance, SnapshotRegion.MAX_SECTIONS);
+    }
+
+    static Capture capture(ClientLevel level, ChunkPos center, net.minecraft.world.phys.Vec3 atmospherePosition,
+                           int renderDistance, int sectionBudget) {
         int radius = Math.min(32, Math.max(0, renderDistance));
         var columns = new ArrayList<ChunkPos>();
         var sections = new ArrayList<Section>();
@@ -122,27 +128,41 @@ public final class NetherSnapshots {
         var items = new ListTag();
         var boats = new ListTag();
         var itemOps = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        var candidates = new ArrayList<LevelChunk>();
         for (int z = center.z() - radius; z <= center.z() + radius; z++) {
             for (int x = center.x() - radius; x <= center.x() + radius; x++) {
                 LevelChunk chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
-                if (chunk == null) continue; // Never request/generate a chunk for a snapshot.
-                columns.add(chunk.getPos());
-                included.add(chunk.getPos());
-                LevelChunkSection[] data = chunk.getSections();
-                for (int index = 0; index < data.length; index++) {
-                    if (data[index].hasOnlyAir()) continue;
-                    if (sections.size() >= SnapshotRegion.MAX_SECTIONS) throw new IllegalStateException("Snapshot exceeds section cap");
-                    sections.add(new Section(x, level.getSectionYFromSectionIndex(index), z,
-                            data[index].getStates().copy(), SnapshotBiomes.capture(data[index])));
-                }
-                for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
-                    if (blockEntities.size() >= MAX_VISUAL_RECORDS) break;
-                    BlockPos p = e.getKey();
-                    // Do not save inventories, sign text, commands, or full block-entity NBT.
-                    CompoundTag visual = coordinates(p.getX(), p.getY(), p.getZ());
-                    visual.putString("type", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(e.getValue().getType()).toString());
-                    blockEntities.add(visual);
-                }
+                if (chunk != null) candidates.add(chunk); // Never request/generate a chunk for a snapshot.
+            }
+        }
+        candidates.sort(Comparator.comparingLong(chunk -> distanceSquared(chunk.getPos(), center)));
+        for (LevelChunk chunk : candidates) {
+            LevelChunkSection[] data = chunk.getSections();
+            int nonempty = 0;
+            for (LevelChunkSection section : data) {
+                if (!section.hasOnlyAir()) nonempty++;
+            }
+            if (nonempty > sectionBudget - sections.size()) {
+                LOGGER.warn("Portal snapshot section budget reached; captured {} of {} loaded columns",
+                        columns.size(), candidates.size());
+                // Never claim a column was loaded if any of its filled sections were omitted.
+                break;
+            }
+            ChunkPos pos = chunk.getPos();
+            columns.add(pos);
+            included.add(pos);
+            for (int index = 0; index < data.length; index++) {
+                if (data[index].hasOnlyAir()) continue;
+                sections.add(new Section(pos.x(), level.getSectionYFromSectionIndex(index), pos.z(),
+                        data[index].getStates().copy(), SnapshotBiomes.capture(data[index])));
+            }
+            for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
+                if (blockEntities.size() >= MAX_VISUAL_RECORDS) break;
+                BlockPos p = e.getKey();
+                // Do not save inventories, sign text, commands, or full block-entity NBT.
+                CompoundTag visual = coordinates(p.getX(), p.getY(), p.getZ());
+                visual.putString("type", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(e.getValue().getType()).toString());
+                blockEntities.add(visual);
             }
         }
         for (Entity entity : level.entitiesForRendering()) {
@@ -204,6 +224,11 @@ public final class NetherSnapshots {
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
+    }
+
+    private static long distanceSquared(ChunkPos candidate, ChunkPos center) {
+        long x = (long) candidate.x() - center.x(), z = (long) candidate.z() - center.z();
+        return x * x + z * z;
     }
 
     static CompoundTag encodeRegion(Capture data) {
