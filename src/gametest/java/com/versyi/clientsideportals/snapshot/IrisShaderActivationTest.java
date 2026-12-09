@@ -175,7 +175,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         if (Math.abs(context.computeOnClient(client -> client.player.getX()) - initialX) < 0.5
                 || context.computeOnClient(client -> PreviewSession.frameCount()) <= strafeFrames)
             throw new AssertionError("Shadow preflight strafe did not move past a composed aperture");
-        logFailOpenMotion(context, "strafe", beforeStrafe);
+        logExactMotion(context, "strafe", beforeStrafe);
         server.runCommand("tp @a 4.0 82 -6.0 0 -6");
         context.waitFor(client -> client.player.onGround() && Math.abs(client.player.getX() - 4.0) < 0.05
                 && PreviewSession.isPreparedFor(client.level, opening), 120);
@@ -187,22 +187,22 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         }
         if (context.computeOnClient(client -> PreviewSession.frameCount()) <= turnFrames)
             throw new AssertionError("Shadow preflight turn did not compose an aperture");
-        logFailOpenMotion(context, "turn", beforeTurn);
+        logExactMotion(context, "turn", beforeTurn);
     }
 
-    private static void logFailOpenMotion(ClientGameTestContext context, String mode,
+    private static void logExactMotion(ClientGameTestContext context, String mode,
                                           IrisRenderBridge.PreflightCounts before) {
         var after = context.computeOnClient(client -> IrisRenderBridge.motionCounts());
         long offered = after.offered() - before.offered();
         long matched = after.matched() - before.matched();
         long missed = after.missed() - before.missed();
         long denied = after.denied() - before.denied();
-        if (denied < 4 || offered != 0 || matched != 0 || missed != 0)
-            throw new AssertionError("Changed-pose preflight did not fail open during " + mode
+        if (matched < 4 || offered != matched || missed != 0)
+            throw new AssertionError("Changed-pose preflight did not match composition during " + mode
                     + ": offered=" + offered + ", matched=" + matched + ", missed=" + missed + ", denied=" + denied);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Iris shadow preflight {} changed poses: offered={}, matched={}, missed={}, denied={}; mean probe {} ns",
-                mode, offered, matched, missed, denied, (after.probeNanos() - before.probeNanos()) / denied);
+                mode, offered, matched, missed, denied, (after.probeNanos() - before.probeNanos()) / (offered + denied));
     }
 
     static void verifySildurStockShadow(ClientGameTestContext context, TestServerContext server,
