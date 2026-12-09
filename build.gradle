@@ -140,9 +140,27 @@ loom.runs.named('clientGameTest') {
     runDir 'build/portal-client-test'
 }
 
+def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
+tasks.named('processGametestResources', ProcessResources) {
+    inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
+    if (arrivalReplayIsolation) {
+        filesMatching('fabric.mod.json') {
+            filter { line ->
+                line.contains('"fabric-client-gametest"')
+                        ? '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.CreativeReturnReadinessTest"]'
+                        : line
+            }
+        }
+    }
+}
+
 tasks.named('runClientGameTest', JavaExec) {
+    if (arrivalReplayIsolation)
+        systemProperty 'clientSidePortals.arrivalReplayIsolationOnly', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
+    if (providers.gradleProperty('portalTextFixture').isPresent())
+        systemProperty 'clientSidePortals.portalTextFixture', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')
     def mediaDir = providers.gradleProperty('portalMediaDir')
     if (mediaDir.isPresent()) {

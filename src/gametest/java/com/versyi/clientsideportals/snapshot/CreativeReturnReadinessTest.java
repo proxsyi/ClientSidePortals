@@ -5,9 +5,11 @@ import com.versyi.clientsideportals.transition.ArrivalBlendCheck;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import org.slf4j.LoggerFactory;
@@ -32,6 +34,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         try {
             System.setProperty(setting, "true");
             runFixture(context, true, true, false);
+            if (Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly")) return;
             runFixture(context, false, true, false);
             runFixture(context, false, true, true);
             System.setProperty(setting, "false");
@@ -42,10 +45,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     }
 
     private static void runFixture(ClientGameTestContext context, boolean creative, boolean snapshotEnabled, boolean timedReturn) {
-        try (var game = context.worldBuilder().create()) {
+        try (var game = context.worldBuilder().create();
+             var replay = prepareFixture(context, game, creative && snapshotEnabled
+                     && Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly"))) {
             var server = game.getServer();
-            game.getConnection().waitForChunksRender();
-            buildPortals(context, server);
             long firstCommit = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
             long firstFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             long firstBreak = context.computeOnClient(client -> PortalTransitions.revealFrameCount());
@@ -61,6 +64,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     && client.level.getBlockState(NETHER_OPENING.corner()).is(Blocks.NETHER_PORTAL), 240);
             var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
             context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
+            if (replay != null) replay.updateLiveAfterDeparting(server, cache, NETHER_OPENING);
             if (context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != firstCommit + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != firstFallback + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount()) != coldSurvival + (timedReturn ? 1 : 0)
@@ -68,9 +72,13 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     || context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels) {
                 throw new AssertionError("Uncached crossing did not use the unanimated native fallback");
             }
-            game.getConnection().waitForChunksRender();
+            if (replay == null) game.getConnection().waitForChunksRender();
+            // Fabric's generic checkpoint waits for a full nominal square of FULL
+            // chunks. At the QA render distance, unclipped corners need not arrive.
+            // The focused control instead waits for the actual camera, geometry and preview.
             server.runCommand(NETHER + "tp @a 4.5 49 7.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
+                    && (replay == null || focusedNetherPocketReady(client))
                     && PreviewSession.isPreparedFor(client.level, NETHER_OPENING)
                     && PreviewSession.activeTarget() != null, 180);
             // Let the real portal cooldown expire while facing the opening and warming its view.
@@ -138,9 +146,15 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     throw new AssertionError("Snapshot terrain faded before the live scene was ready");
                 var arrival = context.computeOnClient(client -> client.player.position());
                 long movingFrames = context.computeOnClient(client -> PortalTransitions.movingSnapshotFrameCount());
+                long movingWithEffects = context.computeOnClient(client -> PortalTransitions.movingTransformedSnapshotFrameCount());
                 context.getInput().holdKeyFor(options -> options.keyDown, 4);
                 context.waitFor(client -> client.player.position().distanceToSqr(arrival) > 0.0075, 15);
                 context.waitFor(client -> PortalTransitions.movingSnapshotFrameCount() > movingFrames, 10);
+                if (replay != null) {
+                    context.waitFor(client -> PortalTransitions.movingTransformedSnapshotFrameCount() > movingWithEffects, 10);
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Moving snapshot drew using the live projection with camera effects, not the raw camera projection");
+                }
                 if (context.computeOnClient(client -> PortalTransitions.snapshotFrameCount()) <= snapshotFrames
                         || context.computeOnClient(client -> PortalTransitions.earlySnapshotInputCount()) <= earlyInput
                         || context.computeOnClient(client -> PortalTransitions.instantPreviewBlendCount()) != blendFrames) {
@@ -194,6 +208,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             if (context.computeOnClient(c -> PortalTransitions.revealFrameCount()) != breakFrames
                     || context.computeOnClient(c -> PortalTransitions.sampledFrameCount()) != sampled)
                 throw new AssertionError("Snapshot arrival used the legacy animation or CPU tile readback");
+            if (replay != null) replay.verifyAfterReturn(context, server);
             if (snapshotEnabled) PortalShowcaseCapture.still(context, timedReturn ? "timed-survival-live"
                     : creative ? "instant-creative-live" : "instant-survival-live");
             LoggerFactory.getLogger("client_side_portals_test").info(
@@ -201,6 +216,25 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     timedReturn ? "Timed Survival" : creative ? "Instant Creative" : "Zero-delay Survival",
                     snapshotEnabled ? "enabled" : "disabled");
         }
+    }
+
+    private static boolean focusedNetherPocketReady(net.minecraft.client.Minecraft client) {
+        // Both the return opening and the backed-up player position are in chunk (0, 0).
+        return client.player != null && client.player.isCreative() && !client.player.isSpectator()
+                && client.gui.screen() == null && client.level.hasChunk(0, 0)
+                && client.player.position().distanceToSqr(4.5, 49, 7.5) < 1e-6
+                && Math.abs(Mth.wrapDegrees(client.player.getYRot() - 180)) < 1e-4
+                && Math.abs(client.player.getXRot()) < 1e-4
+                && client.level.getBlockState(new BlockPos(4, 48, 7)).is(Blocks.OBSIDIAN)
+                && PortalOpening.at(client.level, NETHER_OPENING.corner()).filter(NETHER_OPENING::equals).isPresent();
+    }
+
+    private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,
+                                                              TestSingleplayerContext game, boolean checkReplay) {
+        game.getConnection().waitForChunksRender();
+        var server = game.getServer();
+        buildPortals(context, server);
+        return checkReplay ? ArrivalReplayIsolationCheck.prepare(context, server) : null;
     }
 
     private static void buildPortals(ClientGameTestContext context, TestServerContext server) {

@@ -30,6 +30,7 @@ import java.util.Set;
 final class SnapshotRegion {
     static final int SCHEMA = 1;
     static final int MAX_SECTIONS = 32_768;
+    static final int MAX_AIR_BIOME_SECTIONS = MAX_SECTIONS;
     private static final int MAX_COLUMNS = 65 * 65;
     private static final int MAX_VERTICAL_SECTIONS = 256;
     private static final long MAX_BYTES = 96L * 1024 * 1024;
@@ -96,10 +97,14 @@ final class SnapshotRegion {
             states.put(key, section.states());
             if (section.biomes() != null) biomes.put(key, section.biomes());
         }
+        for (var section : data.airBiomes()) {
+            biomes.put(new SectionKey(section.x(), section.y(), section.z()), section.biomes());
+        }
         var visual = new CompoundTag();
         visual.put("blockEntities", data.blockEntities());
         visual.put("items", data.items());
         visual.put("boats", data.boats());
+        visual.put("texts", data.texts());
         var result = new SnapshotRegion(destination, destination.dimension(), destination.corner(), data.minSectionY(),
                 data.maxSectionY(), columns, states, biomes,
                 SnapshotDecor.read(visual, data.minSectionY(), data.maxSectionY(), columns),
@@ -185,6 +190,18 @@ final class SnapshotRegion {
                     .orElseThrow(() -> new IOException("Cannot decode a block-state palette"));
             states.put(key, palette);
             if (tag.contains("biomes")) biomes.put(key, SnapshotBiomes.read(tag.getCompoundOrEmpty("biomes")));
+        }
+        var airBiomes = root.getListOrEmpty("airBiomes");
+        if (airBiomes.size() > MAX_AIR_BIOME_SECTIONS) throw new IOException("Invalid air biome count");
+        for (int i = 0; i < airBiomes.size(); i++) {
+            var tag = airBiomes.getCompound(i).orElseThrow(() -> new IOException("Invalid air biome section"));
+            int x = requireInt(tag, "x"), y = requireInt(tag, "y"), z = requireInt(tag, "z");
+            var key = new SectionKey(x, y, z);
+            if (y < min || y >= max || !columns.contains(ChunkPos.pack(x, z))
+                    || states.containsKey(key) || biomes.containsKey(key)) {
+                throw new IOException("Invalid or repeated air biome position");
+            }
+            biomes.put(key, SnapshotBiomes.read(tag.getCompoundOrEmpty("biomes")));
         }
         if (!columns.contains(ChunkPos.pack(anchor.getX() >> 4, anchor.getZ() >> 4))) {
             throw new IOException("Snapshot omits the arrival chunk");

@@ -1,26 +1,28 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.texture.TextureAtlas;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
-import net.minecraft.world.entity.projectile.ItemSupplier;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 import org.joml.Vector4f;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /** Short visual continuation of a locally observed projectile. It never creates or controls an entity. */
@@ -28,30 +30,20 @@ final class PortalProjectiles {
     private static final int MAX_SAMPLES = 24;
     private static final int MAX_CUES = 8;
     private static final long LIFETIME_NS = 360_000_000L;
-    private static final int[] TRIANGLES = {0, 1, 2, 0, 2, 3};
-    private static final Identifier TRACE = Identifier.fromNamespaceAndPath("client_side_portals", "item/projectile_trace");
-    private static long cuesStarted, cuesDrawn, fallbackDrawn;
+    private static long cuesStarted, cuesDrawn, modelDraws, itemDraws, customDraws;
     private Map<Integer, Vec3> last = Map.of();
     private final Map<Integer, Long> recent = new HashMap<>();
     private final ArrayList<Cue> cues = new ArrayList<>();
+    private boolean renderFailed;
 
     static long startedCount() { return cuesStarted; }
     static long drawCount() { return cuesDrawn; }
-    static long fallbackDrawCount() { return fallbackDrawn; }
+    static long modelDrawCount() { return modelDraws; }
+    static long itemDrawCount() { return itemDraws; }
+    static long customDrawCount() { return customDraws; }
 
-    private static Identifier itemSprite(Projectile projectile) {
-        // Discover the visual by capability, not a registry allowlist. A mod
-        // may expose an ItemStack, or put its namesake item in the item atlas.
-        Identifier key;
-        var displayedItem = projectile instanceof ItemSupplier source ? source.getItem() : null;
-        if (displayedItem != null && !displayedItem.isEmpty())
-            key = BuiltInRegistries.ITEM.getKey(displayedItem.getItem());
-        else
-            key = BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType());
-        return key == null ? TRACE : Identifier.fromNamespaceAndPath(key.getNamespace(), "item/" + key.getPath());
-    }
-
-    void tick(ClientLevel level, PortalOpening opening, PortalOpening destination) {
+    void tick(Minecraft client, ClientLevel level, PortalOpening opening, PortalOpening destination) {
+        if (renderFailed) return;
         long now = System.nanoTime();
         expire(now);
         var transform = new NetherViewTransform(opening, destination);
@@ -72,7 +64,8 @@ final class PortalProjectiles {
             Vec3 displacement = previous == null ? Vec3.ZERO : at.subtract(previous);
             Vec3 hit = displacement.lengthSqr() > 0 && displacement.lengthSqr() <= 16 * 16
                     ? intersection(opening, previous, at) : null;
-            if (hit != null || motion.lengthSqr() < 0.0144 && previous != null) motion = displacement;
+            boolean crossed = hit != null;
+            if (crossed || motion.lengthSqr() < 0.0144 && previous != null) motion = displacement;
             double speed = motion.length();
             if (!Double.isFinite(speed) || speed < 1e-5) continue;
             // A projectile may leave the local level before the next observed tick. Predict only
@@ -83,11 +76,34 @@ final class PortalProjectiles {
                 if (hit == null || level.clip(new ClipContext(at, hit, ClipContext.Block.COLLIDER,
                         ClipContext.Fluid.NONE, projectile)).getType() != HitResult.Type.MISS) continue;
             }
-            var direction = transform.mapVector(motion.normalize());
-            double half = 0.12 + Math.min(0.2, projectile.getBoundingBox().getSize() * 0.22);
-            cues.add(new Cue(transform.mapPoint(hit), direction, Math.min(0.52, speed), now,
-                    itemSprite(projectile), half));
             recent.put(id, now);
+            // This is a fresh, client-owned renderer state, not a new or modified game entity.
+            // A renderer may decline or throw for an unsupported data-driven render path.
+            try {
+                var renderer = client.getEntityRenderDispatcher().getRenderer(projectile);
+                var state = renderer.createRenderState(projectile, 1f);
+                var probe = BlockPos.containing(projectile.getLightProbePosition(1f));
+                int rendererBlock = LightCoordsUtil.block(state.lightCoords);
+                int sourceBlock = level.getBrightness(LightLayer.BLOCK, probe);
+                int emission = projectile.isOnFire() || rendererBlock > sourceBlock ? rendererBlock : 0;
+                state.nameTag = null;
+                state.scoreText = null;
+                state.leashStates = null;
+                state.shadowPieces.clear();
+                state.displayFireAnimation = false;
+                state.outlineColor = EntityRenderState.NO_OUTLINE;
+
+                // A predicted crossing must not appear before the observed motion reaches the plane.
+                long begins = crossed ? now
+                        : now + (long) (Math.min(2, at.distanceTo(hit) / speed) * 50_000_000L);
+                var direction = transform.mapVector(motion.normalize());
+                Vec3 localX = transform.mapVector(new Vec3(1, 0, 0));
+                float rotation = (float) Math.atan2(-localX.z, localX.x);
+                cues.add(new Cue(transform.mapPoint(hit), direction, Math.min(6, speed), begins,
+                        state, emission, rotation));
+            } catch (RuntimeException unsupported) {
+                continue;
+            }
             cuesStarted++;
         }
         last = next;
@@ -121,45 +137,67 @@ final class PortalProjectiles {
     }
 
     void draw(Minecraft client, CommandEncoder encoder, RenderTarget target, Vec3 origin,
-              Vec3 eye, Matrix4f clip, Vector4f plane, long now) {
-        if (cues.isEmpty() || !(client.getTextureManager().getTexture(TextureAtlas.LOCATION_ITEMS)
-                instanceof TextureAtlas atlas)) return;
-        List<Spark> sparks = new ArrayList<>(cues.size());
-        for (var cue : cues) {
-            double age = Math.max(0, now - cue.created) / (double) LIFETIME_NS;
-            if (age >= 1) continue;
-            var sprite = atlas.getSprite(cue.sprite);
-            boolean missing = sprite == atlas.missingSprite();
-            boolean fallback = missing || cue.sprite.equals(TRACE);
-            if (missing) sprite = atlas.getSprite(TRACE);
-            if (sprite == atlas.missingSprite()) continue;
-            Vec3 center = cue.origin.subtract(origin).add(cue.direction.scale(0.23 + age * 7 * cue.speed));
-            if (center.distanceToSqr(eye) > 40 * 40) continue;
-            double half = cue.half * (1 - age * 0.6);
-            Vec3 side = new Vec3(eye.z - center.z, 0, center.x - eye.x).normalize().scale(half);
-            if (side.lengthSqr() < 1e-5) side = new Vec3(half, 0, 0);
-            sparks.add(new Spark(center, side, half, sprite, fallback));
-        }
-        if (sparks.isEmpty()) return;
-        PreviewDrops.drawAtlas(encoder, target, atlas, clip, plane, sparks.size() * 6, data -> {
-            int offset = 0;
-            for (var spark : sparks) {
-                for (int corner : TRIANGLES) {
-                    boolean right = corner == 1 || corner == 2;
-                    boolean upper = corner >= 2;
-                    Vec3 point = spark.center.add(spark.side.scale(right ? 1 : -1)).add(0, upper ? spark.half : -spark.half, 0);
-                    data.putFloat(offset, (float) point.x).putFloat(offset + 4, (float) point.y)
-                            .putFloat(offset + 8, (float) point.z)
-                            .putFloat(offset + 12, right ? spark.sprite.getU1() : spark.sprite.getU0())
-                            .putFloat(offset + 16, upper ? spark.sprite.getV0() : spark.sprite.getV1());
-                    offset += 20;
+              Vec3 eye, Matrix4f clip, Vector4f plane, long now, SnapshotBlockLight destinationLight,
+              boolean netherLighting, GpuTextureView lightmap) {
+        if (cues.isEmpty() || destinationLight == null) return;
+        var camera = new CameraRenderState();
+        var sourceCamera = client.getEntityRenderDispatcher().camera;
+        if (sourceCamera == null) return;
+        // Both the billboard and the object's model will rotate into the destination basis.
+        camera.orientation = new Quaternionf(sourceCamera.rotation());
+        camera.pos = sourceCamera.position();
+        camera.initialized = true;
+        var outgoing = new NativePreviewProps.Geometry(client, true);
+        int drawTally = 0, modelTally = 0, itemTally = 0, customTally = 0;
+        for (var iterator = cues.iterator(); iterator.hasNext();) {
+            var cue = iterator.next();
+            long elapsed = now - cue.created;
+            if (elapsed < 0 || elapsed >= LIFETIME_NS) continue;
+            Vec3 worldPosition = cue.origin.add(cue.direction.scale(cue.speed * elapsed / 50_000_000.0));
+            Vec3 center = worldPosition.subtract(origin);
+            if (!NativePreviewProps.visible(center, eye, clip, plane, 1f)) continue;
+            var probe = BlockPos.containing(worldPosition.add(0, cue.state.eyeHeight, 0));
+            var block = destinationLight.at(probe, LightLayer.BLOCK);
+            if (block.isEmpty()) continue;
+            var sky = destinationLight.at(probe, LightLayer.SKY);
+            cue.state.lightCoords = LightCoordsUtil.pack(Math.max(block.getAsInt(), cue.emission), sky.orElse(0));
+            // A fresh stack isolates this renderer from the next one if its submit() is unbalanced.
+            var pose = new PoseStack();
+            try {
+                var renderer = client.getEntityRenderDispatcher().getRenderer(cue.state);
+                pose.translate(center);
+                pose.rotate(new Quaternionf().rotationY(cue.rotation));
+                pose.translate(renderer.getRenderOffset(cue.state));
+                int modelsBefore = outgoing.modelQuads;
+                int customBefore = outgoing.customQuads;
+                int quadsBefore = outgoing.quads;
+                renderer.submit(cue.state, pose, outgoing, camera);
+                if (outgoing.quads > quadsBefore) {
+                    drawTally++;
+                    if (outgoing.modelQuads > modelsBefore) modelTally++;
+                    if (outgoing.customQuads > customBefore) customTally++;
+                    if (outgoing.quads - quadsBefore > outgoing.modelQuads - modelsBefore) itemTally++;
                 }
+            } catch (RuntimeException unsupported) {
+                // Unsupported renderers must not disable the portal or be retried every frame.
+                iterator.remove();
             }
-        });
-        cuesDrawn += sparks.size();
-        for (var spark : sparks) if (spark.fallback) fallbackDrawn++;
+        }
+        try {
+            outgoing.draw(encoder, target, clip, plane);
+            outgoing.drawBoats(encoder, target, clip, plane, netherLighting, lightmap);
+            cuesDrawn += drawTally;
+            modelDraws += modelTally;
+            itemDraws += itemTally;
+            customDraws += customTally;
+        } catch (RuntimeException failure) {
+            renderFailed = true;
+            cues.clear();
+            org.slf4j.LoggerFactory.getLogger("client_side_portals")
+                    .warn("Native projectile preview disabled for this opening", failure);
+        }
     }
 
-    private record Cue(Vec3 origin, Vec3 direction, double speed, long created, Identifier sprite, double half) {}
-    private record Spark(Vec3 center, Vec3 side, double half, TextureAtlasSprite sprite, boolean fallback) {}
+    private record Cue(Vec3 origin, Vec3 direction, double speed, long created, EntityRenderState state,
+                       int emission, float rotation) {}
 }

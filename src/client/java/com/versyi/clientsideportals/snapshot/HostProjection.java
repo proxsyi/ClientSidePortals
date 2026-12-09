@@ -19,7 +19,11 @@ public final class HostProjection {
         }
     }
 
+    public static Matrix4f copyEffective(Matrix4fc fallback) {
+        return new Matrix4f(captured ? projection : fallback);
+    }
+
     static Matrix4f withView(Matrix4fc fallback, Matrix4fc viewRotation) {
-        return new Matrix4f(captured ? projection : fallback).mul(viewRotation);
+        return copyEffective(fallback).mul(viewRotation);
     }
 }

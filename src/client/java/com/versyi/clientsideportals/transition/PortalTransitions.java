@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.transition;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import org.slf4j.LoggerFactory;
 import com.versyi.clientsideportals.config.PortalSettings;
+import com.versyi.clientsideportals.snapshot.HostProjection;
 import com.versyi.clientsideportals.snapshot.PreviewMeshProbe;
 import net.minecraft.world.phys.Vec3;
 import com.versyi.clientsideportals.snapshot.NetherLanding;
@@ -50,6 +51,7 @@ public final class PortalTransitions {
     private static long instantReadyReturns;
     private static long instantWaitingForSceneFrames;
     private static long movingSnapshotFrames;
+    private static long movingTransformedSnapshotFrames;
     private static long snapshotFrames;
     private static long earlySnapshotInputs;
     private static long nearbyChunkArrivals;
@@ -79,11 +81,17 @@ public final class PortalTransitions {
             if (camera == null || !camera.initialized || camera.blockPos == null || client.player == null) return;
             if (state.snapshot != null && state.confirmed && camera.isFirstPerson && !camera.isPanoramicMode) {
                 try {
-                    state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, camera.projectionMatrix);
+                    // GameRenderer applies native view bob and screen effects after extracting the raw camera
+                    // projection. Match the live render during the overlap rather than doubling its edges.
+                    var projection = HostProjection.copyEffective(camera.projectionMatrix);
+                    state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, projection);
                     if (state.frame != null) {
                         snapshotFrames++;
-                        if (state.lastSnapshotEye != null && state.lastSnapshotEye.distanceToSqr(camera.pos) > 1e-6)
+                        if (state.lastSnapshotEye != null && state.lastSnapshotEye.distanceToSqr(camera.pos) > 1e-6) {
                             movingSnapshotFrames++;
+                            if (!projection.equals(camera.projectionMatrix, 1e-6f))
+                                movingTransformedSnapshotFrames++;
+                        }
                         state.lastSnapshotEye = camera.pos;
                     } else {
                         replace(null);
@@ -482,6 +490,7 @@ public final class PortalTransitions {
     public static long earlySnapshotInputCount() { return earlySnapshotInputs; }
     public static long snapshotFrameCount() { return snapshotFrames; }
     public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
+    public static long movingTransformedSnapshotFrameCount() { return movingTransformedSnapshotFrames; }
 
     private static final class Crossing {
         final ClientLevel destination;

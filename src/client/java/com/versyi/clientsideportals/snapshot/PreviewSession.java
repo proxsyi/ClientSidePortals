@@ -77,19 +77,21 @@ final class PreviewSession {
     static void register() {
         NativePreviewProps.register();
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
+        PortalTexts.register();
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Active session = active;
             if (session == null) return;
             if (client.level != session.level || !stillLit(session)
                     || session.ambientOcclusion != client.options.ambientOcclusion().get()
+                    || session.biomeBlendRadius != client.options.biomeBlendRadius().get()
                     || session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
                 stop();
                 return;
             }
             if (!refreshLeafSetting(client, session)) return;
             if (session.viewer != null && session.view != null && System.nanoTime() - session.lastVisibleNs < 160_000_000L)
-                session.projectiles.tick(session.level, session.viewer, session.destination);
+                session.projectiles.tick(client, session.level, session.viewer, session.destination);
             if (session.view != null && System.nanoTime() - session.lastVisibleNs < 250_000_000L)
                 session.tickProps(client);
             if (session.plan != null) {
@@ -203,6 +205,16 @@ final class PreviewSession {
             stop();
             return false;
         }
+    }
+
+    static boolean nearTextAperture(ClientLevel level, Vec3 position) {
+        var current = active;
+        if (current == null || current.level != level || !current.hasTerrain()) return false;
+        var center = current.viewer == null ? EndViewTransform.center(current.endOpening)
+                : NetherViewTransform.center(current.viewer);
+        double margin = current.viewer == null ? 4
+                : Math.max(current.viewer.width(), current.viewer.height()) * 0.5 + 4;
+        return position.distanceToSqr(center) < margin * margin;
     }
 
     static boolean hidePortalOutline(BlockPos selected) {
@@ -821,6 +833,7 @@ final class PreviewSession {
         int warmed;
         boolean geometryChanged;
         final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
+        final int biomeBlendRadius = Minecraft.getInstance().options.biomeBlendRadius().get();
         boolean cutoutLeaves = Minecraft.getInstance().options.cutoutLeaves().get();
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
@@ -1467,6 +1480,8 @@ final class PreviewSession {
                 dropDraws += NativePreviewProps.draw(client, encoder, target.target(), props, origin, eye, clip, plane,
                         snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                         target.lightmap(client));
+                PortalTexts.drawDetached(client, encoder, target.target(), clip, plane, origin, eye,
+                        target.lightmap(client), props.texts());
             } catch (RuntimeException failure) {
                 // A broken or unsupported prop must never turn off the aperture.
                 if (!propFailureLogged) {
@@ -1555,14 +1570,16 @@ final class PreviewSession {
                         edgeOffset - (plane.x + plane.z) * 0.002, 0, true);
             }
             if (movingProjectile) projectiles.draw(client, encoder, target.target(), sectionOrigin(anchor), eye,
-                    clip, plane, now);
+                    clip, plane, now, snapshotLight,
+                    snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                    target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }
 
         private static boolean hasProps(LocalPreviewProps.View props) {
-            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty());
+            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty() || !props.texts().isEmpty());
         }
 
         void target(int width, int height) {

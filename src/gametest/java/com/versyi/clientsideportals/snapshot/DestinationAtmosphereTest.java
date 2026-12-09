@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
@@ -205,6 +206,124 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                 "Native skylight matched above/beneath a roof, and moving block light inverted detached floor brightness: "
                         + "west lamp [{}, {}], east lamp [{}, {}], exposed roof noon/midnight [{}, {}]",
                 west[0], west[1], east[0], east[1], east[2], night[2]);
+        verifyBiomeBlend(context, server, chunk, opening, middle);
+    }
+
+    private static void verifyBiomeBlend(ClientGameTestContext context, TestServerContext server, ChunkPos chunk,
+                                         PortalOpening opening, BlockPos middle) {
+        var west = middle.offset(-5, 0, 0);
+        var east = middle.offset(5, 0, 0);
+        server.runCommand("fillbiome " + coords(middle.offset(-8, -2, -8)) + " "
+                + coords(middle.offset(-1, 5, 7)) + " minecraft:badlands");
+        server.runCommand("fillbiome " + coords(middle.offset(0, -2, -8)) + " "
+                + coords(middle.offset(7, 5, 7)) + " minecraft:jungle");
+        context.waitFor(client -> client.level.getNoiseBiome(west.getX() >> 2, west.getY() >> 2, west.getZ() >> 2)
+                .unwrapKey().orElseThrow().identifier().equals(Identifier.withDefaultNamespace("badlands"))
+                && client.level.getNoiseBiome(east.getX() >> 2, east.getY() >> 2, east.getZ() >> 2)
+                .unwrapKey().orElseThrow().identifier().equals(Identifier.withDefaultNamespace("jungle")), 150);
+        var snapshot = context.computeOnClient(client -> {
+            try {
+                var captured = NetherSnapshots.capture(client.level, chunk, Vec3.atCenterOf(middle), 1);
+                var viewer = new PortalOpening("minecraft:the_nether", opening.corner(), opening.axis(),
+                        opening.width(), opening.height());
+                var path = java.nio.file.Files.createTempFile("portal-biome-halo", ".nbt");
+                try {
+                    var tag = NetherSnapshots.encodeRegion(captured);
+                    tag.put("viewer", viewer.toTag());
+                    tag.put("destination", opening.toTag());
+                    NbtIo.writeCompressed(tag, path);
+                    var roundTrip = SnapshotRegion.read(path, viewer, captured.codec());
+                    var immediate = SnapshotRegion.fromCapture(opening, captured);
+                    var neighboringAir = middle.offset(8, -2, 0);
+                    if (immediate.biomeAt(neighboringAir) == null
+                            || !immediate.biomeAt(neighboringAir).equals(roundTrip.biomeAt(neighboringAir))
+                            || roundTrip.sectionCount() != captured.sections().size()) {
+                        throw new AssertionError("Biome halo was lost or treated as render geometry");
+                    }
+                    return roundTrip;
+                } finally {
+                    java.nio.file.Files.deleteIfExists(path);
+                }
+            } catch (IOException failure) {
+                throw new AssertionError("Could not capture the mixed-biome fixture", failure);
+            }
+        });
+        var light = SnapshotBlockLight.rebuild(snapshot);
+        context.runOnClient(client -> {
+            var radius = client.options.biomeBlendRadius();
+            int previous = radius.get();
+            try {
+                var direct = new java.util.ArrayList<Integer>();
+                boolean sawBlendChange = false;
+                for (int distance : new int[] {0, 3}) {
+                    radius.set(distance);
+                    var region = new DetachedSectionRegion(client.level, snapshot, light);
+                    int index = 0;
+                    for (var resolver : List.of(BiomeColors.GRASS_COLOR_RESOLVER, BiomeColors.FOLIAGE_COLOR_RESOLVER,
+                            BiomeColors.WATER_COLOR_RESOLVER)) {
+                        for (int x = -4; x < 4; x++) {
+                            var point = middle.offset(x, 0, 0);
+                            int nativeColor = client.level.calculateBlockTint(point, resolver);
+                            int snapshotColor = region.getBlockTint(point, resolver);
+                            if (snapshotColor != nativeColor)
+                                throw new AssertionError("Saved biome colors differed at a matched pose (blend radius="
+                                        + distance + ", column=" + x + "): %08x vs %08x".formatted(nativeColor, snapshotColor));
+                            if (distance == 0) direct.add(nativeColor);
+                            else if ((nativeColor & 0xffffff) != (direct.get(index) & 0xffffff)) sawBlendChange = true;
+                            index++;
+                        }
+                    }
+                }
+                if (!sawBlendChange) throw new AssertionError("Mixed-biome fixture did not actually exercise a tint gradient");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Saved grass, foliage and water colors matched the native biome boundary at radii 0 and 3");
+            } finally {
+                radius.set(previous);
+            }
+        });
+        verifyWeatherLighting(context, server, snapshot, Vec3.atCenterOf(middle));
+    }
+
+    private static void verifyWeatherLighting(ClientGameTestContext context, TestServerContext server,
+                                              SnapshotRegion snapshot, Vec3 eye) {
+        server.runCommand("time set noon");
+        server.runCommand("weather clear");
+        var destination = new LocalOverworldEnvironment(snapshot);
+        var clear = new CompletableFuture<SnapshotLighting>();
+        context.waitFor(client -> {
+            var level = client.level;
+            if (level.getRainLevel(1) > 0.01f || Math.abs(Math.floorMod(level.getOverworldClockTime(), 24000) - 6000) > 100)
+                return false;
+            var remote = destination.observe(client, eye, System.nanoTime());
+            if (remote == null || Math.abs(Math.floorMod(remote.clockTime(), 24000) - 6000) > 100) return false;
+            var local = SnapshotLighting.capture(level, eye);
+            if (!sameWeatherLight(remote.lighting(), local)) return false;
+            clear.complete(local);
+            return true;
+        }, 130);
+        server.runCommand("weather rain");
+        context.waitFor(client -> {
+            var level = client.level;
+            if (level.getRainLevel(1) < 0.999f) return false;
+            var remote = destination.observe(client, eye, System.nanoTime());
+            if (remote == null || remote.rawAtmosphere().celestials() == null
+                    || remote.rawAtmosphere().celestials().rainBrightness() > 0.001f) return false;
+            var local = SnapshotLighting.capture(level, eye);
+            if (!sameWeatherLight(remote.lighting(), local)) return false;
+            if (local.skyFactor() >= clear.join().skyFactor() - 0.05f)
+                throw new AssertionError("Rain did not reduce the lightmap at the same noon fixture");
+            return true;
+        }, 210);
+        server.runCommand("weather clear");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Matched native and detached Overworld lightmap inputs at the same position in full sun and rain");
+    }
+
+    private static boolean sameWeatherLight(SnapshotLighting first, SnapshotLighting second) {
+        return Math.abs(first.skyFactor() - second.skyFactor()) < 0.012f
+                && first.skyColor().distance(second.skyColor()) < 0.012f
+                && first.blockTint().distance(second.blockTint()) < 0.012f
+                && first.ambientColor().distance(second.ambientColor()) < 0.012f;
     }
 
     private static int[] sampleLitRoom(ClientGameTestContext context, ChunkPos chunk, PortalOpening opening,

@@ -23,9 +23,42 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class SnapshotCheck {
+    private static void checkVisualText() {
+        var component = net.minecraft.network.chat.Component.literal("Read ").append(
+                net.minecraft.network.chat.Component.literal("this").withStyle(style ->
+                        style.withClickEvent(new net.minecraft.network.chat.ClickEvent.RunCommand("/say not saved"))));
+        require(SnapshotTexts.literalVisual(component).equals("Read this"),
+                "text snapshot flattens components without click action");
+        var pos = new net.minecraft.world.phys.Vec3(-3.5, 50, -2.5);
+        var fixture = new SnapshotTexts(pos, "Read this", 100, 137, 0x60000000, (byte) 0,
+                net.minecraft.world.entity.Display.BillboardConstraints.CENTER, 0, 0, 1, 240,
+                new org.joml.Matrix4f().translate(0, 1, 0));
+        var valid = fixture.toTag();
+        require(!valid.toString().contains("not saved") && !valid.contains("text") && !valid.contains("clickEvent"),
+                "encoded visual text has no component or behavior payload");
+        var malicious = valid.copy();
+        malicious.putString("label", "a".repeat(257));
+        var huge = valid.copy();
+        huge.getListOrEmpty("matrix").set(12, net.minecraft.nbt.FloatTag.valueOf(9999));
+        var outside = valid.copy();
+        outside.putDouble("x", 1_000_000);
+        var entries = new ListTag();
+        entries.add(valid);
+        entries.add(malicious);
+        entries.add(huge);
+        entries.add(outside);
+        var root = new CompoundTag();
+        root.put("texts", entries);
+        var records = SnapshotDecor.read(root, 0, 8, java.util.Set.of(ChunkPos.pack(-1, -1))).texts();
+        require(records.size() == 1 && records.getFirst().text().equals("Read this")
+                && records.getFirst().transform().m31() == 1 && records.getFirst().opacity() == 137,
+                "text snapshot keeps valid labels and rejects oversized transforms, labels and foreign columns");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        checkVisualText();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
         Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);
