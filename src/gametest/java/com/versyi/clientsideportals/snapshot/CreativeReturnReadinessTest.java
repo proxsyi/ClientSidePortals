@@ -63,7 +63,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     && client.level.getBlockState(NETHER_OPENING.corner()).is(Blocks.NETHER_PORTAL), 240);
             var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
             context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
-            if (replay != null) replay.updateLiveAfterDeparting(server);
+            if (replay != null) replay.updateLiveAfterDeparting(server, cache, NETHER_OPENING);
             if (context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != firstCommit + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != firstFallback + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount()) != coldSurvival + (timedReturn ? 1 : 0)
