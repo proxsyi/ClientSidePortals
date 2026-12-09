@@ -163,6 +163,8 @@ tasks.named('runClientGameTest', JavaExec) {
             systemProperty 'clientSidePortals.measureSodiumShadowGlWitness', 'true'
         if (providers.gradleProperty('portalSodiumShadowGlLiveFixture').isPresent())
             systemProperty 'clientSidePortals.trySodiumShadowGlFixture', 'true'
+        if (providers.gradleProperty('portalIrisArrivalRawPipeline').isPresent())
+            systemProperty 'clientSidePortals.probeIrisArrivalRawPipeline', 'true'
         if (providers.gradleProperty('portalIrisShadowDiagnostic').isPresent())
             systemProperty 'clientSidePortals.irisShadowDiagnostic', 'true'
     }

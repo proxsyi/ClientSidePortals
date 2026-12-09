@@ -14,7 +14,7 @@
     "SodiumSortedOutputMixin",
     "SodiumIndexPublicationMixin",
     "GlShadowDrawWitnessMixin",
-    "GlShadowRenderPassAccess"
+    "GlShadowRenderPassAccess", "NativeArrivalPipelineCacheAccess"
   ],
   "injectors": {
     "defaultRequire": 0

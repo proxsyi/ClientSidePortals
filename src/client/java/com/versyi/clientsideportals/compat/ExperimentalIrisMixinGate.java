@@ -10,12 +10,21 @@ import java.util.Set;
 /** Prevent version-specific private fields from even applying without the explicit developer fixture. */
 public final class ExperimentalIrisMixinGate implements IMixinConfigPlugin {
     @Override
-    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) { return enabled(); }
+    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        return mixinClassName.endsWith(".NativeArrivalPipelineCacheAccess") ? arrivalEnabled() : enabled();
+    }
 
     public static boolean enabled() {
+        return Boolean.getBoolean("clientSidePortals.measureIrisShadowPreflight") && pinnedDevelopment();
+    }
+
+    public static boolean arrivalEnabled() {
+        return Boolean.getBoolean("clientSidePortals.probeIrisArrivalRawPipeline") && pinnedDevelopment();
+    }
+
+    private static boolean pinnedDevelopment() {
         var loader = FabricLoader.getInstance();
         return loader.isDevelopmentEnvironment()
-                && Boolean.getBoolean("clientSidePortals.measureIrisShadowPreflight")
                 && pinned(loader, "iris", "1.11.7+mc26.3")
                 && pinned(loader, "sodium", "0.9.2+mc26.3");
     }

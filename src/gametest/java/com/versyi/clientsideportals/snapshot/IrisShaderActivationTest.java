@@ -518,7 +518,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         return System.getProperty("clientSidePortals.expectedIrisPack", "csp-iris-fixture");
     }
 
-    private static String verifyActivePack() {
+    static String verifyActivePack() {
         if (!irisShaderActive())
             throw new AssertionError("Iris fell back to vanilla rendering; check shader compile logs");
         try {

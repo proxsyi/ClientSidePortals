@@ -139,6 +139,10 @@ public final class IrisRenderBridge {
         }
     }
 
+    static boolean activeShader() { return IRIS != null && IRIS.active(); }
+
+    static boolean activeShadow() { return IRIS != null && IRIS.shadows(); }
+
     static boolean realShadow() { return MEASURE && IRIS != null && IRIS.shadows(); }
 
     static boolean measuring() { return MEASURE; }
