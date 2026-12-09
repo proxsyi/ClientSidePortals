@@ -12,11 +12,25 @@ final class ApertureSectionCull {
     private static final float NDC_EDGE = 1.2f;
     private static final float MODEL_MARGIN = 0.75f;
     private static final float MIN_W = 1.0e-4f;
+    private static final float NEAR_CLIP_GUARD = 1.0e-6f;
 
     private ApertureSectionCull() {}
 
     static Bounds fromMask(Matrix4fc view, List<? extends Vector3fc> corners) {
-        if (corners.isEmpty()) return Bounds.FULL;
+        return maskBounds(view, corners, false);
+    }
+
+    /**
+     * Bounds for the Nether aperture actually rasterized by the reversed-depth
+     * host view. Null means the given finite faces are all clipped; an explicit
+     * empty list still means the caller requested an unrestricted view.
+     */
+    static Bounds fromVisibleNetherMask(Matrix4fc view, List<? extends Vector3fc> corners) {
+        return maskBounds(view, corners, true);
+    }
+
+    private static Bounds maskBounds(Matrix4fc view, List<? extends Vector3fc> corners, boolean clipNear) {
+        if (corners.isEmpty() || clipNear && corners.size() % 4 != 0) return Bounds.FULL;
         float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
         float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
         // Every four corners are one independent aperture quad. Clip a quad
@@ -30,17 +44,25 @@ final class ApertureSectionCull {
                 if (!p.isFinite()) return Bounds.FULL;
                 polygon.add(p);
             }
-            boolean needsClip = polygon.stream().anyMatch(p -> p.w <= MIN_W);
-            var visible = needsClip ? clipCameraPlane(polygon) : polygon;
+            List<Vector4f> visible = polygon.stream().anyMatch(p -> p.w <= MIN_W)
+                    ? clipCameraPlane(polygon) : polygon;
+            // W alone admits vertices between the eye and Minecraft's near
+            // clip plane. At a grazing angle one such invisible face can
+            // inflate the proof to the full viewport. Clip where the GPU
+            // does (with a small outward guard), before dividing by W.
+            if (clipNear && visible.stream().anyMatch(p -> reversedNearDistance(p) < 0)) {
+                visible = clipReversedNearPlane(visible);
+            }
             for (var p : visible) {
                 float x = p.x / p.w, y = p.y / p.w;
+                if (!Float.isFinite(x) || !Float.isFinite(y)) return Bounds.FULL;
                 minX = Math.min(minX, x);
                 minY = Math.min(minY, y);
                 maxX = Math.max(maxX, x);
                 maxY = Math.max(maxY, y);
             }
         }
-        if (!Float.isFinite(minX)) return Bounds.FULL;
+        if (!Float.isFinite(minX)) return clipNear ? null : Bounds.FULL;
         return new Bounds(Math.clamp(minX - 0.025f, -NDC_EDGE, NDC_EDGE),
                 Math.clamp(minY - 0.025f, -NDC_EDGE, NDC_EDGE),
                 Math.clamp(maxX + 0.025f, -NDC_EDGE, NDC_EDGE),
@@ -60,6 +82,28 @@ final class ApertureSectionCull {
             }
             if (nextFront) clipped.add(next);
             previous = next;
+        }
+        return clipped;
+    }
+
+    private static float reversedNearDistance(Vector4f p) {
+        return p.w - p.z + NEAR_CLIP_GUARD;
+    }
+
+    private static List<Vector4f> clipReversedNearPlane(List<Vector4f> polygon) {
+        if (polygon.isEmpty()) return polygon;
+        var clipped = new ArrayList<Vector4f>(polygon.size() + 2);
+        var previous = polygon.getLast();
+        float previousDistance = reversedNearDistance(previous);
+        for (var next : polygon) {
+            float nextDistance = reversedNearDistance(next);
+            if ((previousDistance >= 0) != (nextDistance >= 0)) {
+                float t = previousDistance / (previousDistance - nextDistance);
+                clipped.add(new Vector4f(previous).lerp(next, t));
+            }
+            if (nextDistance >= 0) clipped.add(next);
+            previous = next;
+            previousDistance = nextDistance;
         }
         return clipped;
     }

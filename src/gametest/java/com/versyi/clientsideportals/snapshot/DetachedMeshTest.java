@@ -500,7 +500,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 if (green < 100) throw new AssertionError("Opposite portal face omitted the saved green wall: " + green);
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Opposite portal face revealed the actual full-detail saved green wall ({} pixels)", green);
-                assertNoFilmFlashOnCoverageGap(context);
+                assertNoFrozenImageOnMovementGap(context);
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -654,14 +654,16 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             // Restart the preview while facing away, then look back at the broad
             // saved view. A near mesh alone must not trigger a partial composite.
             context.runOnClient(client -> PreviewSession.stop());
-            long pending = context.computeOnClient(client -> PreviewSession.pendingCoverageFrameCount());
             server.runCommand("tp @a 1.0 80 -3.5 0 -9");
-            context.waitFor(client -> PreviewSession.pendingCoverageFrameCount() > pending, 100);
-            if (context.computeOnClient(client -> PreviewSession.frameCount()) != offscreenDraws)
-                throw new AssertionError("Broad portal composited while saved visible terrain was still missing");
-            context.waitFor(client -> PreviewSession.frameCount() > offscreenDraws, 160);
-            if (!context.computeOnClient(client -> PreviewSession.isSectionResident(far)))
-                throw new AssertionError("The first broad portal frame dropped known visible far terrain");
+            // Observe draw and its coverage on the same client callback. GPU
+            // uploads can finish between separate observations of pending and
+            // frame counters, even when no incomplete frame was ever emitted.
+            context.waitFor(client -> {
+                if (PreviewSession.frameCount() <= offscreenDraws) return false;
+                if (!PreviewSession.isSectionResident(far) || !PreviewSession.lastNativeCompositeIncluded(far))
+                    throw new AssertionError("The first broad portal frame dropped known visible far terrain");
+                return true;
+            }, 160);
             var fog = context.computeOnClient(client -> PreviewSession.renderedAtmosphere());
             if (fog == null || Math.abs(fog.fogStart() - 10) > 0.01f || Math.abs(fog.fogEnd() - 96) > 0.01f)
                 throw new AssertionError("Snapshot coverage altered the first frame's native Nether fog: " + fog);
@@ -1030,38 +1032,28 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 "Reverse rotated survival portal used its actual captured route and landed at {} with vanilla yaw", landed);
     }
 
-    private static void assertNoFilmFlashOnCoverageGap(ClientGameTestContext context) {
+    private static void assertNoFrozenImageOnMovementGap(ClientGameTestContext context) {
         String flag = "clientSidePortals.testHoldPortalCoverage";
         long[] start = new long[2];
         try {
             context.runOnClient(client -> {
                 start[0] = PreviewSession.heldContinuityFrameCount();
                 start[1] = PreviewSession.frameCount();
+                float turned = client.player.getYRot() + 3;
+                client.player.setYRot(turned);
+                client.player.yRotO = turned;
                 System.setProperty(flag, "true");
-                client.player.setYRot(client.player.getYRot() + 2.0f);
             });
-            context.waitFor(client -> PreviewSession.heldContinuityFrameCount() > start[0], 5);
-            var held = new CompletableFuture<int[]>();
-            context.runOnClient(client -> readPortalCenter(client, held));
-            context.waitFor(client -> held.isDone(), 100);
-            long green = java.util.Arrays.stream(held.join()).filter(pixel -> {
-                int r = (pixel >>> 16) & 255, g = (pixel >>> 8) & 255, b = pixel & 255;
-                return g > r * 1.3 && g > b * 1.3;
-            }).count();
-            if (green < 100 || context.computeOnClient(client -> PreviewSession.frameCount()) != start[1]) {
-                throw new AssertionError("Vanilla film or a partial scene replaced the exact held view: " + green);
-            }
-            context.waitTicks(6);
-            long expired = context.computeOnClient(client -> PreviewSession.heldContinuityFrameCount());
             context.waitTicks(4);
-            if (expired != context.computeOnClient(client -> PreviewSession.heldContinuityFrameCount()))
-                throw new AssertionError("An obsolete portal view did not expire");
-            LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Small moving coverage gap kept {} green destination pixels instead of flashing vanilla film", green);
+            if (context.computeOnClient(client -> PreviewSession.heldContinuityFrameCount()) != start[0]
+                    || context.computeOnClient(client -> PreviewSession.frameCount()) != start[1])
+                throw new AssertionError("A real camera turn reused a flat held image or showed partial terrain");
         } finally {
             System.clearProperty(flag);
         }
         context.waitFor(client -> PreviewSession.frameCount() > start[1], 40);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Moving camera rejected the old flat image and resumed exact native rendering");
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {

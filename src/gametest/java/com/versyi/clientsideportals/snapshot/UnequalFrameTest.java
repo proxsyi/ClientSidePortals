@@ -130,11 +130,12 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             throw new AssertionError("A film plane was offset away from an inside viewer");
         Vec3 forward = new Vec3(0, 0, 1);
         var held = HeldPortalFrame.capture(new Matrix4f(), Vec3.ZERO, forward, -1, 1, 800, 600, null);
-        if (held.projectionFrom(new Vec3(0.25, 0, 0), forward, -1, 50_000_001, 800, 600) == null
-                || held.projectionFrom(Vec3.ZERO, forward, 1, 50_000_001, 800, 600) != null
+        if (held.projectionFrom(new Vec3(0.005, 0, 0), forward, -1, 20_000_001, 800, 600) == null
+                || held.projectionFrom(Vec3.ZERO, forward, 1, 20_000_001, 800, 600) != null
                 || held.projectionFrom(Vec3.ZERO, forward, -1, HeldPortalFrame.MAX_AGE_NS + 2, 800, 600) != null
                 || held.projectionFrom(Vec3.ZERO, forward, -1, 2, 801, 600) != null
-                || held.projectionFrom(new Vec3(2, 0, 0), forward, -1, 2, 800, 600) != null)
+                || held.projectionFrom(new Vec3(0.05, 0, 0), forward, -1, 2, 800, 600) != null
+                || held.projectionFrom(Vec3.ZERO, new Vec3(0.05, 0, 0.998749), -1, 2, 800, 600) != null)
             throw new AssertionError("A stale, wrong-face, or mismatched held frame could be shown");
         verifyInsideSlabNearPlane();
         verifyDiagonalFrameBypass();
@@ -250,6 +251,41 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         var planes = ApertureSectionCull.compile(axes, filled);
         if (!planes.intersects(0, 0, 0.4f) || planes.intersects(0, 0, 2f))
             throw new AssertionError("Front culling lost a protruding model or kept a fully behind-camera section");
+
+        var reverse = new Matrix4f().perspective((float) Math.toRadians(60), 1, 128, 0.1f, true);
+        var nearGhost = java.util.List.<org.joml.Vector3fc>of(
+                new org.joml.Vector3f(-.012f, -.008f, -.02f),
+                new org.joml.Vector3f(.012f, -.008f, -.02f),
+                new org.joml.Vector3f(.012f, .008f, -.02f),
+                new org.joml.Vector3f(-.012f, .008f, -.02f));
+        var visibleRight = java.util.List.<org.joml.Vector3fc>of(
+                new org.joml.Vector3f(.6f, -.4f, -2),
+                new org.joml.Vector3f(.9f, -.4f, -2),
+                new org.joml.Vector3f(.9f, .4f, -2),
+                new org.joml.Vector3f(.6f, .4f, -2));
+        var twoFaces = new java.util.ArrayList<>(nearGhost);
+        twoFaces.addAll(visibleRight);
+        var actuallyVisible = ApertureSectionCull.fromVisibleNetherMask(reverse, twoFaces);
+        if (actuallyVisible == null || actuallyVisible.left() < .4f || actuallyVisible.right() < .75f
+                || ApertureSectionCull.fromMask(reverse, twoFaces).left() >= 0
+                || ApertureSectionCull.fromVisibleNetherMask(reverse, nearGhost) != null
+                || !ApertureSectionCull.fromVisibleNetherMask(reverse, java.util.List.of())
+                    .equals(ApertureSectionCull.fromMask(reverse, java.util.List.of()))) {
+            throw new AssertionError("An invisible near face expanded the right opening, or explicit full mode changed: "
+                    + actuallyVisible);
+        }
+
+        // A crossing edge must still be clipped and retained, not discarded.
+        var mixed = java.util.List.<org.joml.Vector3fc>of(
+                new org.joml.Vector3f(.01f, -.02f, -.02f),
+                new org.joml.Vector3f(.2f, -.1f, -.5f),
+                new org.joml.Vector3f(.2f, .1f, -.5f),
+                new org.joml.Vector3f(.01f, .02f, -.02f));
+        var partlyVisible = ApertureSectionCull.fromVisibleNetherMask(reverse, mixed);
+        if (partlyVisible == null || partlyVisible.right() < .72f || partlyVisible.left() > .70f
+                || partlyVisible.bottom() > -.57f || partlyVisible.top() < .57f) {
+            throw new AssertionError("A genuinely visible edge was discarded by near clipping: " + partlyVisible);
+        }
     }
 
     private static void verifyPropsThroughPortal(ClientGameTestContext context, TestServerContext server) {
