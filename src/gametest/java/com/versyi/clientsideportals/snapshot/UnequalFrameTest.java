@@ -9,6 +9,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -453,15 +457,38 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
         long expectedDraw = context.computeOnClient(client -> expectedGeometry.draws.getAsLong());
         if (observedMotion) {
-            // Use an actual inert projectile with no matching item; move it across the plane
-            // between client observations rather than relying on summon-time inertia.
-            server.runCommand("summon minecraft:" + entityId
-                    + " 4.3 84 1.7 {Tags:[csp_native_projectile_fixture],NoGravity:1b,acceleration_power:0.0d}");
-            context.waitFor(client -> !client.level.getEntitiesOfClass(
-                    net.minecraft.world.entity.projectile.Projectile.class,
-                    new net.minecraft.world.phys.AABB(4, 83, 1, 5, 85, 2),
-                    projectile -> net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType())
-                            .getPath().equals(entityId)).isEmpty(), 50);
+            // Stage the real larger custom-quad entity well away from the frame in open air.
+            // Track its assigned ID, not an AABB that could see another test projectile or miss
+            // a brief client position correction. Then move that same entity through the portal.
+            var staged = new Vec3(4.3, 84, 0.35);
+            int observed = server.computeOnServer(instance -> {
+                var world = instance.overworld();
+                var type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.withDefaultNamespace(entityId));
+                if (!(type.create(world, EntitySpawnReason.COMMAND) instanceof AbstractHurtingProjectile projectile))
+                    throw new AssertionError("No native projectile fixture type for " + entityId);
+                projectile.setPos(staged);
+                projectile.setDeltaMovement(Vec3.ZERO);
+                projectile.accelerationPower = 0.0;
+                projectile.setNoGravity(true);
+                projectile.addTag("csp_native_projectile_fixture");
+                if (!world.addFreshEntity(projectile)) throw new AssertionError("Could not spawn " + entityId);
+                return projectile.getId();
+            });
+            try {
+                context.waitFor(client -> client.level.getEntity(observed) instanceof AbstractHurtingProjectile projectile
+                        && projectile.position().distanceToSqr(staged) < 0.25, 50);
+            } catch (AssertionError failure) {
+                var serverPose = server.computeOnServer(instance -> {
+                    var projectile = instance.overworld().getEntity(observed);
+                    return projectile == null ? "not present" : projectile.position().toString();
+                });
+                var clientPose = context.computeOnClient(client -> {
+                    var projectile = client.level.getEntity(observed);
+                    return projectile == null ? "not present" : projectile.position().toString();
+                });
+                throw new AssertionError("Native " + entityId + " did not arrive at its staging position (server "
+                        + serverPose + ", client " + clientPose + ")", failure);
+            }
             context.waitTicks(3);
             server.runCommand("tp @e[tag=csp_native_projectile_fixture,limit=1] 4.3 84 3.3");
         } else {
@@ -478,8 +505,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             long draws = context.computeOnClient(client -> PortalProjectiles.drawCount()) - drawn;
             throw new AssertionError("Projectile fixture missed " + entityId + " (starts " + starts + ", draws " + draws + ")", failure);
         }
-        if (context.computeOnClient(client -> expectedGeometry.draws.getAsLong()) <= expectedDraw)
-            throw new AssertionError("Expected native render geometry not submitted for " + entityId);
+        long geometryDraws = context.computeOnClient(client -> expectedGeometry.draws.getAsLong()) - expectedDraw;
+        if (geometryDraws <= 0)
+            throw new AssertionError("Expected native " + expectedGeometry + " geometry not submitted for " + entityId);
+        LoggerFactory.getLogger("client_side_portals_test").info("{} used native {} geometry: {} draws",
+                entityId, expectedGeometry, geometryDraws);
         if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
             throw new AssertionError("Render-only " + entityId + " cue moved the observer");
         context.waitTicks(12);
