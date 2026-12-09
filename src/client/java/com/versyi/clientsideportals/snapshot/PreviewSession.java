@@ -123,6 +123,12 @@ final class PreviewSession {
         return active != null && active.level == level && portal.equals(active.endOpening);
     }
 
+    static NetherLanding predictedNetherLanding(Minecraft client) {
+        Active current = active;
+        return current != null && current.level == client.level && current.viewer != null && client.player != null
+                ? NetherLanding.from(client.player, current.viewer, current.destination) : null;
+    }
+
     static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(ClientLevel level) {
         Active current = active;
         return current != null && current.level == level && current.viewer != null && current.target != null

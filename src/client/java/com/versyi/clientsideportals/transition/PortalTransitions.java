@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.transition;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.versyi.clientsideportals.snapshot.NetherLanding;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
@@ -36,7 +37,13 @@ public final class PortalTransitions {
             if (state == null || state.destination != client.level || state.ready != 0
                     || client.gui.screen() instanceof LevelLoadingScreen) return;
             if (context.levelState().cameraRenderState != null
-                    && context.levelState().cameraRenderState.initialized) state.ready = System.nanoTime();
+                    && context.levelState().cameraRenderState.initialized && client.player != null) {
+                if (state.expected != null && !state.expected.matches(client.player)) {
+                    state.pixels = null;
+                    state.rejectPreview = true;
+                }
+                state.ready = System.nanoTime();
+            }
         });
         HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath("client_side_portals", "nether_dissolve"),
                 (graphics, delta) -> reveal(Minecraft.getInstance(), graphics));
@@ -49,9 +56,9 @@ public final class PortalTransitions {
         });
     }
 
-    public static void commit(ClientLevel destination, RenderTarget lastPreview) {
+    public static void commit(ClientLevel destination, RenderTarget lastPreview, NetherLanding expected) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
-        Crossing state = new Crossing(destination, System.nanoTime());
+        Crossing state = new Crossing(destination, System.nanoTime(), expected);
         crossing = state;
         if (lastPreview == null) return;
         try {
@@ -68,7 +75,7 @@ public final class PortalTransitions {
                         }
                     }
                     Minecraft.getInstance().execute(() -> {
-                        if (crossing != state || state.revealStarted) return;
+                        if (crossing != state || state.revealStarted || state.rejectPreview) return;
                         state.pixels = pixels;
                         sampledFrames++;
                     });
@@ -139,13 +146,16 @@ public final class PortalTransitions {
     private static final class Crossing {
         final ClientLevel destination;
         final long committed;
+        final NetherLanding expected;
         long ready;
         int[] pixels;
         boolean revealStarted;
+        boolean rejectPreview;
 
-        Crossing(ClientLevel destination, long now) {
+        Crossing(ClientLevel destination, long now, NetherLanding expected) {
             this.destination = destination;
             this.committed = now;
+            this.expected = expected;
         }
     }
 }

@@ -55,3 +55,5 @@ The detached terrain pass draws opaque geometry before translucent layers. It de
 ### Experimental Nether pixels
 
 Run `/cspmesh pixels` in the dev instance to toggle an optional Nether overlay. It gives sampled texels depth using a single instanced cube draw and the currently animated vanilla portal sprite. The grid is scaled and capped for large openings. The effect is off by default; profiling it and checking more viewing angles and renderer combinations are still open.
+
+A prepared Nether crossing predicts vanilla's landing position and yaw from the source and saved destination opening. It discards the held view if the server's actual arrival is too different and reveals from the fallback veil instead. The aligned Survival fixture now links to a real, separately built vanilla destination. A covering dissolve is not proof of frame-exact continuity, especially for rotated or relinked routes.

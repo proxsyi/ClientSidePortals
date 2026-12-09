@@ -40,6 +40,10 @@ public final class PreviewMeshProbe {
                 .filter(portal -> PreviewSession.isPreparedFor(client.level, portal)).isPresent();
     }
 
+    public static NetherLanding predictedNetherLanding(Minecraft client) {
+        return PreviewSession.predictedNetherLanding(client);
+    }
+
     public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client) {
         return PreviewSession.preparedNetherFrame(client.level);
     }

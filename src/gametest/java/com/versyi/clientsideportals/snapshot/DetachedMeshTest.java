@@ -249,6 +249,16 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                                                net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
                                                CompoundTag encoded) {
         var portal = viewerOpening();
+        // Match the saved fixture to an actual vanilla destination instead of relying on a
+        // generated frame at an unknown position.
+        server.runCommand("execute in minecraft:the_nether run forceload add 0 0");
+        context.waitTicks(35);
+        server.runCommand("execute in minecraft:the_nether run fill 1 49 1 8 53 8 minecraft:air");
+        server.runCommand("execute in minecraft:the_nether run fill 1 48 1 8 48 8 minecraft:obsidian");
+        server.runCommand("execute in minecraft:the_nether run fill 3 48 4 6 52 4 minecraft:obsidian");
+        server.runCommand("execute in minecraft:the_nether run fill 4 49 4 5 51 4 minecraft:air");
+        server.runCommand("execute in minecraft:the_nether run setblock 4 49 4 minecraft:fire");
+        context.waitTicks(12);
         server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
         server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
         server.runCommand("setblock 0 81 2 minecraft:fire");
@@ -287,8 +297,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
 
         // Re-enter and stay in the opening until Minecraft changes the dimension itself.
         server.runCommand("tp @a 0.5 81 2.5 0 0");
+        context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
+        var predicted = context.computeOnClient(PreviewMeshProbe::predictedNetherLanding);
         context.waitFor(client -> client.level != null && client.level.dimension().equals(
-                net.minecraft.world.level.Level.NETHER), 480);
+                net.minecraft.world.level.Level.NETHER) && client.player != null
+                && !(client.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen), 480);
+        var landing = context.computeOnClient(client -> client.player.position());
+        if (landing.distanceToSqr(4.5, 49.0, 4.5) > 9 || predicted == null
+                || !context.computeOnClient(client -> predicted.matches(client.player))) {
+            throw new AssertionError("Native teleport did not match the cached arrival: actual=" + landing
+                    + ", predicted=" + predicted);
+        }
         context.waitFor(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.completedCount() == completed + 1, 240);
         if (context.computeOnClient(client ->
