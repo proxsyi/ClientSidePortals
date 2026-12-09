@@ -123,6 +123,8 @@ def main():
                 server_commands(server, "execute in minecraft:the_nether run tp @a 1.5 49 5.5 -90 -8")
             elif "CSP_LOOPBACK_RETURN" in line:
                 server_commands(server, "execute in minecraft:the_nether run tp @a 4.5 49 4.5 -90 0")
+            elif "CSP_LOOPBACK_RECONNECT_READY" in line:
+                server_commands(server, "execute in minecraft:overworld run tp @a 1 80 -3.5 0 -9")
             elif "CSP_LOOPBACK_PASS" in line:
                 passed = True
         raise RuntimeError(f"Loopback game test timed out; see {log}")

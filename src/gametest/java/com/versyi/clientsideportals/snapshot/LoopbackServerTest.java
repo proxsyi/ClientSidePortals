@@ -28,9 +28,7 @@ public final class LoopbackServerTest implements FabricClientGameTest {
         String endpoint = "127.0.0.1:" + port;
         var overworld = new PortalOpening("minecraft:overworld", new BlockPos(0, 81, 2), Direction.Axis.X, 2, 3);
         var nether = new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), Direction.Axis.Z, 2, 3);
-        context.runOnClient(client -> ConnectScreen.startConnecting(new TitleScreen(), client,
-                ServerAddress.parseString(endpoint), new ServerData("Portal fixture", endpoint, ServerData.Type.OTHER),
-                false, null));
+        connect(context, endpoint);
         try {
             context.waitFor(client -> client.player != null && client.getConnection() != null
                     && "vanilla".equals(client.getConnection().serverBrand()) && client.getSingleplayerServer() == null
@@ -60,9 +58,40 @@ public final class LoopbackServerTest implements FabricClientGameTest {
             context.waitFor(client -> client.level != null && client.level.dimension() == Level.OVERWORLD
                     && scope.equals(PortalCacheScope.current(client))
                     && Files.isRegularFile(NetherSnapshots.fileFor(scope.directory(), overworld)), 550);
-            LOG.info("CSP_LOOPBACK_PASS: real vanilla transfers saved both client-local routes without peer sharing");
+            var overworldSnapshot = NetherSnapshots.fileFor(scope.directory(), overworld);
+            long snapshotModified;
+            try {
+                snapshotModified = Files.getLastModifiedTime(overworldSnapshot).toMillis();
+            } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+            context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
+            context.waitFor(client -> client.level == null && client.getConnection() == null
+                    && PortalCacheScope.current(client) == null, 160);
+            LOG.info("CSP_LOOPBACK_RECONNECT");
+            connect(context, endpoint);
+            context.waitFor(client -> client.level != null && client.player != null
+                    && client.level.dimension() == Level.OVERWORLD && scope.equals(PortalCacheScope.current(client)), 600);
+            LOG.info("CSP_LOOPBACK_RECONNECT_READY");
+            context.waitFor(client -> client.player != null && client.player.getZ() < 0
+                    && PreviewSession.isPreparedFor(client.level, overworld), 450);
+            long rejoinedFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+            context.waitFor(client -> PreviewSession.frameCount() > rejoinedFrames + 2, 150);
+            try {
+                if (snapshotModified != Files.getLastModifiedTime(overworldSnapshot).toMillis())
+                    throw new AssertionError("Dedicated server reconnect recaptured instead of reusing the saved route");
+            } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+            LOG.info("CSP_LOOPBACK_PASS: real vanilla transfers saved both routes; rejoin reused the saved portal without peer sharing");
         } finally {
             context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
         }
+    }
+
+    private static void connect(ClientGameTestContext context, String endpoint) {
+        context.runOnClient(client -> ConnectScreen.startConnecting(new TitleScreen(), client,
+                ServerAddress.parseString(endpoint), new ServerData("Portal fixture", endpoint, ServerData.Type.OTHER),
+                false, null));
     }
 }
