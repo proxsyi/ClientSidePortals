@@ -76,21 +76,27 @@ final class PreviewTarget implements AutoCloseable {
         var sample = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         sequential.getBuffer(layers.stream().mapToInt(Layer::indices).max().orElseThrow());
-        com.mojang.renderpearl.api.buffers.GpuBufferSlice view;
-        try (var uniforms = heap.allocateGpuMapped(80, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
-            clip.get(0, uniforms.data());
-            exitPlane.get(64, uniforms.data());
-            view = uniforms.slice();
+        var transforms = new java.util.ArrayList<GpuBufferSlice>(layers.size());
+        int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
+        for (Layer layer : layers) {
+            try (var uniforms = heap.allocateGpuMapped(80, alignment, GpuBuffer.USAGE_UNIFORM)) {
+                new Matrix4f(clip).translate(layer.x(), layer.y(), layer.z()).get(0, uniforms.data());
+                var shiftedPlane = new Vector4f(exitPlane);
+                shiftedPlane.w += exitPlane.x * layer.x() + exitPlane.y * layer.y() + exitPlane.z * layer.z();
+                shiftedPlane.get(64, uniforms.data());
+                transforms.add(uniforms.slice());
+            }
         }
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
-                    target.getColorTextureView(), Optional.of(new Vector4f(0.1f, 0.04f, 0.2f, 1.0f)),
-                    target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {
-                pass.setPipeline(shader);
-                pass.setUniform("PortalView", view);
-                pass.setUniform("Sampler0", atlas, sample);
-                pass.setUniform("Sampler2", client.gameRenderer.levelLightmap(), sample);
-                pass.setIndexBuffer(sequential.getBuffer(), sequential.type());
+                target.getColorTextureView(), Optional.of(new Vector4f(0.1f, 0.04f, 0.2f, 1.0f)),
+                target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {
+            pass.setPipeline(shader);
+            pass.setUniform("Sampler0", atlas, sample);
+            pass.setUniform("Sampler2", client.gameRenderer.levelLightmap(), sample);
+            pass.setIndexBuffer(sequential.getBuffer(), sequential.type());
+            int i = 0;
             for (Layer layer : layers) {
+                pass.setUniform("PortalView", transforms.get(i++));
                 pass.setVertexBuffer(0, layer.vertices());
                 pass.drawIndexed(layer.indices(), 1, 0, 0, 0);
             }
@@ -98,7 +104,11 @@ final class PreviewTarget implements AutoCloseable {
         encoder.submit();
     }
 
-    record Layer(GpuBufferSlice vertices, int indices) {}
+    record Layer(GpuBufferSlice vertices, int indices, float x, float y, float z) {
+        Layer(GpuBufferSlice vertices, int indices) {
+            this(vertices, indices, 0, 0, 0);
+        }
+    }
 
     @Override public void close() {
         target.destroyBuffers();

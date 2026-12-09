@@ -7,6 +7,8 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.SectionBufferBuilderPack;
+import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.core.BlockPos;
@@ -21,20 +23,36 @@ import org.joml.Vector3fc;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-/** Developer-only live pass for a single captured section and two aligned Nether openings. */
+/** Developer-only live pass for bounded captured regions and aligned Nether openings. */
 final class PreviewSession {
     private static final double MAX_DISTANCE = 20;
+    private static final int MAX_PROTOTYPE_SECTIONS = 64;
     private static Active active;
     private static long frames;
 
     static void register() {
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (active != null && (client.level != active.level || !stillLit(active))) stop();
+            Active session = active;
+            if (session == null) return;
+            if (client.level != session.level || !stillLit(session)
+                    || session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
+                stop();
+                return;
+            }
+            if (session.plan != null) {
+                try {
+                    session.buildNext();
+                } catch (RuntimeException failure) {
+                    LoggerFactory.getLogger("client_side_portals").warn("Preview extension disabled after mesh failure", failure);
+                    session.finishPlan();
+                }
+            }
         });
     }
 
@@ -47,19 +65,32 @@ final class PreviewSession {
         stop();
         var next = new Active(level, viewer, destination);
         try {
-            for (var layer : List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT)) {
-                var source = mesh.renderedLayers.get(layer);
-                if (source == null) continue;
-                GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "Snapshot section " + layer.label(),
-                        GpuBuffer.USAGE_VERTEX, source.vertexBuffer());
-                next.buffers.add(buffer);
-                next.layers.add(new PreviewTarget.Layer(buffer.slice(), source.drawState().indexCount()));
-            }
+            next.append(SectionPos.of(destination.corner()), mesh);
             if (!next.layers.isEmpty()) active = next;
         } catch (RuntimeException e) {
             next.close();
             throw e;
         }
+    }
+
+    static void queueNearby(Minecraft client, SnapshotRegion region, SnapshotBlockLight light) {
+        Active session = active;
+        if (session == null || !session.destination.equals(region.destination())) return;
+        SectionPos root = SectionPos.of(session.destination.corner());
+        var queue = new ArrayDeque<>(region.sectionsNear(root, MAX_PROTOTYPE_SECTIONS));
+        queue.remove(root);
+        if (queue.isEmpty()) return;
+        var modelManager = client.getModelManager();
+        session.models = modelManager.getBlockStateModelSet();
+        session.finishPlan();
+        session.plan = new Plan(queue,
+                new SectionCompiler(false, false, session.models, modelManager.getFluidStateModelSet(),
+                        client.getBlockColors()),
+                new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
+    }
+
+    static int meshedSectionCount() {
+        return active == null ? 0 : active.meshedSections;
     }
 
     static void stop() {
@@ -156,18 +187,63 @@ final class PreviewSession {
         return new Vector3f((float) x, (float) y, (float) z);
     }
 
+    private record Plan(ArrayDeque<SectionPos> remaining, SectionCompiler compiler, DetachedSectionRegion region,
+                        SectionBufferBuilderPack buffers) {}
+
     private static final class Active implements AutoCloseable {
         final ClientLevel level;
         final PortalOpening viewer;
         final PortalOpening destination;
         final List<GpuBuffer> buffers = new ArrayList<>();
         final List<PreviewTarget.Layer> layers = new ArrayList<>();
+        net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
+        Plan plan;
+        int meshedSections;
 
         Active(ClientLevel level, PortalOpening viewer, PortalOpening destination) {
             this.level = Objects.requireNonNull(level);
             this.viewer = viewer;
             this.destination = destination;
+        }
+
+        void append(SectionPos section, SectionCompiler.Results mesh) {
+            SectionPos start = SectionPos.of(destination.corner());
+            for (var layer : List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT)) {
+                var source = mesh.renderedLayers.get(layer);
+                if (source == null) continue;
+                GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "Snapshot section " + layer.label(),
+                        GpuBuffer.USAGE_VERTEX, source.vertexBuffer());
+                buffers.add(buffer);
+                layers.add(new PreviewTarget.Layer(buffer.slice(), source.drawState().indexCount(),
+                        (section.x() - start.x()) * 16f,
+                        (section.y() - start.y()) * 16f, (section.z() - start.z()) * 16f));
+            }
+            meshedSections++;
+        }
+
+        void buildNext() {
+            Plan work = plan;
+            if (work == null) return;
+            SectionPos section = work.remaining.poll();
+            if (section == null) {
+                finishPlan();
+                return;
+            }
+            var mesh = work.compiler.compile(section, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers);
+            try {
+                append(section, mesh);
+            } finally {
+                mesh.release();
+                work.buffers.clearAll();
+            }
+            if (work.remaining.isEmpty()) finishPlan();
+        }
+
+        void finishPlan() {
+            Plan old = plan;
+            plan = null;
+            if (old != null) old.buffers.close();
         }
 
         void target(int width, int height) {
@@ -183,6 +259,7 @@ final class PreviewSession {
         }
 
         @Override public void close() {
+            finishPlan();
             buffers.forEach(GpuBuffer::close);
             if (target != null) target.close();
         }

@@ -122,10 +122,13 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         context.waitFor(client -> disabled.isDone(), 100);
         var shown = new CompletableFuture<int[]>();
         long previousFrameCount = context.computeOnClient(client -> PreviewSession.frameCount());
-        context.runOnClient(client -> PreviewMeshProbe.compile(client, client.level, snapshot, light,
-                mesh -> PreviewSession.start(client.level, portal, snapshot.destination(), mesh)));
+        context.runOnClient(client -> PreviewMeshProbe.compile(client, client.level, snapshot, light, mesh -> {
+            PreviewSession.start(client.level, portal, snapshot.destination(), mesh);
+            PreviewSession.queueNearby(client, snapshot, light);
+        }));
         try {
-            context.waitFor(client -> PreviewSession.frameCount() > previousFrameCount + 2, 120);
+            context.waitFor(client -> PreviewSession.meshedSectionCount() == 2
+                    && PreviewSession.frameCount() > previousFrameCount + 2, 120);
             context.runOnClient(client -> readPortalCenter(client, shown));
             context.waitFor(client -> shown.isDone(), 100);
             int changed = 0;
@@ -135,7 +138,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             if (changed < before.length * 0.45) throw new AssertionError("Preview did not change the in-world portal");
             LoggerFactory.getLogger("client_side_portals_test")
-                    .info("In-world portal preview changed {} of {} sampled pixels", changed, before.length);
+                    .info("Two-section in-world portal preview changed {} of {} sampled pixels", changed, before.length);
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(portal.corner()).isAir(), 120);
@@ -242,6 +245,19 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         section.put("states", codec.encodeStart(NbtOps.INSTANCE, states).getOrThrow());
         var sections = new ListTag();
         sections.add(section);
+
+        var farStates = new PalettedContainer<>(air, strategy);
+        for (int y = 0; y < 10; y++) {
+            for (int x = 0; x < 12; x++) {
+                farStates.set(x, y, 0, Blocks.CRIMSON_PLANKS.defaultBlockState());
+            }
+        }
+        var far = new CompoundTag();
+        far.putInt("x", 0);
+        far.putInt("y", 3);
+        far.putInt("z", 1);
+        far.put("states", codec.encodeStart(NbtOps.INSTANCE, farStates).getOrThrow());
+        sections.add(far);
         var tag = new CompoundTag();
         tag.putInt("schema", SnapshotRegion.SCHEMA);
         tag.putInt("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
@@ -249,7 +265,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         tag.put("destination", dest.toTag());
         tag.putInt("minSectionY", 0);
         tag.putInt("maxSectionY", 16);
-        tag.putLongArray("loadedColumns", new long[]{ChunkPos.pack(0, 0)});
+        tag.putLongArray("loadedColumns", new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(0, 1)});
         tag.put("sections", sections);
         try {
             var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");

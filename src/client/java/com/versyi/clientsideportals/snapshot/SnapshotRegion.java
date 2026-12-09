@@ -121,6 +121,15 @@ final class SnapshotRegion {
         return (maxY - minY) * 16;
     }
 
+    java.util.List<net.minecraft.core.SectionPos> sectionsNear(net.minecraft.core.SectionPos anchor, int cap) {
+        return blocks.keySet().stream().sorted(java.util.Comparator
+                .<SectionKey>comparingLong(p -> {
+                    long dx = (long) p.x - anchor.x(), dy = (long) p.y - anchor.y(), dz = (long) p.z - anchor.z();
+                    return dx * dx + dy * dy + dz * dz;
+                }).thenComparingInt(SectionKey::x).thenComparingInt(SectionKey::y).thenComparingInt(SectionKey::z))
+                .limit(cap).map(p -> net.minecraft.core.SectionPos.of(p.x, p.y, p.z)).toList();
+    }
+
     Set<Long> columns() {
         return columns;
     }

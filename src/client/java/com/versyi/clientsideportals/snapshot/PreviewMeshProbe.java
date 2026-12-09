@@ -87,7 +87,10 @@ public final class PreviewMeshProbe {
 
             try {
                 MeshStats stats = compile(client, level, prepared.snapshot(), prepared.light(), mesh -> {
-                    if (preview) PreviewSession.start(level, opening.get(), prepared.snapshot().destination(), mesh);
+                    if (preview) {
+                        PreviewSession.start(level, opening.get(), prepared.snapshot().destination(), mesh);
+                        PreviewSession.queueNearby(client, prepared.snapshot(), prepared.light());
+                    }
                 });
                 String message = "Detached portal mesh: " + stats.vertices() + " vertices in "
                         + stats.layers() + " layers (" + stats.elapsedMs() + " ms)";
