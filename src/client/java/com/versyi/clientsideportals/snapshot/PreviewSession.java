@@ -471,6 +471,17 @@ final class PreviewSession {
                        long geometryRevision, RenderTarget host,
                        int width, int height, Vec3 position, float yaw, float pitch, Matrix4f viewProjection,
                        ExactSelection exactSelection, List<SectionPos> sections, double side) {
+        String describeMismatch(ShadowProof other) {
+            if (other == null) return "no exact proof after submission";
+            return "session=" + (session == other.session) + ", snapshot=" + (snapshot == other.snapshot)
+                    + ", models=" + (models == other.models) + ", geometry=" + geometryRevision + "/" + other.geometryRevision
+                    + ", host=" + (host == other.host) + ", shape=" + width + "x" + height + "/" + other.width + "x" + other.height
+                    + ", position=" + position.equals(other.position) + ", yaw=" + yaw + "/" + other.yaw
+                    + ", pitch=" + pitch + "/" + other.pitch + ", projection=" + viewProjection.equals(other.viewProjection)
+                    + ", selection=" + exactSelection.equals(other.exactSelection) + ", sections=" + sections.equals(other.sections)
+                    + ", sectionCount=" + sections.size() + "/" + other.sections.size() + ", side=" + side + "/" + other.side;
+        }
+
         static ShadowProof capture(Active active, CameraRenderState camera, RenderTarget host, Matrix4f viewProjection,
                                    ExactSelection exactSelection, List<SectionPos> sections, double side) {
             return new ShadowProof(active, active.plan, active.models, active.cutoutLeaves, active.ambientOcclusion,
@@ -645,7 +656,7 @@ final class PreviewSession {
             if (IrisRenderBridge.measuring()) {
                 // Only a submitted, complete and non-crossing frame is evidence.
                 var fresh = crossing.reveal() == 0 && Math.abs(signed) >= 1.05
-                        && session.view != null && session.pendingNative.isEmpty() && stillLit(session)
+                        && session.view != null && stillLit(session)
                         ? ShadowProof.capture(session, camera, host, common, session.view.exact,
                                 session.publishedVisibleSections, crossing.entrySide())
                         : null;

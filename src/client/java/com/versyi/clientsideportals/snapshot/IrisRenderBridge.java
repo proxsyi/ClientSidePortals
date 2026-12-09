@@ -23,6 +23,7 @@ public final class IrisRenderBridge {
     private static Vec3 previousPosition;
     private static float previousYaw, previousPitch;
     private static boolean moving;
+    private static int examples;
 
     private IrisRenderBridge() {}
 
@@ -66,7 +67,11 @@ public final class IrisRenderBridge {
         if (permit.equals(after)) {
             matched++;
             if (moving) motionMatched++;
-        } else recordMiss();
+        } else {
+            if (examples++ < 5) LoggerFactory.getLogger("client_side_portals").info(
+                    "Iris shadow preflight composition mismatch: {}", permit.describeMismatch(after));
+            recordMiss();
+        }
     }
 
     private static void recordMiss() {
@@ -100,7 +105,12 @@ public final class IrisRenderBridge {
         try {
             if (view != null && host != null && host.getDepthTextureView() != null) PreviewSession.draw(view, host);
         } finally {
-            if (MEASURE && permit != null && !accounted) missed++;
+            if (MEASURE && permit != null && !accounted) {
+                if (examples++ < 5) LoggerFactory.getLogger("client_side_portals").info(
+                        "Iris shadow preflight did not reach complete composition; deferred camera={}, target={}",
+                        view != null, host != null);
+                recordMiss();
+            }
             permit = null;
             accounted = false;
         }
