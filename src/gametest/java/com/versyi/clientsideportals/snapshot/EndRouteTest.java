@@ -113,6 +113,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     && client.player.getXRot() == 90 && client.player.getAbilities().flying, 160);
             context.waitTicks(6);
             int[] vanilla = sampleCenter(context);
+            PortalShowcaseCapture.still(context, "end-stock-original");
             long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, entrance)
@@ -124,6 +125,8 @@ public final class EndRouteTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Automatic End preview changed {} of {} pixel samples in the horizontal aperture", changed, vanilla.length);
             PortalShowcaseCapture.still(context, "end-preview");
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader"))
+                PortalShowcaseCapture.clip(context, "end-iris-preview-observation", 12, 1);
             long beforeBreak = context.computeOnClient(client -> PreviewSession.endFrameCount());
             server.runCommand("fill 3 80 3 5 80 5 minecraft:air");
             context.waitFor(client -> !PreviewSession.isActiveFor(client.level, entrance), 100);
@@ -145,6 +148,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     && client.level.getBlockState(new BlockPos(102, 90, 1)).is(Blocks.END_PORTAL), 240);
             context.waitTicks(8);
             int[] returnVanilla = sampleCenter(context);
+            PortalShowcaseCapture.still(context, "end-return-stock-original");
             long returningFrames = context.computeOnClient(client -> PreviewSession.endFrameCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
