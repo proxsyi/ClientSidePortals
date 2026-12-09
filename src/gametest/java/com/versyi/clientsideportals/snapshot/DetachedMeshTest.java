@@ -501,7 +501,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 if (green < 100) throw new AssertionError("Opposite portal face omitted the saved green wall: " + green);
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Opposite portal face revealed the actual full-detail saved green wall ({} pixels)", green);
-                assertLiveViewOnMovementGap(context);
+                assertLiveViewOnMovementGap(context, server);
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -1033,34 +1033,67 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 "Reverse rotated survival portal used its actual captured route and landed at {} with vanilla yaw", landed);
     }
 
-    private static void assertLiveViewOnMovementGap(ClientGameTestContext context) {
+    private static void assertLiveViewOnMovementGap(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
         String flag = "clientSidePortals.testHoldPortalCoverage";
-        long[] start = new long[2];
+        int[] previous = null;
+        int changedPoses = 0;
+        int heldSamples = 0;
+        int exactSamples = 0;
+        // Test initial gap, repeated recovery, extended motion during a gap, and a final recovery.
+        // The opposite-face fixture's green marker cannot be produced by vanilla purple film.
         try {
-            context.runOnClient(client -> {
-                start[0] = PreviewSession.liveCoverageGapFrameCount();
-                start[1] = PreviewSession.frameCount();
-                float turned = client.player.getYRot() + 3;
-                client.player.setYRot(turned);
-                client.player.yRotO = turned;
-                System.setProperty(flag, "true");
-            });
-            context.waitFor(client -> PreviewSession.liveCoverageGapFrameCount() > start[0], 12);
-            var pixels = new CompletableFuture<int[]>();
-            context.runOnClient(client -> readPortalCenter(client, pixels));
-            context.waitFor(client -> pixels.isDone(), 100);
-            long green = java.util.Arrays.stream(pixels.join()).filter(pixel -> {
-                int r = (pixel >>> 16) & 255, g = (pixel >>> 8) & 255, b = pixel & 255;
-                return g > r * 1.3 && g > b * 1.3;
-            }).count();
-            if (green < 100 || context.computeOnClient(client -> PreviewSession.frameCount()) != start[1])
-                throw new AssertionError("The newly turned aperture did not keep its known live terrain: " + green);
+            for (int sample = 0; sample < 24; sample++) {
+                boolean held = sample < 20 && (sample >= 8 || sample % 2 == 0);
+                double x = 1.0 + 0.29 * Math.sin(sample * 0.81);
+                float yaw = (float) (180 + 4.1 * Math.sin(sample * 0.63 + 0.4));
+                float pitch = (float) (2.7 * Math.cos(sample * 0.71));
+                long[] counters = context.computeOnClient(client -> {
+                    if (held) System.setProperty(flag, "true");
+                    else System.clearProperty(flag);
+                    return new long[]{PreviewSession.liveCoverageGapFrameCount(), PreviewSession.frameCount()};
+                });
+                server.runCommand("tp @a " + x + " 80 7.5 " + yaw + " " + pitch);
+                context.waitFor(client -> Math.abs(client.player.getX() - x) < 0.001
+                        && Math.abs(net.minecraft.util.Mth.wrapDegrees(client.player.getYRot() - yaw)) < 0.5, 20);
+                long current = context.computeOnClient(client -> held
+                        ? PreviewSession.liveCoverageGapFrameCount() : PreviewSession.frameCount());
+                context.waitFor(client -> (held ? PreviewSession.liveCoverageGapFrameCount()
+                        : PreviewSession.frameCount()) > current, 18);
+                var pixels = new CompletableFuture<int[]>();
+                context.runOnClient(client -> readPortalCenter(client, pixels));
+                context.waitFor(client -> pixels.isDone(), 100);
+                var colors = pixels.join();
+                int green = 0, purple = 0, changed = 0;
+                for (int i = 0; i < colors.length; i++) {
+                    int px = colors[i];
+                    int r = (px >>> 16) & 255, g = (px >>> 8) & 255, b = px & 255;
+                    if (g > r * 1.3 && g > b * 1.3) green++;
+                    if (r > g * 1.45 && b > g * 1.6 && b > r * 1.2) purple++;
+                    if (previous != null && px != previous[i]) changed++;
+                }
+                if (green < 100 || purple > 12)
+                    throw new AssertionError("Stock portal flashed or destination vanished at pose " + sample
+                            + " (held=" + held + ", green=" + green + ", purple=" + purple + ")");
+                if (held) {
+                    heldSamples++;
+                    if (context.computeOnClient(client -> PreviewSession.frameCount()) != counters[1])
+                        throw new AssertionError("Forced-gap sample recovered exact coverage at pose " + sample);
+                } else {
+                    exactSamples++;
+                }
+                if (changed >= 10) changedPoses++;
+                previous = colors;
+                PortalShowcaseCapture.motionSample(context, "portal-flash-stress", sample);
+            }
+            if (changedPoses < 6)
+                throw new AssertionError("Movement frames looked frozen across the coverage stress test: " + changedPoses);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "New camera pose kept {} live destination pixels while exact readiness was held; no stock film", green);
+                    "Portal motion stress: {} forced-gap and {} exact poses, {} changing center samples, no stock film",
+                    heldSamples, exactSamples, changedPoses);
         } finally {
             System.clearProperty(flag);
         }
-        context.waitFor(client -> PreviewSession.frameCount() > start[1], 40);
     }
 
     private static void verifyUnreadyMaskDepth(ClientGameTestContext context) {

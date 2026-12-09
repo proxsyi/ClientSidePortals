@@ -49,6 +49,14 @@ final class PortalShowcaseCapture {
         }
     }
 
+    /** Capture a motion trajectory whose poses are driven by the test, not by this recorder. */
+    static void motionSample(ClientGameTestContext context, String name, int index) {
+        if (!enabled()) return;
+        Path dir = Path.of(DIRECTORY).resolve(name);
+        capture(context, dir.resolve(String.format(Locale.ROOT, "%03d.png", index)),
+                client -> client.gameRenderer.mainRenderTarget());
+    }
+
     private static void capture(ClientGameTestContext context, Path output, Function<Minecraft, RenderTarget> frame) {
         try {
             Files.createDirectories(output.getParent());
