@@ -132,7 +132,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         if (duringShadow.get() < 8 || checked != matched || steady.missed() != initial.missed())
             throw new AssertionError("A steady preflight diverged from actual composition: "
                     + checked + " offered, " + matched + " matched, " + duringShadow.get() + " seen by Iris");
-        verifyMovingPreflight(context, server, opening);
+        var failures = verifyMovingPreflight(context, server, opening);
         server.runCommand("tp @a 4.0 82 -6.0 180 -6");
         context.waitFor(client -> Math.abs(client.player.getYRot()) > 175, 100);
         var away = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
@@ -163,10 +163,17 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                 "Iris shadow preflight (observation only): {} matched from {} stationary permits; actual shadow observed {}; "
                         + "turned-away and no-preview frames denied; stationary mean check {} ns over {} attempts",
                 matched, checked, duringShadow.get(), meanNanos, attempts);
+        long[] traces = context.computeOnClient(client -> IrisRenderBridge.traceCounts());
+        LoggerFactory.getLogger("client_side_portals_test").info("Iris matrix trace bracket: {} entries, {} restores, {} compositions",
+                traces[0], traces[1], traces[2]);
+        if (traces[0] < 8 || traces[0] != traces[1] || traces[2] < 8)
+            throw new AssertionError("Missing runtime Iris shadow entry/restore trace bracket");
+        if (!failures.isEmpty()) throw new AssertionError(String.join("; ", failures));
     }
 
-    private static void verifyMovingPreflight(ClientGameTestContext context, TestServerContext server,
+    private static java.util.List<String> verifyMovingPreflight(ClientGameTestContext context, TestServerContext server,
                                               PortalOpening opening) {
+        var failures = new java.util.ArrayList<String>();
         var input = context.getInput();
         var beforeStrafe = context.computeOnClient(client -> IrisRenderBridge.motionCounts());
         var initialX = context.computeOnClient(client -> client.player.getX());
@@ -175,7 +182,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         if (Math.abs(context.computeOnClient(client -> client.player.getX()) - initialX) < 0.5
                 || context.computeOnClient(client -> PreviewSession.frameCount()) <= strafeFrames)
             throw new AssertionError("Shadow preflight strafe did not move past a composed aperture");
-        logExactMotion(context, "strafe", beforeStrafe);
+        logExactMotion(context, "strafe", beforeStrafe, failures);
         server.runCommand("tp @a 4.0 82 -6.0 0 -6");
         context.waitFor(client -> client.player.onGround() && Math.abs(client.player.getX() - 4.0) < 0.05
                 && PreviewSession.isPreparedFor(client.level, opening), 120);
@@ -187,18 +194,19 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         }
         if (context.computeOnClient(client -> PreviewSession.frameCount()) <= turnFrames)
             throw new AssertionError("Shadow preflight turn did not compose an aperture");
-        logExactMotion(context, "turn", beforeTurn);
+        logExactMotion(context, "turn", beforeTurn, failures);
+        return failures;
     }
 
     private static void logExactMotion(ClientGameTestContext context, String mode,
-                                          IrisRenderBridge.PreflightCounts before) {
+                                          IrisRenderBridge.PreflightCounts before, java.util.List<String> failures) {
         var after = context.computeOnClient(client -> IrisRenderBridge.motionCounts());
         long offered = after.offered() - before.offered();
         long matched = after.matched() - before.matched();
         long missed = after.missed() - before.missed();
         long denied = after.denied() - before.denied();
         if (matched < 4 || offered != matched || missed != 0)
-            throw new AssertionError("Changed-pose preflight did not match composition during " + mode
+            failures.add("Changed-pose preflight did not match composition during " + mode
                     + ": offered=" + offered + ", matched=" + matched + ", missed=" + missed + ", denied=" + denied);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Iris shadow preflight {} changed poses: offered={}, matched={}, missed={}, denied={}; mean probe {} ns",

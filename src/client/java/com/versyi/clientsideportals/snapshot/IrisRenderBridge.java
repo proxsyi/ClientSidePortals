@@ -7,6 +7,9 @@ import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Draw portals after Iris resolves its shader pack into the main color target. */
 public final class IrisRenderBridge {
@@ -24,6 +27,9 @@ public final class IrisRenderBridge {
     private static float previousYaw, previousPitch;
     private static boolean moving;
     private static int examples;
+    private static MatrixTrace early, irisEntry, irisRestore;
+    private static long tracedEntry, tracedRestore, tracedCompose;
+    private static final Set<String> traceExamples = new HashSet<>();
 
     private IrisRenderBridge() {}
 
@@ -43,6 +49,8 @@ public final class IrisRenderBridge {
         previousPosition = view.pos;
         previousYaw = view.yRot;
         previousPitch = view.xRot;
+        early = MatrixTrace.read(view);
+        irisEntry = irisRestore = null;
         long start = System.nanoTime();
         permit = PreviewSession.shadowPreflight(view);
         long elapsed = System.nanoTime() - start;
@@ -54,6 +62,58 @@ public final class IrisRenderBridge {
         } else {
             offered++;
             if (moving) motionOffered++;
+        }
+    }
+
+    public static void traceShadowMatrix(boolean entry, CameraRenderState state) {
+        if (!MEASURE || early == null || state == null || !state.initialized) return;
+        MatrixTrace trace = MatrixTrace.read(state);
+        if (entry) {
+            irisEntry = trace;
+            tracedEntry++;
+        } else {
+            irisRestore = trace;
+            tracedRestore++;
+        }
+    }
+
+    static long[] traceCounts() { return new long[]{tracedEntry, tracedRestore, tracedCompose}; }
+
+    private static void traceCompose(CameraRenderState state) {
+        if (early == null || irisEntry == null || irisRestore == null || state == null) return;
+        tracedCompose++;
+        var compose = MatrixTrace.read(state);
+        String changes = "early→entry " + early.changes(irisEntry)
+                + "; entry→restore " + irisEntry.changes(irisRestore)
+                + "; restore→compose " + irisRestore.changes(compose);
+        if (traceExamples.size() < 20 && traceExamples.add(changes)) {
+            LoggerFactory.getLogger("client_side_portals").info("Iris exact matrix trace (moving={}): {}",
+                    moving, changes);
+        }
+    }
+
+    private record MatrixTrace(float[] stateProjection, float[] uploadedProjection, float[] viewRotation,
+                               float[] product) {
+        static MatrixTrace read(CameraRenderState state) {
+            var actual = HostProjection.traceProjection(state.projectionMatrix);
+            return new MatrixTrace(state.projectionMatrix.get(new float[16]), actual.get(new float[16]),
+                    state.viewRotationMatrix.get(new float[16]), actual.mul(state.viewRotationMatrix).get(new float[16]));
+        }
+
+        String changes(MatrixTrace next) {
+            return "cameraProjection=" + changed(stateProjection, next.stateProjection)
+                    + ", uploadedProjection=" + changed(uploadedProjection, next.uploadedProjection)
+                    + ", viewRotation=" + changed(viewRotation, next.viewRotation)
+                    + ", product=" + changed(product, next.product);
+        }
+
+        private static String changed(float[] a, float[] b) {
+            var changed = new StringBuilder();
+            for (int i = 0; i < a.length; i++) {
+                if (Float.floatToRawIntBits(a[i]) != Float.floatToRawIntBits(b[i]))
+                    changed.append(Integer.toHexString(i));
+            }
+            return changed.isEmpty() ? "-" : changed.toString();
         }
     }
 
@@ -103,6 +163,7 @@ public final class IrisRenderBridge {
         camera = null;
         target = null;
         try {
+            if (MEASURE) traceCompose(view);
             if (view != null && host != null && host.getDepthTextureView() != null) PreviewSession.draw(view, host);
         } finally {
             if (MEASURE && permit != null && !accounted) {

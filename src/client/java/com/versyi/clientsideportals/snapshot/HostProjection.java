@@ -19,6 +19,10 @@ public final class HostProjection {
         }
     }
 
+    static Matrix4f traceProjection(Matrix4fc fallback) {
+        return new Matrix4f(captured ? projection : fallback);
+    }
+
     static Matrix4f withView(Matrix4fc fallback, Matrix4fc viewRotation) {
         return new Matrix4f(captured ? projection : fallback).mul(viewRotation);
     }
