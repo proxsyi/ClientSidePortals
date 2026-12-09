@@ -1,6 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
-import net.fabricmc.loader.api.FabricLoader;
+import com.versyi.clientsideportals.compat.ExperimentalIrisMixinGate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.Direction;
@@ -22,10 +22,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Fixture-only owner sidecar. It never requests or changes any renderer operation. */
 public final class SodiumQuadTrace {
-    private static final boolean ENABLED = FabricLoader.getInstance().isDevelopmentEnvironment()
-            && Boolean.getBoolean("clientSidePortals.measureSodiumQuadProvenance")
-            && FabricLoader.getInstance().getModContainer("sodium").filter(
-                    mod -> mod.getMetadata().getVersion().getFriendlyString().equals("0.9.2+mc26.3")).isPresent();
+    private static final boolean ENABLED = ExperimentalIrisMixinGate.enabled()
+            && Boolean.getBoolean("clientSidePortals.measureSodiumQuadProvenance");
     private static final ThreadLocal<Owner> owner = new ThreadLocal<>();
     private static final ThreadLocal<Merge> merge = new ThreadLocal<>();
     private static final AtomicLong sequence = new AtomicLong();

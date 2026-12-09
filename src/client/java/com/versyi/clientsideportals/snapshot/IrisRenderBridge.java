@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.versyi.clientsideportals.compat.ExperimentalIrisMixinGate;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.phys.Vec3;
@@ -14,8 +15,7 @@ import java.util.Set;
 /** Draw portals after Iris resolves its shader pack into the main color target. */
 public final class IrisRenderBridge {
     private static final Api IRIS = Api.find();
-    private static final boolean MEASURE = FabricLoader.getInstance().isDevelopmentEnvironment()
-            && Boolean.getBoolean("clientSidePortals.measureIrisShadowPreflight");
+    private static final boolean MEASURE = ExperimentalIrisMixinGate.enabled();
     private static CameraRenderState camera;
     private static RenderTarget target;
 

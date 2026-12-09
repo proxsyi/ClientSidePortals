@@ -10,7 +10,9 @@ import java.util.Set;
 /** Prevent version-specific private fields from even applying without the explicit developer fixture. */
 public final class ExperimentalIrisMixinGate implements IMixinConfigPlugin {
     @Override
-    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) { return enabled(); }
+
+    public static boolean enabled() {
         var loader = FabricLoader.getInstance();
         return loader.isDevelopmentEnvironment()
                 && Boolean.getBoolean("clientSidePortals.measureIrisShadowPreflight")
