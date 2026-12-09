@@ -567,9 +567,9 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             context.runOnClient(client -> readPortalCenter(client, changed));
             context.waitFor(client -> changed.isDone(), 100);
             long replacement = cyanPixels(changed.join()) - cyanPixels(originalPixels);
+            PortalShowcaseCapture.still(context, "resource-pack-through-portal");
             if (replacement < 100)
                 throw new AssertionError("Reloaded crimson plank texture not visible in the cached portal: " + replacement);
-            PortalShowcaseCapture.still(context, "resource-pack-through-portal");
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Changing the live resource pack recolored {} cached portal pixels without a new crossing", replacement);
         } catch (IOException failure) {
@@ -616,9 +616,14 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         // reached the framebuffer. Gate the readback on a new complete portal
         // composition containing the actual crimson-wall section.
         var wall = SectionPos.of(0, 3, 1);
-        context.waitFor(client -> client.gui.screen() == null
+        // The reload future can finish while the Mojang overlay is still
+        // fading over the main framebuffer. A current world frame alone does
+        // not imply an unobstructed color sample.
+        context.waitFor(client -> client.gui.overlay() == null, 240);
+        long firstClearFrame = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.waitFor(client -> client.gui.overlay() == null && client.gui.screen() == null
                 && PreviewSession.isPreparedFor(client.level, portal)
-                && PreviewSession.frameCount() > frames + 3
+                && PreviewSession.frameCount() > Math.max(frames + 3, firstClearFrame)
                 && PreviewSession.lastNativeCompositeIncluded(wall), 240);
     }
 
