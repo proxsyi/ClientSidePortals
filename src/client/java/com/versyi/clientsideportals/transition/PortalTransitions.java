@@ -11,6 +11,7 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 /** Developer-only visual cover. It observes the teleport; it never drives or delays it. */
@@ -31,6 +32,7 @@ public final class PortalTransitions {
     private static long rejectedArrivals;
     private static long quietLoadingFrames;
     private static long nativeLoadingTextFrames;
+    private static long deferredHudCoverFrames;
 
     private PortalTransitions() {}
 
@@ -41,11 +43,15 @@ public final class PortalTransitions {
             Crossing state = crossing;
             if (state == null || state.destination != client.level || state.ready != 0
                     || client.gui.screen() instanceof LevelLoadingScreen) return;
-            if (context.levelState().cameraRenderState != null
-                    && context.levelState().cameraRenderState.initialized && client.player != null) {
-                confirmPosition(state, client);
-                state.ready = System.nanoTime();
-            }
+            var camera = context.levelState().cameraRenderState;
+            if (camera == null || !camera.initialized || camera.blockPos == null || client.player == null) return;
+            // Native loading can time out before a section compiles. Keep observing the renderer;
+            // never delay the transfer itself or reopen Minecraft's loading screen.
+            if (!state.destination.isOutsideBuildHeight(camera.blockPos.getY())
+                    && !client.player.isSpectator() && client.player.isAlive()
+                    && !client.levelRenderer.isSectionCompiledAndVisible(camera.blockPos, 0L)) return;
+            confirmPosition(state, client);
+            state.ready = System.nanoTime();
         });
         HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath("client_side_portals", "nether_dissolve"),
                 (graphics, delta) -> reveal(Minecraft.getInstance(), graphics));
@@ -135,8 +141,17 @@ public final class PortalTransitions {
 
     private static void reveal(Minecraft client, GuiGraphicsExtractor graphics) {
         Crossing state = crossing;
-        if (state == null || client.level != state.destination || state.ready == 0
-                || client.gui.screen() instanceof LevelLoadingScreen) return;
+        if (state == null || client.level != state.destination || client.gui.screen() != null) return;
+        if (state.ready == 0) {
+            long elapsed = System.nanoTime() - state.committed;
+            if (elapsed >= TIMEOUT_NS) return;
+            pixels(graphics, 0, state.confirmed && !state.rejectPreview ? state.pixels : null);
+            if (elapsed >= LOADING_TEXT_NS)
+                graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
+                        graphics.guiWidth() / 2, graphics.guiHeight() / 2, 0xffffffff);
+            deferredHudCoverFrames++;
+            return;
+        }
         long elapsed = System.nanoTime() - state.ready;
         if (elapsed >= DISSOLVE_NS) {
             crossing = null;
@@ -182,6 +197,7 @@ public final class PortalTransitions {
     public static long rejectedArrivalCount() { return rejectedArrivals; }
     public static long quietLoadingFrameCount() { return quietLoadingFrames; }
     public static long nativeLoadingTextFrameCount() { return nativeLoadingTextFrames; }
+    public static long deferredHudCoverFrameCount() { return deferredHudCoverFrames; }
 
     private static final class Crossing {
         final ClientLevel destination;

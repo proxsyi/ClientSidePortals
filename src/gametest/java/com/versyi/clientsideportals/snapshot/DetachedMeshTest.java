@@ -652,6 +652,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         // Re-enter and wait for vanilla to transfer. For the slow-load fixture, only the
         // test mod defers readiness; packets, world contents and position are still real.
         String holdReadiness = "clientSidePortals.testHoldLevelReadiness";
+        String holdSection = "clientSidePortals.testHoldSectionVisibility";
         boolean heldLoad = !rotated && !PortalShowcaseCapture.enabled();
         var quietBefore = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.quietLoadingFrameCount());
@@ -683,9 +684,24 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     throw new AssertionError("Held readiness did not retain the confirmed veil until the real reveal");
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Real crossing held readiness: quiet initial veil, native text after one second, no early reveal");
+                long hudCovered = context.computeOnClient(client ->
+                        com.versyi.clientsideportals.transition.PortalTransitions.deferredHudCoverFrameCount());
+                System.setProperty(holdSection, "true");
+                System.clearProperty(holdReadiness);
+                context.waitFor(client -> client.gui.screen() == null
+                        && com.versyi.clientsideportals.transition.PortalTransitions.deferredHudCoverFrameCount()
+                            > hudCovered, 100);
+                if (context.computeOnClient(client ->
+                        com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount()) != revealed)
+                    throw new AssertionError("A closed loading screen exposed an unready camera section");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Native loading screen closed; the bounded HUD veil held for the delayed camera section");
             }
         } finally {
-            if (heldLoad) System.clearProperty(holdReadiness);
+            if (heldLoad) {
+                System.clearProperty(holdReadiness);
+                System.clearProperty(holdSection);
+            }
         }
         context.waitFor(client -> client.level != null && client.level.dimension().equals(
                 net.minecraft.world.level.Level.NETHER) && client.player != null
