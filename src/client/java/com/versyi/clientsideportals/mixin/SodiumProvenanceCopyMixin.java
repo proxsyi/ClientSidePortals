@@ -26,7 +26,7 @@ abstract class SodiumProvenanceCopyMixin {
         }
     }
 
-    @WrapOperation(method = "createMesh", at = @At(value = "INVOKE", remap = false, target =
+    @WrapOperation(method = {"createMesh", "createModifiedTranslucentMesh"}, at = @At(value = "INVOKE", remap = false, target =
             "Lnet/caffeinemc/mods/sodium/client/render/chunk/vertex/builder/ChunkMeshBufferBuilder;slice()Ljava/nio/ByteBuffer;"),
             require = 0)
     private ByteBuffer csp$observe(@Coerce Object slice, Operation<ByteBuffer> original) {
@@ -39,5 +39,8 @@ abstract class SodiumProvenanceCopyMixin {
     private void csp$finish(CallbackInfoReturnable<?> cir) { SodiumQuadTrace.finish(cir.getReturnValue()); }
 
     @Inject(method = "createModifiedTranslucentMesh", at = @At("HEAD"), require = 0)
-    private void csp$unmapped(CallbackInfoReturnable<?> cir) { SodiumQuadTrace.unsupportedModified(); }
+    private void csp$modified(CallbackInfoReturnable<?> cir) { SodiumQuadTrace.startModified(); }
+
+    @Inject(method = "createModifiedTranslucentMesh", at = @At("RETURN"), require = 0)
+    private void csp$finishModified(CallbackInfoReturnable<?> cir) { SodiumQuadTrace.finish(cir.getReturnValue()); }
 }
