@@ -136,11 +136,13 @@ fabricApi {
     }
 }
 
+def irisSmoke = providers.gradleProperty('portalIrisSmoke').isPresent()
 loom.runs.named('clientGameTest') {
-    runDir 'build/portal-client-test'
+    runDir irisSmoke ? 'build/portal-iris-test' : 'build/portal-client-test'
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (irisSmoke) systemProperty 'clientSidePortals.requireIrisShader', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')

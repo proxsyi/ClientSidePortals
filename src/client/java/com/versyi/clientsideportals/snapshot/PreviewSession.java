@@ -1,13 +1,14 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
@@ -76,7 +77,11 @@ final class PreviewSession {
 
     static void register() {
         NativePreviewProps.register();
-        LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
+        LevelRenderEvents.END_MAIN.register(context -> {
+            var camera = context.levelState().cameraRenderState;
+            var host = context.gameRenderer().mainRenderTarget();
+            if (!IrisRenderBridge.defer(camera, host)) draw(camera, host);
+        });
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Active session = active;
@@ -419,7 +424,7 @@ final class PreviewSession {
 
     static long worldFrameCount() { return worldFrames; }
 
-    private static void draw(LevelRenderContext context) {
+    static void draw(CameraRenderState camera, RenderTarget host) {
         worldFrames++;
         Active session = active;
         // A respawn or settings edit can occur before the next cleanup tick.
@@ -432,11 +437,9 @@ final class PreviewSession {
             return;
         }
         if (!refreshLeafSetting(client, session)) return;
-        var camera = context.levelState().cameraRenderState;
-        var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
         if (session.endOpening != null) {
-            drawEnd(context, session);
+            drawEnd(camera, host, session);
             return;
         }
         Vec3 position = camera.pos;
@@ -568,9 +571,7 @@ final class PreviewSession {
         }
     }
 
-    private static void drawEnd(LevelRenderContext context, Active session) {
-        var camera = context.levelState().cameraRenderState;
-        var host = context.gameRenderer().mainRenderTarget();
+    private static void drawEnd(CameraRenderState camera, RenderTarget host, Active session) {
         var opening = session.endOpening;
         Vec3 eye = camera.pos;
         Vec3 center = EndViewTransform.center(opening);

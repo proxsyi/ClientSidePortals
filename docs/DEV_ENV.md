@@ -92,6 +92,19 @@ Stationary previews reuse their detached terrain texture for up to 48 ms, while 
 The larger stationary fixture uses 631 saved sections and builds a view-dependent subset. Changing Minecraft’s render distance can admit new sections without opening the entire capture. The offscreen terrain pass uses a conservative raster window and checks identical final pixels for a 512×288 asymmetric aperture. Combined wall-frame results vary across runs; these tests do not guarantee refresh-rate or GPU timing on other systems.
 
 
+## Isolated Iris beta fixture
+
+Use the separate Iris 1.11.7 / Sodium 0.9.2 profile for Minecraft 26.3. It leaves the normal Sodium 0.9.4 profile untouched.
+
+```sh
+./tools/prepare-iris-fixture.sh
+./tools/record-portal-regression.sh --offline -PportalIrisSmoke -PportalBetaFixtureOnly
+```
+
+The setup verifies the two publisher JAR hashes. A real-world test fails if Iris's public API says the repository-authored shader pack is inactive. The bridge draws the detached portal after Iris resolves the host world, using the host scene depth. It does not apply the shader pack's materials, lighting, shadows, or postprocessing inside the detached destination. Test the stock renderer separately.
+
+Iris 1.12.3 / Sodium 0.9.3 crashed on a Mac OpenGL Nether transition, including in a control without Client Side Portals; see [Iris issue #3529](https://github.com/IrisShaders/Iris/issues/3529) for the matching native stack. Don't replace any normal playtest with this fixture or infer support for other shader packs or backends.
+
 ## Developer beta fixtures
 
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame and projectile test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.
