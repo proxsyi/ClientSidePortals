@@ -33,6 +33,7 @@ public final class EndRouteTest implements FabricClientGameTest {
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();
             var server = game.getServer();
+            context.runOnClient(client -> IrisRouteFixture.verify());
             var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
                     .resolve("client-side-portals").resolve("end-routes"));
             server.runCommand("fill 2 79 2 8 79 8 minecraft:stone");
