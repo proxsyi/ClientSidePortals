@@ -38,9 +38,10 @@ final class SnapshotRegion {
     private final int maxY;
     private final Set<Long> columns;
     private final Map<SectionKey, PalettedContainer<BlockState>> blocks;
+    private final Map<SectionKey, SnapshotBiomes> biomes;
 
     private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
-                           Map<SectionKey, PalettedContainer<BlockState>> blocks) {
+                           Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes) {
         this.destination = destination;
         this.destinationDimension = dimension;
         this.destinationAnchor = anchor;
@@ -48,6 +49,7 @@ final class SnapshotRegion {
         this.maxY = maxY;
         this.columns = Set.copyOf(columns);
         this.blocks = Map.copyOf(blocks);
+        this.biomes = Map.copyOf(biomes);
     }
 
     static SnapshotRegion read(Path file, PortalOpening expectedViewer,
@@ -128,6 +130,7 @@ final class SnapshotRegion {
         ListTag sections = root.getList("sections").orElseThrow(() -> new IOException("Missing portal snapshot sections"));
         if (sections.size() > MAX_SECTIONS) throw new IOException("Invalid section count");
         Map<SectionKey, PalettedContainer<BlockState>> states = new HashMap<>(sections.size());
+        Map<SectionKey, SnapshotBiomes> biomes = new HashMap<>();
         for (int i = 0; i < sections.size(); i++) {
             CompoundTag tag = sections.getCompound(i).orElseThrow(() -> new IOException("Invalid section"));
             int x = requireInt(tag, "x");
@@ -140,11 +143,12 @@ final class SnapshotRegion {
             PalettedContainer<BlockState> palette = tag.read("states", codec, NbtOps.INSTANCE)
                     .orElseThrow(() -> new IOException("Cannot decode a block-state palette"));
             states.put(key, palette);
+            if (tag.contains("biomes")) biomes.put(key, SnapshotBiomes.read(tag.getCompoundOrEmpty("biomes")));
         }
         if (!columns.contains(ChunkPos.pack(anchor.getX() >> 4, anchor.getZ() >> 4))) {
             throw new IOException("Snapshot omits the arrival chunk");
         }
-        return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states);
+        return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes);
     }
 
     String destinationDimension() {
@@ -163,6 +167,11 @@ final class SnapshotRegion {
         PalettedContainer<BlockState> palette = blocks.get(new SectionKey(x, y, z));
         return Optional.of(palette == null ? Blocks.AIR.defaultBlockState()
                 : palette.get(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15));
+    }
+
+    net.minecraft.resources.Identifier biomeAt(BlockPos pos) {
+        var part = biomes.get(new SectionKey(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
+        return part == null ? null : part.at(pos);
     }
 
     int minBlockY() {

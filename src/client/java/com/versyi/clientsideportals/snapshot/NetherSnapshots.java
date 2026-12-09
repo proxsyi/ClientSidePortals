@@ -130,7 +130,8 @@ public final class NetherSnapshots {
                 for (int index = 0; index < data.length; index++) {
                     if (data[index].hasOnlyAir()) continue;
                     if (sections.size() >= SnapshotRegion.MAX_SECTIONS) throw new IllegalStateException("Snapshot exceeds section cap");
-                    sections.add(new Section(x, level.getSectionYFromSectionIndex(index), z, data[index].getStates().copy()));
+                    sections.add(new Section(x, level.getSectionYFromSectionIndex(index), z,
+                            data[index].getStates().copy(), SnapshotBiomes.capture(data[index])));
                 }
                 for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
                     if (blockEntities.size() >= MAX_VISUAL_RECORDS) break;
@@ -196,6 +197,7 @@ public final class NetherSnapshots {
             CompoundTag tag = coordinates(section.x, section.y, section.z);
             Tag states = data.codec.encodeStart(NbtOps.INSTANCE, section.states).getOrThrow();
             tag.put("states", states);
+            if (section.biomes != null) tag.put("biomes", section.biomes.toTag());
             sections.add(tag);
         }
         root.put("sections", sections);
@@ -223,7 +225,7 @@ public final class NetherSnapshots {
         }
     }
 
-    record Section(int x, int y, int z, PalettedContainer<BlockState> states) {}
+    record Section(int x, int y, int z, PalettedContainer<BlockState> states, SnapshotBiomes biomes) {}
 
     record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec) {}

@@ -4,8 +4,12 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCopy;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.level.ColorResolver;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -16,12 +20,15 @@ import net.minecraft.world.level.material.FluidState;
 final class DetachedSectionRegion extends RenderSectionRegion {
     private final SnapshotRegion snapshot;
     private final SnapshotBlockLight light;
+    private final Registry<Biome> biomeRegistry;
+    private final java.util.Map<Identifier, java.util.Optional<Biome>> resolvedBiomes = new java.util.HashMap<>();
 
     DetachedSectionRegion(ClientLevel clientLevel, SnapshotRegion snapshot, SnapshotBlockLight light) {
         // The vanilla constructor reads client metadata; none of its stored level getters are used.
         super(clientLevel, 0, 0, 0, new SectionCopy[0]);
         this.snapshot = snapshot;
         this.light = light;
+        this.biomeRegistry = clientLevel.registryAccess().lookupOrThrow(Registries.BIOME);
     }
 
     @Override
@@ -52,7 +59,10 @@ final class DetachedSectionRegion extends RenderSectionRegion {
 
     @Override
     public int getBlockTint(BlockPos pos, ColorResolver resolver) {
-        return -1; // Biomes are not captured yet. Never substitute the active world's tint.
+        Identifier key = snapshot.biomeAt(pos);
+        if (key == null) return -1; // Old snapshots never substitute the active world's tint.
+        return resolvedBiomes.computeIfAbsent(key, id -> biomeRegistry.get(id).map(it -> it.value()))
+                .map(biome -> resolver.getColor(biome, pos.getX(), pos.getZ())).orElse(-1);
     }
 
     @Override

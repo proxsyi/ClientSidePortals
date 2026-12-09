@@ -4,6 +4,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.WinScreen;
+import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
@@ -35,6 +36,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("spawnpoint @a 7 80 7");
             server.runCommand("fill 13 80 8 19 84 12 minecraft:stone hollow");
             server.runCommand("setblock 15 81 10 minecraft:glowstone");
+            server.runCommand("fillbiome 12 80 8 19 87 12 minecraft:swamp");
             server.runCommand("fill 3 80 3 5 80 5 minecraft:end_portal");
             context.waitFor(client -> client.level != null && client.level.getBlockState(new BlockPos(4, 80, 4))
                     .is(Blocks.END_PORTAL), 300);
@@ -70,6 +72,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                 throw new AssertionError("End return did not record the new player spawn: " + returnRoute.position());
             }
             assertLightParity(context, returnRoute.region());
+            assertTint(context, returnRoute.region());
             // Hit the cached entrance from above without touching or teleporting through it.
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
@@ -129,6 +132,27 @@ public final class EndRouteTest implements FabricClientGameTest {
                     "Automatic End return preview changed {} of {} pixel samples without altering the cached route",
                     returnChanged, returnPixels.length);
         }
+    }
+
+    private static void assertTint(ClientGameTestContext context, SnapshotRegion saved) {
+        var point = new BlockPos(16, 82, 10);
+        var expected = net.minecraft.resources.Identifier.withDefaultNamespace("swamp");
+        if (!expected.equals(saved.biomeAt(point))) {
+            throw new AssertionError("End route did not retain the modified destination biome: " + saved.biomeAt(point));
+        }
+        var light = SnapshotBlockLight.rebuild(saved);
+        int result = context.computeOnClient(client -> {
+            var world = client.level;
+            var fresh = world.getNoiseBiome(4, 20, 2);
+            if (!fresh.unwrapKey().orElseThrow().identifier().equals(expected))
+                throw new AssertionError("Live fixture biome is not swamp");
+            var resolver = BiomeColors.WATER_COLOR_RESOLVER;
+            int live = resolver.getColor(fresh.value(), point.getX(), point.getZ());
+            int detached = new DetachedSectionRegion(world, saved, light).getBlockTint(point, resolver);
+            if (live != detached || detached == -1) throw new AssertionError("Destination water tint did not round-trip");
+            return detached;
+        });
+        LoggerFactory.getLogger("client_side_portals_test").info("Detached snapshot resolved captured swamp water tint {}", result);
     }
 
     private static void assertLightParity(ClientGameTestContext context, SnapshotRegion returned) {
