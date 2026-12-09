@@ -132,7 +132,8 @@ final class PreviewSession {
         if (position.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE) return;
         boolean normalZ = local.axis() == Direction.Axis.X;
         double signed = normalZ ? position.z - center.z : position.x - center.x;
-        if (Math.abs(signed) < 0.35) return;
+        var crossing = session.traversal.sample(signed);
+        if (crossing.entrySide() == 0 || crossing.reveal() >= 1 || Math.abs(signed) < 0.045) return;
 
         // Use a rigid rotation for differing axes, keeping distances and the aperture size intact.
         var mapping = new NetherViewTransform(local, session.destination);
@@ -144,13 +145,14 @@ final class PreviewSession {
         var clip = mapping.orientForTarget(common)
                 .translate((float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
 
-        double sign = Math.signum(signed);
+        double sign = crossing.entrySide();
         Vec3 destinationPlane = NetherViewTransform.center(session.destination).subtract(origin);
         Vec3 normal = mapping.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
         Vector4f plane = new Vector4f((float) normal.x, 0, (float) normal.z,
                 (float) (-normal.dot(destinationPlane) - 0.15));
         // Center plane is biased toward the current viewer to avoid coincident vanilla portal depth.
-        var polygon = mask(local, position, 0.19 * sign);
+        double surfaceBias = Math.min(0.19, Math.abs(signed) * 0.45) * sign;
+        var polygon = mask(local, position, surfaceBias);
         if (camera.cullFrustum != null) {
             var p = local.corner();
             var box = new net.minecraft.world.phys.AABB(p.getX(), p.getY(), p.getZ(),
@@ -161,7 +163,7 @@ final class PreviewSession {
         try {
             session.target(host.width, host.height);
             session.target.drawUploaded(Minecraft.getInstance(), session.layers, clip, plane);
-            PortalComposite.draw(session.target.target(), host, common, polygon);
+            PortalComposite.draw(session.target.target(), host, common, polygon, crossing.reveal());
             frames++;
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("Preview prototype disabled after render error", failure);
@@ -194,6 +196,7 @@ final class PreviewSession {
         final PortalOpening destination;
         final List<GpuBuffer> buffers = new ArrayList<>();
         final List<PreviewTarget.Layer> layers = new ArrayList<>();
+        final ApertureTraversal traversal = new ApertureTraversal();
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         Plan plan;

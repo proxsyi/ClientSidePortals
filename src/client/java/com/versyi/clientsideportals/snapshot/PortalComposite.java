@@ -43,6 +43,11 @@ final class PortalComposite {
     static void register() {}
 
     static void draw(RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal, List<Vector3fc> clockwise) {
+        draw(preview, host, clipFromLocal, clockwise, 0);
+    }
+
+    static void draw(RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
+                     List<Vector3fc> clockwise, float reveal) {
         if (preview == host || !host.hasDepth() || clockwise.size() != 4) {
             throw new IllegalArgumentException("Compositing requires separate targets, host depth and a rectangular aperture");
         }
@@ -61,7 +66,7 @@ final class PortalComposite {
         }
         try (var mapped = heap.allocateGpuMapped(80, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
             clipFromLocal.get(0, mapped.data());
-            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, 0).putFloat(76, 0);
+            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, reveal).putFloat(76, 0);
             view = mapped.slice();
         }
         var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);

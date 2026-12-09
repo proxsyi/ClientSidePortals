@@ -33,6 +33,13 @@ public final class PreviewMeshProbe {
 
     private PreviewMeshProbe() {}
 
+    public static boolean preparedLocalCrossing(Minecraft client) {
+        if (client.level == null || client.player == null || client.getSingleplayerServer() == null
+                || client.player.isCreative() || client.player.isSpectator()) return false;
+        return PortalOpening.nearPlayer(client.level, client.player.getBoundingBox(), 0.2)
+                .filter(portal -> PreviewSession.isActiveFor(client.level, portal)).isPresent();
+    }
+
     public static void register() {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
         PreviewTarget.register();

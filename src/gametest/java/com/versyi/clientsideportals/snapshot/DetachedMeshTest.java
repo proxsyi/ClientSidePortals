@@ -45,6 +45,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var clipped = new CompletableFuture<Long>();
             var aperture = new CompletableFuture<PixelBounds>();
             var blocked = new CompletableFuture<PixelBounds>();
+            var dissolving = new CompletableFuture<PixelBounds>();
             context.runOnClient(client -> {
                 var level = client.level;
                 var player = client.player;
@@ -63,13 +64,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     hidden.draw(client, meshes, projection, new Vector4f(0, 0, 0, -1));
                     var host = new PreviewTarget(160, 90);
                     var foreground = new PreviewTarget(160, 90);
+                    var half = new PreviewTarget(160, 90);
                     clearHost(host, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+                    clearHost(half, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
                     clearHost(foreground, 1.0);
                     var mask = List.<org.joml.Vector3fc>of(
                             new Vector3f(-0.5f, -0.5f, 0.5f), new Vector3f(0.5f, -0.5f, 0.5f),
                             new Vector3f(0.5f, 0.5f, 0.5f), new Vector3f(-0.5f, 0.5f, 0.5f));
                     PortalComposite.draw(shown.target(), host.target(), new Matrix4f(), mask);
                     PortalComposite.draw(shown.target(), foreground.target(), new Matrix4f(), mask);
+                    PortalComposite.draw(shown.target(), half.target(), new Matrix4f(), mask, 0.5f);
+                    boundsBack(half, dissolving);
                     boundsBack(host, aperture);
                     boundsBack(foreground, blocked);
                     readBack(shown, visible);
@@ -90,12 +95,16 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                                 result.vertices(), result.layers());
             });
             context.waitFor(client -> visible.isDone() && clipped.isDone()
-                    && aperture.isDone() && blocked.isDone(), 300);
+                    && aperture.isDone() && blocked.isDone() && dissolving.isDone(), 300);
             long pixels = visible.join();
             if (pixels < 30 || clipped.join() != 0) {
                 throw new AssertionError("Offscreen portal pixel check: drawn=" + pixels + " clipped=" + clipped.join());
             }
             var rect = aperture.join();
+            int remaining = dissolving.join().count();
+            if (remaining < rect.count() * 0.2 || remaining > rect.count() * 0.8) {
+                throw new AssertionError("Partial dissolve must preserve some aperture pixels, got " + remaining);
+            }
             if (rect.count() < 2000 || rect.minX() < 39 || rect.maxX() >= 121
                     || rect.minY() < 21 || rect.maxY() >= 69 || blocked.join().count() != 0) {
                 throw new AssertionError("Aperture projection/depth check: " + rect + "; blocked=" + blocked.join());
@@ -104,6 +113,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     .info("GPU snapshot test drew {} terrain pixels; aperture and foreground clipping passed", pixels);
             assertWorldPreview(context, singleplayer.getServer(), fixture.tag(), false);
             assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
+            assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag());
         }
     }
 
@@ -175,6 +185,56 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         } finally {
             context.runOnClient(client -> PreviewSession.stop());
         }
+    }
+
+    private static void assertSurvivalDissolve(ClientGameTestContext context,
+                                               net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
+                                               CompoundTag encoded) {
+        var portal = viewerOpening();
+        server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
+        server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
+        server.runCommand("setblock 0 81 2 minecraft:fire");
+        server.runCommand("gamemode survival @a");
+        server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                .resolve("client-side-portals"));
+        try {
+            Files.createDirectories(cache);
+            NbtIo.writeCompressed(encoded, NetherSnapshots.fileFor(cache, portal));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        long completed = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.completedCount());
+        long revealed = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount());
+        context.waitFor(client -> client.player != null && !client.player.isCreative()
+                && PreviewSession.isActiveFor(client.level, portal), 240);
+
+        // First touch, then step back before vanilla's normal survival charge completes.
+        server.runCommand("tp @a 0.5 81 2.5 0 0");
+        context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
+        context.waitTicks(10);
+        server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+        context.waitTicks(12);
+        if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
+                || context.computeOnClient(client ->
+                        com.versyi.clientsideportals.transition.PortalTransitions.completedCount()) != completed) {
+            throw new AssertionError("Backing away must not commit the visual crossing");
+        }
+
+        // Re-enter and stay in the opening until Minecraft changes the dimension itself.
+        server.runCommand("tp @a 0.5 81 2.5 0 0");
+        context.waitFor(client -> client.level != null && client.level.dimension().equals(
+                net.minecraft.world.level.Level.NETHER), 480);
+        context.waitFor(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.completedCount() == completed + 1, 240);
+        if (context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount()) <= revealed) {
+            throw new AssertionError("Prepared survival crossing never displayed the dissolve");
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Survival portal dissolved after arrival; backing out did not commit a transfer");
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {

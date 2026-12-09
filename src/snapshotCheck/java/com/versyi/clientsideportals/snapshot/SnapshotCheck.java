@@ -105,6 +105,14 @@ public final class SnapshotCheck {
         } finally {
             Files.deleteIfExists(file);
         }
+        var traversal = new ApertureTraversal();
+        require(traversal.sample(1.5).entrySide() == 1, "remember the first approach side");
+        float across = traversal.sample(-0.38).reveal();
+        require(across > 0 && across < 1, "physical crossing dissolves the preview");
+        require(traversal.sample(-0.23).reveal() < across, "backtracking reverses the dissolve");
+        require(traversal.sample(0.25).reveal() == 0, "returning to entry restores the preview");
+        require(traversal.sample(-1.25).reveal() == 1, "clearing the aperture ends the traversal");
+        require(traversal.sample(-1.4).entrySide() == -1, "re-entry can use the new side");
         System.out.println("Portal snapshot checks passed.");
 
         if (args.length == 1) {

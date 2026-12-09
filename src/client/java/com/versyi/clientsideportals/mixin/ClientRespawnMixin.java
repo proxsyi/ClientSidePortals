@@ -1,6 +1,8 @@
 package com.versyi.clientsideportals.mixin;
 
 import com.versyi.clientsideportals.snapshot.NetherSnapshots;
+import com.versyi.clientsideportals.snapshot.PreviewMeshProbe;
+import com.versyi.clientsideportals.transition.PortalTransitions;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -17,6 +19,12 @@ abstract class ClientRespawnMixin {
     private void clientSidePortals$beforeDetach(ClientboundRespawnPacket packet, CallbackInfo ci) {
         if (packet.commonPlayerSpawnInfo().portalCooldown() <= 0) return;
         ClientPacketListener listener = (ClientPacketListener) (Object) this;
-        NetherSnapshots.beforeRespawn(Minecraft.getInstance(), listener.getLevel());
+        Minecraft client = Minecraft.getInstance();
+        var destination = listener.getLevel();
+        if (NetherSnapshots.isNetherPair(client.level, destination)
+                && PreviewMeshProbe.preparedLocalCrossing(client)) {
+            PortalTransitions.commit(destination);
+        }
+        NetherSnapshots.beforeRespawn(client, destination);
     }
 }

@@ -106,7 +106,8 @@ public final class NetherSnapshots {
         });
     }
 
-    private static boolean isNetherPair(ClientLevel old, ClientLevel next) {
+    public static boolean isNetherPair(ClientLevel old, ClientLevel next) {
+        if (old == null || next == null) return false;
         return (old.dimension().equals(Level.OVERWORLD) && next.dimension().equals(Level.NETHER))
                 || (old.dimension().equals(Level.NETHER) && next.dimension().equals(Level.OVERWORLD));
     }
