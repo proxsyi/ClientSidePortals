@@ -105,6 +105,17 @@ The setup verifies the two publisher JAR hashes. A real-world test fails if Iris
 
 Iris 1.12.3 / Sodium 0.9.3 crashed on a Mac OpenGL Nether transition, including in a control without Client Side Portals; see [Iris issue #3529](https://github.com/IrisShaders/Iris/issues/3529) for the matching native stack. Don't replace any normal playtest with this fixture or infer support for other shader packs or backends.
 
+To verify a publisher pack without touching a player profile, select one of the two pinned fixture packages, then pass the printed ZIP filename to the GPU test:
+
+```sh
+pack="$(./tools/prepare-real-iris-pack.sh sildur)" # or complementary
+./tools/record-portal-regression.sh --offline -PportalIrisSmoke -PportalBetaFixtureOnly "-PportalIrisPack=$pack"
+```
+
+The setup verifies the SHA-512 of the supplied pack and checks the ZIP's structure before placing the unmodified archive in the disposable test profile. Pack binaries are not bundled. Test-only instrumentation checks the exact active pack so a vanilla fallback cannot pass. The GPU checks compare host aperture pixels with the separately rendered destination and validate the End foreground blocker against measured stationary shader drift. The repository-authored fixture still enforces exact foreground and verifies its known final-pass marker.
+
+For the Sildur floor-shadow diagnosis, add `-PportalIrisShadowDiagnostic` with the Sildur ZIP only. The disposable fixture samples the same floor with a portal preview, with only the stock portal, and with the pack's colored-shadow option temporarily off. It captures all three states and restores that option. This is a diagnostic, not a user-facing workaround or an assertion of full shader-pack compatibility.
+
 ## Developer beta fixtures
 
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame and projectile test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.

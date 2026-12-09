@@ -128,7 +128,10 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             setSildurColoredShadows(context, true);
             context.runOnClient(client -> AutomaticPreviews.enable(true));
         }
-        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening), 240);
+        // Reload retired the old meshes. Wait for the first complete new
+        // composition before handing back to the ordinary outline fixture.
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
+                && PreviewSession.hidePortalOutline(opening.corner()), 240);
     }
 
     private static void setSildurColoredShadows(ClientGameTestContext context, boolean enabled) {
