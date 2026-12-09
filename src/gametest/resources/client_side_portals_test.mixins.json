@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "com.versyi.clientsideportals.snapshot.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["HeldLevelReadiness"],
+  "injectors": {"defaultRequire": 1}
+}

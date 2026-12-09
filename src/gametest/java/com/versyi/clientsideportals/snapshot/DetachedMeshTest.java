@@ -456,14 +456,43 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             throw new AssertionError("Backing away must not commit the visual crossing");
         }
 
-        // Re-enter and stay in the opening until Minecraft changes the dimension itself.
-        server.runCommand("tp @a 0.5 81 2.5 0 0");
-        context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
-        var predicted = context.computeOnClient(PreviewMeshProbe::predictedNetherLanding);
-        if (!rotated && PortalShowcaseCapture.enabled()) {
-            context.waitTicks(44);
-            PortalShowcaseCapture.clip(context, "crossing", 34, 2);
-            PortalShowcaseCapture.still(context, "nether-live-arrival");
+        // Re-enter and wait for vanilla to transfer. For the slow-load fixture, only the
+        // test mod defers readiness; packets, world contents and position are still real.
+        String holdReadiness = "clientSidePortals.testHoldLevelReadiness";
+        boolean heldLoad = !rotated && !PortalShowcaseCapture.enabled();
+        var quietBefore = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.quietLoadingFrameCount());
+        var textBefore = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.nativeLoadingTextFrameCount());
+        NetherLanding predicted;
+        try {
+            if (heldLoad) System.setProperty(holdReadiness, "true");
+            server.runCommand("tp @a 0.5 81 2.5 0 0");
+            context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
+            predicted = context.computeOnClient(PreviewMeshProbe::predictedNetherLanding);
+            if (!rotated && PortalShowcaseCapture.enabled()) {
+                context.waitTicks(44);
+                PortalShowcaseCapture.clip(context, "crossing", 34, 2);
+                PortalShowcaseCapture.still(context, "nether-live-arrival");
+            }
+            if (heldLoad) {
+                context.waitFor(client -> client.level != null
+                        && client.level.dimension().equals(net.minecraft.world.level.Level.NETHER)
+                        && client.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen
+                        && com.versyi.clientsideportals.transition.PortalTransitions.nativeLoadingTextFrameCount()
+                            > textBefore, 240);
+                if (context.computeOnClient(client ->
+                        com.versyi.clientsideportals.transition.PortalTransitions.quietLoadingFrameCount()) <= quietBefore
+                        || context.computeOnClient(client ->
+                        com.versyi.clientsideportals.transition.PortalTransitions.frozenCoverFrameCount()) <= frozenCover
+                        || context.computeOnClient(client ->
+                        com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount()) != revealed)
+                    throw new AssertionError("Held readiness did not retain the confirmed veil until the real reveal");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Real crossing held readiness: quiet initial veil, native text after one second, no early reveal");
+            }
+        } finally {
+            if (heldLoad) System.clearProperty(holdReadiness);
         }
         context.waitFor(client -> client.level != null && client.level.dimension().equals(
                 net.minecraft.world.level.Level.NETHER) && client.player != null

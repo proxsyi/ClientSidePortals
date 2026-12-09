@@ -12,7 +12,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.resources.Identifier;
-import net.minecraft.network.chat.Component;
 
 /** Developer-only visual cover. It observes the teleport; it never drives or delays it. */
 public final class PortalTransitions {
@@ -30,6 +29,8 @@ public final class PortalTransitions {
     private static long frozenRevealFrames;
     private static long frozenCoverFrames;
     private static long rejectedArrivals;
+    private static long quietLoadingFrames;
+    private static long nativeLoadingTextFrames;
 
     private PortalTransitions() {}
 
@@ -89,18 +90,29 @@ public final class PortalTransitions {
 
     public static boolean loading(Minecraft client, GuiGraphicsExtractor graphics,
                                   LevelLoadingScreen.Reason reason) {
-        Crossing state = crossing;
-        if (state == null || state.destination != client.level
-                || reason != LevelLoadingScreen.Reason.NETHER_PORTAL || state.ready != 0
-                || System.nanoTime() - state.committed > TIMEOUT_NS) return false;
+        Crossing state = loadingState(client, reason);
+        if (state == null) return false;
         int[] confirmedColors = state.confirmed && !state.rejectPreview ? state.pixels : null;
         pixels(graphics, 0, confirmedColors);
-        if (System.nanoTime() - state.committed >= LOADING_TEXT_NS)
-            graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
-                    graphics.guiWidth() / 2, graphics.guiHeight() / 2, 0xffffffff);
         if (confirmedColors != null) frozenCoverFrames++;
         coverFrames++;
         return true;
+    }
+
+    public static boolean hideLoadingText(Minecraft client, LevelLoadingScreen.Reason reason) {
+        Crossing state = loadingState(client, reason);
+        if (state == null) return false;
+        boolean hide = System.nanoTime() - state.committed < LOADING_TEXT_NS;
+        if (hide) quietLoadingFrames++;
+        else nativeLoadingTextFrames++;
+        return hide;
+    }
+
+    private static Crossing loadingState(Minecraft client, LevelLoadingScreen.Reason reason) {
+        Crossing state = crossing;
+        return state != null && state.destination == client.level
+                && reason == LevelLoadingScreen.Reason.NETHER_PORTAL && state.ready == 0
+                && System.nanoTime() - state.committed <= TIMEOUT_NS ? state : null;
     }
 
     /** Observe the first server-applied movement packet; do not expose unconfirmed pixels while loading. */
@@ -168,6 +180,8 @@ public final class PortalTransitions {
     public static long frozenRevealFrameCount() { return frozenRevealFrames; }
     public static long frozenCoverFrameCount() { return frozenCoverFrames; }
     public static long rejectedArrivalCount() { return rejectedArrivals; }
+    public static long quietLoadingFrameCount() { return quietLoadingFrames; }
+    public static long nativeLoadingTextFrameCount() { return nativeLoadingTextFrames; }
 
     private static final class Crossing {
         final ClientLevel destination;

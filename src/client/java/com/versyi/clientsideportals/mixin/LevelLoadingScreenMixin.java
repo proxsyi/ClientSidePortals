@@ -18,4 +18,14 @@ abstract class LevelLoadingScreenMixin {
     private void clientSidePortals$veil(GuiGraphicsExtractor graphics, int x, int y, float tick, CallbackInfo ci) {
         if (PortalTransitions.loading(Minecraft.getInstance(), graphics, reason)) ci.cancel();
     }
+
+    // Preserve vanilla widget extraction and accessibility narration. Only the visible progress
+    // foreground is withheld briefly while the cached crossing is still meaningful.
+    @Inject(method = "extractRenderState", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/LevelLoadTracker;statusView()Lnet/minecraft/server/level/progress/ChunkLoadStatusView;"),
+            cancellable = true)
+    private void clientSidePortals$quietFastCrossing(GuiGraphicsExtractor graphics, int x, int y, float tick,
+                                                     CallbackInfo ci) {
+        if (PortalTransitions.hideLoadingText(Minecraft.getInstance(), reason)) ci.cancel();
+    }
 }
