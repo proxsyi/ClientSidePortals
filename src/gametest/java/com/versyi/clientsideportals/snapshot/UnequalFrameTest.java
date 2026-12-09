@@ -119,10 +119,12 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 && PreviewSession.meshedSectionCount() > 1, 180);
         if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
             throw new AssertionError("Portal drew outside its view while warming nearby cached sections");
+        PortalShowcaseCapture.still(context, "preload-facing-away");
         server.runCommand("tp @a 4.0 82 -1.0 0 0");
         context.waitFor(client -> PreviewSession.frameCount() > frames, 20);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Nearby hidden Nether preview preloaded multiple sections, drew nothing until the turn");
+        PortalShowcaseCapture.clip(context, "preloaded-portal", 20, 1);
     }
 
     private static void verifyObservedProjectile(ClientGameTestContext context, TestServerContext server) {

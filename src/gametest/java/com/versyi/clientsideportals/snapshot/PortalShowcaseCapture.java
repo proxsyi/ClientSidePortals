@@ -27,6 +27,14 @@ final class PortalShowcaseCapture {
     static void clip(ClientGameTestContext context, String name, int frames, int ticksPerFrame) {
         if (!enabled()) return;
         Path dir = Path.of(DIRECTORY).resolve(name);
+        if (frames < 1 || ticksPerFrame < 1)
+            throw new IllegalArgumentException("Capture requires positive frame count and spacing");
+        try {
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("ticks-per-frame.txt"), ticksPerFrame + "\n");
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
         for (int index = 0; index < frames; index++) {
             capture(context, dir.resolve(String.format(Locale.ROOT, "%03d.png", index)));
             context.waitTicks(ticksPerFrame);

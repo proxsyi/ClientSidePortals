@@ -298,6 +298,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             if (changed > 12) {
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Stationary detached animated block textures changed {} center pixels", changed);
+                PortalShowcaseCapture.clip(context, "animated-blocks", 28, 2);
                 return;
             }
         }

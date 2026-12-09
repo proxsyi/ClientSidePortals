@@ -104,3 +104,9 @@ The arrow cue observes an actual local arrow crossing or approaching a lit openi
 - A nearby lit opening can warm a bounded set of cached sections offscreen. Turning toward it prioritizes the view and its look-ahead region. Only observed, saved sections are available; uncaptured terrain is not generated or requested from a server.
 - Fresh captures include the destination's native sky and fog inputs. Old snapshots load with dimension-specific defaults until a new crossing refreshes them. The Overworld pass currently covers sky color and horizon, not moving celestial bodies or weather; the End uses Minecraft's End sky texture.
 - The detached mesh retains animated block and fluid sprite IDs and keeps the native texture animation live with Sodium's visible-only setting. No block entity simulation is run for snapshots.
+
+### Recorded visual regression review
+
+With Java 25 and FFmpeg (libx264) available, run `./tools/record-portal-regression.sh --offline` from the repo root. It uses the same disposable client fixtures and preserves screenshots, frame sequences, MP4s, contact sheets, logs, and exit codes under `build/visual-regressions/`. For the targeted quality suite, add `-PportalBetaFixtureOnly`. Maven/Fabric prerequisites and the optional local Sodium JAR are the same as for `runClientGameTest`.
+
+Review the generated clips and original frames for visible seams, patches of missing terrain, movement or animation jumps, wrong sky colors, and black frames, even when assertions pass. Capture performs GPU readback and frame sampling; it is **not** a frame-pacing benchmark or a lossless real-time replay. Run the standard suite separately for timings. Partial recordings are retained when a test fails. Never aim the recorder at a personal save or commit generated output.
