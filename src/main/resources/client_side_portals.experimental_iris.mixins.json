@@ -1,0 +1,22 @@
+{
+  "required": false,
+  "package": "com.versyi.clientsideportals.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "com.versyi.clientsideportals.compat.ExperimentalIrisMixinGate",
+  "client": [
+    "IrisShadowMatrixTraceMixin",
+    "LevelRendererIrisPreflightMixin",
+    "SodiumProvenanceBlockMixin",
+    "SodiumProvenanceSliceMixin",
+    "SodiumProvenancePartsMixin",
+    "SodiumProvenanceCopyMixin",
+    "SodiumSplitQuadMixin",
+    "SodiumSortedOutputMixin",
+    "SodiumIndexPublicationMixin",
+    "GlShadowDrawWitnessMixin",
+    "GlShadowRenderPassAccess"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
