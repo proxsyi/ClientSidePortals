@@ -44,18 +44,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class NetherSnapshots {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
     private static final int MAX_VISUAL_RECORDS = 2_048;
-    private static final ExecutorService DISK = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "Client Side Portals cache");
-        thread.setDaemon(true);
-        return thread;
-    });
-    private static final AtomicBoolean WRITE_PENDING = new AtomicBoolean();
+    // A slow disk write must not suppress capture of a following crossing. Keep
+    // this queue bounded; superseded persistence never removes an existing file.
+    private static final ExecutorService DISK = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(2), task -> {
+                Thread thread = new Thread(task, "Client Side Portals cache");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.DiscardOldestPolicy());
     private static Pending pending;
 
     private NetherSnapshots() {}
@@ -66,8 +69,7 @@ public final class NetherSnapshots {
         ClientLevel old = minecraft.level;
         LocalPlayer player = minecraft.player;
         PortalCacheScope scope = PortalCacheScope.current(minecraft);
-        if (old == null || player == null || scope == null || WRITE_PENDING.get() ||
-                !isNetherPair(old, next)) return;
+        if (old == null || player == null || scope == null || !isNetherPair(old, next)) return;
         Optional<PortalOpening> origin = PortalOpening.nearPlayer(old, player.getBoundingBox(), 0.35);
         if (origin.isEmpty()) return;
         try {
@@ -93,17 +95,16 @@ public final class NetherSnapshots {
         Optional<PortalOpening> target = PortalOpening.nearPlayer(current.next, player.getBoundingBox(), 1.6);
         if (target.isEmpty()) return;
         pending = null;
+        PortalOpening viewer = target.get();
+        AutomaticPreviews.publishCapture(current.scope, current.next, viewer, current.origin, current.capture);
         Path directory = current.scope.directory();
-        if (!WRITE_PENDING.compareAndSet(false, true)) return;
         DISK.execute(() -> {
             try {
-                Path saved = write(directory, current.origin, target.get(), current.capture);
+                Path saved = write(directory, current.origin, viewer, current.capture);
                 LOGGER.info("Stored confirmed Nether crossing snapshot {} ({} -> {})",
                         saved.getFileName(), current.origin.dimension(), target.get().dimension());
             } catch (IOException | RuntimeException ex) {
                 LOGGER.warn("Could not write the portal snapshot; keeping vanilla portal rendering", ex);
-            } finally {
-                WRITE_PENDING.set(false);
             }
         });
     }

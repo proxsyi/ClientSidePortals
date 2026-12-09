@@ -74,19 +74,46 @@ final class SnapshotRegion {
         }
 
         SnapshotRegion result = readTerrain(root, destination, destination.dimension(), destination.corner(), codec);
+        result.validateDestinationOpening();
+        return result;
+    }
+
+    /** Use copied palettes from a confirmed local crossing without a disk or codec roundtrip. */
+    static SnapshotRegion fromCapture(PortalOpening destination, NetherSnapshots.Capture data) throws IOException {
+        Set<Long> columns = new HashSet<>(data.columns().size());
+        for (ChunkPos column : data.columns()) columns.add(column.pack());
+        Map<SectionKey, PalettedContainer<BlockState>> states = new HashMap<>(data.sections().size());
+        Map<SectionKey, SnapshotBiomes> biomes = new HashMap<>();
+        for (var section : data.sections()) {
+            var key = new SectionKey(section.x(), section.y(), section.z());
+            states.put(key, section.states());
+            if (section.biomes() != null) biomes.put(key, section.biomes());
+        }
+        var visual = new CompoundTag();
+        visual.put("blockEntities", data.blockEntities());
+        visual.put("items", data.items());
+        visual.put("boats", data.boats());
+        var result = new SnapshotRegion(destination, destination.dimension(), destination.corner(), data.minSectionY(),
+                data.maxSectionY(), columns, states, biomes,
+                SnapshotDecor.read(visual, data.minSectionY(), data.maxSectionY(), columns),
+                data.atmosphere(), data.lighting());
+        result.validateDestinationOpening();
+        return result;
+    }
+
+    private void validateDestinationOpening() throws IOException {
         // Detect a missing/invalid destination portal rather than reading an unlinked scene.
         BlockPos p = destination.corner();
         for (int row = 0; row < destination.height(); row++) {
             for (int col = 0; col < destination.width(); col++) {
                 BlockPos block = p.offset(destination.axis() == Direction.Axis.X ? col : 0,
                         row, destination.axis() == Direction.Axis.Z ? col : 0);
-                if (result.blockState(block).filter(s -> s.is(Blocks.NETHER_PORTAL)
+                if (blockState(block).filter(s -> s.is(Blocks.NETHER_PORTAL)
                         && s.getValue(net.minecraft.world.level.block.NetherPortalBlock.AXIS) == destination.axis()).isEmpty()) {
                     throw new IOException("Destination opening is incomplete in the saved snapshot");
                 }
             }
         }
-        return result;
     }
 
     static EndArrival readEnd(Path file, EndPortalPatch expectedViewer,

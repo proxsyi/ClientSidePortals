@@ -104,6 +104,7 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             long before = context.computeOnClient(client -> PreviewSession.frameCount());
             server.runCommand("execute in minecraft:the_nether run tp @a " + (netherX + 1.0) + " 49 -2.75 0 0");
             context.waitFor(client -> PreviewSession.isPreparedFor(client.level, nether)
+                    && PreviewSession.lastOverworldCompositeIncluded(net.minecraft.core.SectionPos.of(leaves))
                     && PreviewSession.frameCount() > before + 3 && client.player.getZ() < -2
                     && client.gui.screen() == null, 220);
             game.getConnection().waitForChunksRender();
@@ -141,8 +142,8 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
         if (context.computeOnClient(client -> PreviewSession.isSectionResident(highSection)))
             throw new AssertionError("Cold high-section test was already warmed before the tilt");
         long pending = context.computeOnClient(client -> PreviewSession.pendingCoverageFrameCount());
-        long[] observed = {-1};
-        boolean[] sawPendingAfterTilt = {false};
+        long coarseBefore = context.computeOnClient(client -> PreviewSession.coarseOverworldFrameCount());
+        long[] nativeAtTilt = {-1};
         double center = viewer.corner().getX() + 1.0;
         server.runCommand("execute in minecraft:the_nether run tp @a " + (center + 0.08) + " 49 -0.32 0 -57");
         context.waitFor(client -> {
@@ -150,18 +151,18 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
                     || Math.abs(client.player.getZ() + 0.32) > 0.05 || Math.abs(client.player.getXRot() + 57) > 0.5) {
                 return false;
             }
-            long frames = PreviewSession.frameCount();
-            if (observed[0] < 0) observed[0] = frames;
-            sawPendingAfterTilt[0] |= PreviewSession.pendingCoverageFrameCount() > pending;
-            if (frames > observed[0] && !PreviewSession.lastOverworldCompositeIncluded(highSection))
-                throw new AssertionError("A tilted Overworld preview submitted before its visible saved hillside was resident");
-            return frames > observed[0] && PreviewSession.lastOverworldCompositeIncluded(highSection);
+            long nativeFrames = PreviewSession.fineOverworldFrameCount();
+            if (nativeAtTilt[0] < 0) nativeAtTilt[0] = nativeFrames;
+            if (nativeFrames > nativeAtTilt[0] && !PreviewSession.lastOverworldCompositeIncluded(highSection))
+                throw new AssertionError("A tilted fine Overworld preview submitted before its visible saved hillside was resident");
+            return nativeFrames > nativeAtTilt[0] && PreviewSession.lastOverworldCompositeIncluded(highSection);
         }, 120);
-        if (!sawPendingAfterTilt[0])
-            throw new AssertionError("The cold tilt never exercised the Overworld coverage gate");
+        if (context.computeOnClient(client -> PreviewSession.pendingCoverageFrameCount()) <= pending
+                || context.computeOnClient(client -> PreviewSession.coarseOverworldFrameCount()) <= coarseBefore)
+            throw new AssertionError("The cold tilt did not retain actual coarse terrain while native sections loaded");
         PortalShowcaseCapture.still(context, "overworld-tilt-high-terrain-covered");
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Cold tilt toward saved high terrain withheld incomplete Overworld frames, then recovered with the high mesh on the same draw");
+                "Cold tilt kept the complete coarse Overworld visible, then showed the higher section on the first fine draw");
     }
 
     private static void verifyMovingOverworldAperture(ClientGameTestContext context, TestServerContext server,
@@ -210,8 +211,11 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
         context.runOnClient(client -> {
             if (PreviewSession.isSectionResident(hidden))
                 throw new AssertionError("Fixture unexpectedly meshed the north section behind the aperture");
-            if (PreviewSession.preparedNetherFrame(client, new NetherLanding(arrival, 180, 0)) != null)
-                throw new AssertionError("Full-screen arrival sampled a known incomplete Overworld view");
+            var landing = new NetherLanding(arrival, 180, 0);
+            if (PreviewSession.preparedNetherFrame(client, landing) != null)
+                throw new AssertionError("Full-screen arrival sampled a known incomplete fine Overworld view");
+            if (PreviewSession.preparedNetherFrame(client, landing, true) == null)
+                throw new AssertionError("Instant arrival could not hold the coherent coarse Overworld view");
         });
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Incomplete Overworld landing kept the native transition instead of freezing a missing terrain section");

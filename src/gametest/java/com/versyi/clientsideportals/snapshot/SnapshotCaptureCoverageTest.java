@@ -45,8 +45,37 @@ public final class SnapshotCaptureCoverageTest implements FabricClientGameTest {
                     throw new AssertionError("Capture budget did not keep nearest complete full-height column");
                 }
             });
+            // Build a real loaded opening, then mutate the world after copying its departure state.
+            var openingPos = new BlockPos(6, 300, 6);
+            var marker = new BlockPos(7, 300, 9);
+            server.runCommand("fill 5 299 6 8 303 6 minecraft:obsidian");
+            server.runCommand("fill 6 300 6 7 302 6 minecraft:air");
+            server.runCommand("setblock 6 300 6 minecraft:fire");
+            server.runCommand("setblock 7 300 9 minecraft:diamond_block");
+            context.waitFor(client -> PortalOpening.at(client.level, openingPos).isPresent()
+                    && client.level.getBlockState(marker).is(Blocks.DIAMOND_BLOCK), 120);
+            var earlier = context.computeOnClient(client -> departureRegion(client, openingPos));
+            server.runCommand("setblock 7 300 9 minecraft:gold_block");
+            context.waitFor(client -> client.level.getBlockState(marker).is(Blocks.GOLD_BLOCK), 120);
+            var latest = context.computeOnClient(client -> departureRegion(client, openingPos));
+            if (earlier.blockState(marker).filter(s -> s.is(Blocks.DIAMOND_BLOCK)).isEmpty()
+                    || latest.blockState(marker).filter(s -> s.is(Blocks.GOLD_BLOCK)).isEmpty()) {
+                throw new AssertionError("Confirmed departure did not retain its exact copied blocks");
+            }
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Confirmed departure provides its exact block change to the reverse view without disk I/O");
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Portal snapshot retained build-height extremes within radius and complete nearest columns under budget");
+        }
+    }
+
+    private static SnapshotRegion departureRegion(net.minecraft.client.Minecraft client, BlockPos portal) {
+        try {
+            var opening = PortalOpening.at(client.level, portal).orElseThrow();
+            var capture = NetherSnapshots.capture(client.level, new ChunkPos(0, 0), client.player.getEyePosition(), 0);
+            return SnapshotRegion.fromCapture(opening, capture);
+        } catch (java.io.IOException invalid) {
+            throw new AssertionError("Could not materialize the captured departure", invalid);
         }
     }
 

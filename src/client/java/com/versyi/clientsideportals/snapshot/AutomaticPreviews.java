@@ -38,6 +38,17 @@ final class AutomaticPreviews {
         thread.setDaemon(true);
         return thread;
     });
+    // Rapid returns must not queue behind a stale disk read or a previous large
+    // capture. At most one new capture can wait behind the worker.
+    private static final java.util.concurrent.ExecutorService CAPTURE_WORKER =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(1), job -> {
+                Thread thread = new Thread(job, "Client Side Portals fresh capture");
+                thread.setDaemon(true);
+                return thread;
+            }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    private static FreshCapture fresh;
+    private static ReadyCapture ready;
     private static boolean enabled = true;
     private static boolean busy;
     private static CachedPortalRoute.Sighting<?> wanted;
@@ -54,6 +65,8 @@ final class AutomaticPreviews {
 
     static void enable(boolean on) {
         enabled = on;
+        fresh = null;
+        ready = null;
         wanted = null;
         wantedLevel = null;
         generation++;
@@ -67,15 +80,26 @@ final class AutomaticPreviews {
         if (level == null || scope == null || client.player == null) {
             wanted = null;
             wantedLevel = null;
+            fresh = null;
+            ready = null;
             return;
         }
+        if (ready != null && (ready.request().level() != level || !ready.request().scope().equals(scope))) ready = null;
+        if (fresh != null && (fresh.level() != level || !fresh.scope().equals(scope))) fresh = null;
         var next = sight(client, level);
         if (wantedLevel != level || !java.util.Objects.equals(wanted, next)) {
             wantedLevel = level;
             wanted = next;
             retryTick = tick;
         }
-        if (next == null || busy || tick < retryTick || next.active(level)) return;
+        if (ready != null && next != null && ready.request().viewer().equals(next.opening())) {
+            var captured = ready;
+            ready = null;
+            startFresh(client, captured);
+            return;
+        }
+        if (next == null || busy || tick < retryTick || next.active(level)
+                || (fresh != null && fresh.viewer().equals(next.opening()))) return;
         retryTick = tick + 60;
 
         var directory = scope.directory();
@@ -100,12 +124,57 @@ final class AutomaticPreviews {
             if (prepared == null) return;
             if (!next.equals(sight(client, level))) return;
             try {
-                prepared.start(client, level);
+                prepared.start(client, level, () -> enabled && generation == started && client.level == level);
             } catch (RuntimeException e) {
                 LOGGER.warn("Could not activate the cached portal preview", e);
             }
         }));
     }
+
+    /** Use the exact scene just left once the destination opening has been confirmed. */
+    static void publishCapture(PortalCacheScope scope, ClientLevel arrived, PortalOpening viewer,
+                               PortalOpening source, NetherSnapshots.Capture data) {
+        if (!enabled) return;
+        Minecraft client = Minecraft.getInstance();
+        long revision = ++generation; // A disk result started before this capture is stale.
+        var request = new FreshCapture(scope, arrived, viewer, revision);
+        fresh = request;
+        ready = null;
+        retryTick = 0;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return CachedPortalRoute.Nether.prepare(SnapshotRegion.fromCapture(source, data), viewer);
+            } catch (IOException | RuntimeException failure) {
+                throw new CompletionException(failure);
+            }
+        }, CAPTURE_WORKER).whenComplete((prepared, failure) -> client.execute(() -> {
+            if (fresh != request || generation != request.revision()) return;
+            fresh = null;
+            if (!enabled || client.level != arrived || !scope.equals(PortalCacheScope.current(client))) return;
+            if (failure != null) {
+                LOGGER.debug("Fresh crossing unavailable; falling back to the verified cache", failure);
+                return;
+            }
+            if (PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
+            var confirmed = new ReadyCapture(request, prepared);
+            var look = sight(client, arrived);
+            if (look != null && viewer.equals(look.opening())) startFresh(client, confirmed);
+            else ready = confirmed; // Looking away during preparation need not discard the freshly captured terrain.
+        }));
+    }
+
+    private static void startFresh(Minecraft client, ReadyCapture readyCapture) {
+        try {
+            var request = readyCapture.request();
+            readyCapture.prepared().start(client, request.level(),
+                    () -> enabled && generation == request.revision() && client.level == request.level());
+        } catch (RuntimeException ex) {
+            LOGGER.warn("Could not activate the fresh crossing preview", ex);
+        }
+    }
+
+    private record ReadyCapture(FreshCapture request, CachedPortalRoute.Activation prepared) {}
+    private record FreshCapture(PortalCacheScope scope, ClientLevel level, PortalOpening viewer, long revision) {}
 
     private static CachedPortalRoute.Sighting<?> sight(Minecraft client, ClientLevel level) {
         var camera = client.gameRenderer.mainCamera();

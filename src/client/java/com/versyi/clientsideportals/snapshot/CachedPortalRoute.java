@@ -33,7 +33,11 @@ interface CachedPortalRoute<P> {
     @FunctionalInterface
     interface Activation {
         /** Client thread: recheck scene and sighting before activation. */
-        void start(Minecraft client, ClientLevel level);
+        void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent);
+
+        default void start(Minecraft client, ClientLevel level) {
+            start(client, level, () -> client.level == level);
+        }
     }
 
     record Sighting<P>(CachedPortalRoute<P> route, P opening) {
@@ -59,13 +63,27 @@ interface CachedPortalRoute<P> {
                                              Codec<PalettedContainer<BlockState>> codec) throws IOException {
             Path file = NetherSnapshots.fileFor(directory, opening);
             if (!Files.isRegularFile(file)) return null;
-            SnapshotRegion region = SnapshotRegion.read(file, opening, codec);
+            return prepare(SnapshotRegion.read(file, opening, codec), opening);
+        }
+
+        static Activation prepare(SnapshotRegion region, PortalOpening opening) {
             PortalOpening target = region.destination();
+            if (target.dimension().equals("minecraft:overworld")) {
+                var coarse = CoarseOverworldTerrain.prepare(region);
+                return (client, level, stillCurrent) -> {
+                    if (stillCurrent.getAsBoolean())
+                        PreviewMeshProbe.startOverworldPreview(client, level, opening, region, coarse, stillCurrent);
+                };
+            }
             var light = SnapshotBlockLight.rebuild(region);
-            return (client, level) -> PreviewMeshProbe.compileWithSprites(client, level, region, light, mesh -> {
-                PreviewSession.start(level, opening, target, mesh);
-                PreviewSession.queueNearby(client, region, light);
-            });
+            return (client, level, stillCurrent) -> {
+                if (!stillCurrent.getAsBoolean()) return;
+                PreviewMeshProbe.compileWithSprites(client, level, region, light, mesh -> {
+                    if (!stillCurrent.getAsBoolean()) return;
+                    PreviewSession.start(level, opening, target, mesh);
+                    PreviewSession.queueNearby(client, region, light);
+                });
+            };
         }
     }
 
@@ -87,7 +105,9 @@ interface CachedPortalRoute<P> {
             if (!Files.isRegularFile(file)) return null;
             var arrival = SnapshotRegion.readEnd(file, opening, codec);
             var light = SnapshotBlockLight.rebuild(arrival.region());
-            return (client, level) -> PreviewSession.startEnd(client, level, opening, arrival, light);
+            return (client, level, stillCurrent) -> {
+                if (stillCurrent.getAsBoolean()) PreviewSession.startEnd(client, level, opening, arrival, light);
+            };
         }
     }
 }

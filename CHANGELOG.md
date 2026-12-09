@@ -24,5 +24,8 @@
 - Avoid holding an incomplete cached full-screen image on an Overworld portal arrival.
 - Keep incomplete saved Overworld terrain out of portal composites, including after a camera turn.
 - Cover the thin near-plane gap inside a lit Nether opening without expanding the portal footprint.
-- In local singleplayer Creative, reveal the Overworld only after the nearby native terrain has had time to settle, without delaying the actual transfer or player input.
+- Keep a coherent saved Overworld view visible while preparing detail, without adding fog.
+- Bridge matching obsidian frames with native inner-face textures without widening the portal view.
+- Hold the arrival preview during confirmed instant local transfers and blend into the live view; reserve the pixel breakaway for timed transfers.
+- Prepare the return preview from the scene just left, without waiting on disk or reusing an obsolete saved view.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

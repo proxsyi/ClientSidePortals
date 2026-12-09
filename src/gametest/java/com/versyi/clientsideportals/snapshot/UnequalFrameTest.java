@@ -46,6 +46,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             var server = game.getServer();
             game.getConnection().waitForChunksRender();
             verifySeamPixels(context);
+            verifyMatchingFrameBridge(context);
             server.runCommand("execute in minecraft:the_nether run forceload add 0 0");
             context.waitTicks(32);
             server.runCommand("fill -6 81 -9 13 89 8 minecraft:air");
@@ -402,6 +403,57 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Actual {} unequal portal changed {} center pixels in its own {}x{} opening",
                 name, changed, viewer.width(), viewer.height());
+    }
+
+    private static void verifyMatchingFrameBridge(ClientGameTestContext context) {
+        var opening = new PortalOpening("minecraft:the_nether", BlockPos.ZERO, Direction.Axis.X, 2, 3);
+        var reflected = new PortalOpening("minecraft:the_nether", BlockPos.ZERO, Direction.Axis.Z, 2, 3);
+        if (PortalFrameCaps.innerDirection(opening, new BlockPos(0, -1, 0)) != Direction.UP
+                || PortalFrameCaps.innerDirection(opening, new BlockPos(-1, 0, 0)) != Direction.EAST
+                || PortalFrameCaps.innerDirection(reflected, new BlockPos(0, 0, 2)) != Direction.NORTH
+                || PortalFrameCaps.innerDirection(opening, new BlockPos(0, 3, 0)) != Direction.DOWN
+                || PortalFrameCaps.innerDirection(opening, new BlockPos(-1, -1, 0)) != null
+                || PortalFrameCaps.innerDirection(opening, new BlockPos(0, -1, 1)) != null)
+            throw new AssertionError("The joining strip must follow only the existing opening's inner frame faces");
+        var strip = PortalFrameCaps.bridgeDepth(1, 0.126f, 0.001f);
+        var reverse = PortalFrameCaps.bridgeDepth(-1, 0.126f, 0.001f);
+        if (Math.abs(strip.minDepth() + reverse.maxDepth() - 1) > 0.00001f
+                || Math.abs(strip.maxDepth() + reverse.minDepth() - 1) > 0.00001f)
+            throw new AssertionError("The center joint should be symmetric in both crossing directions");
+        var result = new CompletableFuture<Integer>();
+        context.runOnClient(client -> {
+            var target = new PreviewTarget(256, 144);
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            // Looking down at the floor from the entrance puts the strip below the aperture.
+            var eye = new Vec3(1, 2, -3);
+            var projection = new Matrix4f().perspective((float) Math.toRadians(46), 256f / 144, 32, 0.05f, true)
+                    .lookAt(1, 2, -3, 1, 0.5f, 0.5f, 0, 1, 0);
+            var faces = java.util.List.of(
+                    new PortalFrameCaps.InnerFace(new BlockPos(0, -1, 0), Direction.UP, 13, 0),
+                    new PortalFrameCaps.InnerFace(new BlockPos(1, -1, 0), Direction.UP, 13, 0));
+            var bridge = PortalFrameCaps.bridge(client, encoder, opening, faces, Vec3.ZERO, strip);
+            if (bridge == null || !bridge.frameBridge()) throw new AssertionError("No matching frame terrain was built");
+            target.drawUploaded(client, encoder, java.util.List.of(bridge), projection,
+                    new Vector4f(0, 0, 1, -0.501f), eye);
+            encoder.submit();
+            Screenshot.takeScreenshot(target.target(), image -> {
+                try (image) {
+                    int background = image.getPixel(0, 0);
+                    int changed = 0;
+                    for (int y = 0; y < image.getHeight(); y++)
+                        for (int x = 0; x < image.getWidth(); x++)
+                            if (image.getPixel(x, y) != background) changed++;
+                    if (image.getPixel(128, 72) != background || image.getPixel(248, 130) != background) changed = -1;
+                    result.complete(changed);
+                } finally {
+                    target.close();
+                }
+            });
+        });
+        context.waitFor(client -> result.isDone(), 100);
+        if (result.join() < 70 || result.join() > 3_000)
+            throw new AssertionError("The native join should draw a narrow textured region, not cover the opening: " + result.join());
+        LoggerFactory.getLogger("client_side_portals_test").info("Matching obsidian joint rendered {} native terrain pixels", result.join());
     }
 
     private static void verifySeamPixels(ClientGameTestContext context) {

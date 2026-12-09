@@ -60,6 +60,8 @@ final class PreviewSession {
     private static long candidateChecks;
     private static long sourceSideFrames;
     private static long pendingCoverageFrames;
+    private static long coarseOverworldFrames;
+    private static long fineOverworldFrames;
 
     static void register() {
         NativePreviewProps.register();
@@ -84,8 +86,12 @@ final class PreviewSession {
                     session.buildNext();
                 } catch (RuntimeException failure) {
                     LoggerFactory.getLogger("client_side_portals").warn("Preview extension disabled after mesh failure", failure);
-                    if (session.overworldView) stop(); // Failed builds must not certify partial Overworld terrain.
-                    else session.finishPlan();
+                    if (session.overworldView && session.coarse == null) stop();
+                    else {
+                        // Keep the coherent fallback if the optional finer detail fails.
+                        session.awaitingFine = session.coarse != null;
+                        session.finishPlan();
+                    }
                 }
             }
         });
@@ -102,6 +108,34 @@ final class PreviewSession {
             next.close();
             throw e;
         }
+    }
+
+    static java.util.function.Consumer<SnapshotBlockLight> startCoarseOverworld(
+            Minecraft client, ClientLevel level, PortalOpening viewer, SnapshotRegion region,
+            CoarseOverworldTerrain.Prepared prepared) {
+        var next = new Active(level, viewer, region.destination(), null, null);
+        try {
+            next.coarse = CoarseOverworldTerrain.upload(client, prepared);
+            if (next.coarse.layers().isEmpty()) {
+                next.coarse.close();
+                next.coarse = null;
+            }
+            next.configureSnapshot(client, region);
+            next.awaitingFine = true;
+            stop();
+            active = next;
+        } catch (RuntimeException problem) {
+            next.close();
+            throw problem;
+        }
+        return light -> {
+            // Crossings and newly committed captures replace the entire route; a
+            // late completion for an earlier snapshot may never take it back.
+            if (active != next || client.level != level) return;
+            PreviewMeshProbe.compileWithSprites(client, level, region, light, mesh -> next.append(next.anchor, mesh));
+            queueNearby(client, region, light);
+            next.awaitingFine = false;
+        };
     }
 
     static void startEnd(Minecraft client, ClientLevel level, EndPortalPatch opening, SnapshotRegion.EndArrival arrival,
@@ -125,21 +159,11 @@ final class PreviewSession {
         Active session = active;
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
-        session.atmosphere = region.atmosphere();
-        session.netherFog = SnapshotNetherFog.create(session.level, region);
-        session.lighting = region.lighting();
-        session.overworldEnvironment = region.destinationDimension().equals("minecraft:overworld")
-                ? new LocalOverworldEnvironment(region) : null;
-        if (session.overworldEnvironment != null) {
-            var center = session.destination != null ? NetherViewTransform.center(session.destination)
-                    : session.endArrival.position().add(0, 1.6, 0);
-            // Start the initial destination-clock read while geometry is warming.
-            session.overworldEnvironment.observe(client, center, System.nanoTime());
+        session.configureSnapshot(client, region);
+        if (session.destination != null && !session.unequal()) {
+            session.frameInnerFaces = PortalFrameCaps.innerFaces(session.destination, session.frameCaps, light);
+            session.terrainCache.invalidate();
         }
-        session.decor = region.decor();
-        session.historicalProps = session.decor.historical();
-        session.chests = PreviewChests.capture(region);
-        if (session.destination != null) session.frameCaps = PortalFrameCaps.capture(region, session.destination);
         SectionPos root = session.anchor;
         // Keep candidates for the entire capture, not a nearest-N slice. Geometry is compiled
         // only when it is relevant to the aperture (or its hidden look-ahead margin).
@@ -156,7 +180,7 @@ final class PreviewSession {
     static boolean hidePortalOutline(BlockPos selected) {
         Active current = active;
         return current != null && current.viewer != null && current.viewer.contains(selected) && current.hasTerrain()
-                && (current.overworldView ? current.lastOverworldComplete
+                && (current.overworldView ? current.coarse != null || current.lastOverworldComplete
                         : current.plan == null || current.firstViewShown || current.coverageLimited)
                 && current.level.getBlockState(selected).is(Blocks.NETHER_PORTAL)
                 && (current.lastTraversal == null || current.lastTraversal.reveal() < 1);
@@ -189,6 +213,11 @@ final class PreviewSession {
     }
 
     static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
+        return preparedNetherFrame(client, landing, false);
+    }
+
+    static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing,
+                                                                      boolean allowCoarse) {
         Active current = active;
         if (current == null || current.level != client.level || current.viewer == null || current.target == null
                 || current.lastProjection == null || landing == null || client.player == null
@@ -209,9 +238,14 @@ final class PreviewSession {
         // The landing camera can see uncached sides of the opening, particularly
         // when facing back out of the Nether. Do not freeze a partially populated
         // Overworld frame; the existing transition veil remains safe without it.
-        if (current.destination.dimension().equals("minecraft:overworld")
-                && !current.hasLandingForeground(clip, bounds, eye, distance, plane)) return null;
-        var layers = current.select(clip, bounds, eye, distance, plane);
+        boolean fineForeground = !current.overworldView || !current.awaitingFine
+                && current.hasLandingForeground(clip, bounds, eye, distance, plane);
+        List<PreviewTarget.Layer> layers = fineForeground
+                ? current.select(clip, bounds, eye, distance, plane) : List.of();
+        if (layers.isEmpty() && allowCoarse && current.coarse != null
+                && current.hasCoarseLandingCoverage(landing.position(), landing.yaw())) {
+            layers = current.coarse.layers();
+        }
         if (layers.isEmpty()) return null;
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -256,6 +290,8 @@ final class PreviewSession {
     static long candidateCheckCount() { return candidateChecks; }
     static long sourceSideFrameCount() { return sourceSideFrames; }
     static long pendingCoverageFrameCount() { return pendingCoverageFrames; }
+    static long coarseOverworldFrameCount() { return coarseOverworldFrames; }
+    static long fineOverworldFrameCount() { return fineOverworldFrames; }
 
     static boolean lastOverworldCompositeIncluded(SectionPos section) {
         return active != null && active.lastOverworldSections.contains(section);
@@ -320,6 +356,10 @@ final class PreviewSession {
             session.traversal.reset();
         session.lastNetherCamera = position;
         var crossing = session.traversal.sample(signed, withinOpening(local, position));
+        if (crossing.entrySide() != 0 && crossing.reveal() > 0
+                && com.versyi.clientsideportals.transition.LocalPortalCommit.instantPending(Minecraft.getInstance())) {
+            crossing = new ApertureTraversal.Sample(crossing.entrySide(), 0);
+        }
         session.lastTraversal = crossing;
         if (crossing.entrySide() == 0 || crossing.reveal() >= 1) return;
         var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
@@ -374,7 +414,8 @@ final class PreviewSession {
             if ((layers.isEmpty() && !session.hasTerrain()) || !session.readyToComposite()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points);
+            var coherentLayers = session.drawingCoarse ? session.coarse.layers() : layers;
+            session.terrain(Minecraft.getInstance(), encoder, coherentLayers, clip, plane, localEye, common, points);
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal());
             if (session.unequal())
                 PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
@@ -388,7 +429,15 @@ final class PreviewSession {
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
-            if (session.overworldView) session.lastOverworldSections = session.selectedOverworldSections;
+            if (session.overworldView) {
+                if (session.drawingCoarse) {
+                    coarseOverworldFrames++;
+                    session.lastOverworldSections = Set.of();
+                } else {
+                    fineOverworldFrames++;
+                    session.lastOverworldSections = session.selectedOverworldSections;
+                }
+            }
             frames++;
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("Preview prototype disabled after render error", failure);
@@ -555,6 +604,9 @@ final class PreviewSession {
         long verifiedCoverageRevision = -1;
         Selection verifiedCoverageView;
         boolean lastOverworldComplete;
+        CoarseOverworldTerrain.Uploaded coarse;
+        boolean awaitingFine;
+        boolean drawingCoarse;
         Set<SectionPos> selectedOverworldSections = Set.of();
         Set<SectionPos> lastOverworldSections = Set.of();
         Selection view;
@@ -587,6 +639,7 @@ final class PreviewSession {
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
+        SnapshotRegion snapshotForDisplay;
         SnapshotNetherFog netherFog;
         int lastTerrainRenderDistance = -1;
         SnapshotLighting lighting;
@@ -600,6 +653,7 @@ final class PreviewSession {
         SnapshotDecor decor = SnapshotDecor.EMPTY;
         List<PreviewChests.Chest> chests = List.of();
         List<BlockPos> frameCaps = List.of();
+        List<PortalFrameCaps.InnerFace> frameInnerFaces = List.of();
         final TerrainFrameCache terrainCache = new TerrainFrameCache();
         final LocalPreviewProps localProps = new LocalPreviewProps();
         LocalPreviewProps.View historicalProps;
@@ -624,12 +678,33 @@ final class PreviewSession {
                     .reduce(AABB::minmax).orElseThrow();
         }
 
+        void configureSnapshot(Minecraft client, SnapshotRegion region) {
+            if (snapshotForDisplay == region) return;
+            snapshotForDisplay = region;
+            atmosphere = region.atmosphere();
+            netherFog = SnapshotNetherFog.create(level, region);
+            lighting = region.lighting();
+            overworldEnvironment = region.destinationDimension().equals("minecraft:overworld")
+                    ? new LocalOverworldEnvironment(region) : null;
+            if (overworldEnvironment != null) {
+                var center = destination != null ? NetherViewTransform.center(destination)
+                        : endArrival.position().add(0, 1.6, 0);
+                // Start the initial destination-clock read while geometry is warming.
+                overworldEnvironment.observe(client, center, System.nanoTime());
+            }
+            decor = region.decor();
+            historicalProps = decor.historical();
+            chests = PreviewChests.capture(region);
+            if (destination != null) frameCaps = PortalFrameCaps.capture(region, destination);
+            models = client.getModelManager().getBlockStateModelSet();
+        }
+
         boolean unequal() {
             return viewer != null && (viewer.width() != destination.width() || viewer.height() != destination.height());
         }
 
         boolean hasTerrain() {
-            return resident.values().stream().anyMatch(section -> !section.layers.isEmpty());
+            return coarse != null || resident.values().stream().anyMatch(section -> !section.layers.isEmpty());
         }
 
         void append(SectionPos section, PreviewAnimatedSprites.Compiled compiled) {
@@ -756,6 +831,24 @@ final class PreviewSession {
             warmExhausted = false;
         }
 
+        private boolean hasCoarseLandingCoverage(Vec3 position, float yaw) {
+            if (snapshotForDisplay == null || position.y < snapshotForDisplay.minBlockY()
+                    || position.y >= snapshotForDisplay.minBlockY() + snapshotForDisplay.height()) return false;
+            Vec3 forward = Vec3.directionFromRotation(0, yaw);
+            Vec3 right = new Vec3(-forward.z, 0, forward.x);
+            // The already displayed fallback is a real capture, but never show
+            // it full-screen if this landing faces outside saved near columns.
+            Set<Long> columns = snapshotForDisplay.columns();
+            for (int z = 0; z <= 8; z += 4) {
+                for (int x = -3; x <= 3; x += 3) {
+                    var sample = position.add(forward.scale(z)).add(right.scale(x));
+                    int sx = SectionPos.posToSectionCoord(sample.x), sz = SectionPos.posToSectionCoord(sample.z);
+                    if (!columns.contains(net.minecraft.world.level.ChunkPos.pack(sx, sz))) return false;
+                }
+            }
+            return true;
+        }
+
         private boolean hasLandingForeground(Matrix4f clip, ApertureSectionCull.Bounds bounds, Vec3 eye,
                                              int distance, Vector4f exit) {
             if (plan == null) return true;
@@ -804,7 +897,14 @@ final class PreviewSession {
         }
 
         boolean readyToComposite() {
-            if (overworldView) return hasCompleteOverworldAperture();
+            if (overworldView) {
+                if (awaitingFine) {
+                    lastOverworldComplete = false;
+                    pendingCoverageFrames++;
+                } else hasCompleteOverworldAperture();
+                drawingCoarse = !lastOverworldComplete && coarse != null;
+                return drawingCoarse || lastOverworldComplete;
+            }
             if (firstViewShown || plan == null) return true;
             if (coverageLimited) {
                 firstViewShown = true;
@@ -1044,7 +1144,17 @@ final class PreviewSession {
             }
             long record = PreviewTiming.start();
             target.setLighting(drawLighting);
-            target.drawUploaded(client, encoder, layers, clip, plane, eye, window, drawAtmosphere);
+            List<PreviewTarget.Layer> drawLayers = layers;
+            if (!frameInnerFaces.isEmpty()) {
+                float travel = destination.axis() == Direction.Axis.X ? plane.z : plane.x;
+                var strip = PortalFrameCaps.bridgeDepth(travel, (float) (PORTAL_FACE + PORTAL_DEPTH_BIAS), 0.001f);
+                var bridge = PortalFrameCaps.bridge(client, encoder, destination, frameInnerFaces, sectionOrigin(anchor), strip);
+                if (bridge != null) {
+                    drawLayers = new ArrayList<>(layers);
+                    drawLayers.add(bridge);
+                }
+            }
+            target.drawUploaded(client, encoder, drawLayers, clip, plane, eye, window, drawAtmosphere);
             lastTerrainRenderDistance = renderDistance;
             lastDrawnAtmosphere = drawAtmosphere;
             lastDrawnLighting = drawLighting;
@@ -1055,13 +1165,13 @@ final class PreviewSession {
             lastTargetProps = props;
             lastPropsDrawNanos = now;
             PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
-            if (destination != null) {
-                // Fill the cut face at the paired frame, not the live scene or an arbitrary block.
-                double edgeOffset = (plane.x + plane.z) * (unequal() ? 0.173 : 0.003);
+            if (destination != null && unequal()) {
+                // A size mismatch still exposes the cross-section of the other frame.
+                double edgeOffset = (plane.x + plane.z) * 0.173;
                 Vec3 localOrigin = sectionOrigin(anchor);
                 PortalFrameCaps.draw(client, encoder, target.target(), destination, frameCaps, localOrigin, clip, plane,
                         edgeOffset);
-                if (unequal()) PortalSeam.draw(encoder, target.target(), clip, destination, localOrigin,
+                PortalSeam.draw(encoder, target.target(), clip, destination, localOrigin,
                         edgeOffset - (plane.x + plane.z) * 0.002, 0, true);
             }
             if (movingProjectile) projectiles.draw(client, encoder, target.target(), sectionOrigin(anchor), eye,
@@ -1092,6 +1202,7 @@ final class PreviewSession {
         @Override public void close() {
             finishPlan();
             resident.values().forEach(Resident::close);
+            if (coarse != null) coarse.close();
             if (target != null) target.close();
         }
     }

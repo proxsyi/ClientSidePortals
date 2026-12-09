@@ -39,21 +39,17 @@ public final class PreviewMeshProbe {
                 .filter(portal -> PreviewSession.isPreparedFor(client.level, portal)).isPresent();
     }
 
-    public static boolean localCreativeNetherReturn(Minecraft client, ClientLevel destination) {
-        var server = client.getSingleplayerServer();
-        return server != null && !server.isPublished() && client.level != null && client.player != null
-                && client.player.isCreative() && !client.player.isSpectator()
-                && client.level.dimension().equals(net.minecraft.world.level.Level.NETHER)
-                && destination != null && destination.dimension().equals(net.minecraft.world.level.Level.OVERWORLD)
-                && PortalOpening.nearPlayer(client.level, client.player.getBoundingBox(), 0.35).isPresent();
-    }
-
     public static NetherLanding predictedNetherLanding(Minecraft client) {
         return PreviewSession.predictedNetherLanding(client);
     }
 
     public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
         return PreviewSession.preparedNetherFrame(client, landing);
+    }
+
+    public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing,
+                                                                               boolean allowCoarse) {
+        return PreviewSession.preparedNetherFrame(client, landing, allowCoarse);
     }
 
     public static void register() {
@@ -142,6 +138,37 @@ public final class PreviewMeshProbe {
             }
         }));
         return 1;
+    }
+
+    // Retain only the running task and the latest waiting capture. Rapidly
+    // switching visible portals cannot queue or retain an unbounded history.
+    private static final java.util.concurrent.ExecutorService RELIGHT =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(1), work -> {
+                        var thread = new Thread(work, "Client Side Portals native detail");
+                        thread.setDaemon(true);
+                        return thread;
+                    }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+
+    static void startOverworldPreview(Minecraft client, ClientLevel level, PortalOpening viewer, SnapshotRegion region,
+                                      CoarseOverworldTerrain.Prepared prepared,
+                                      java.util.function.BooleanSupplier stillCurrent) {
+        var install = PreviewSession.startCoarseOverworld(client, level, viewer, region, prepared);
+        // Coarse terrain is already available here. Rebuilding native light across
+        // the capture cannot put the first world frame behind the fine mesh work.
+        CompletableFuture.supplyAsync(() -> SnapshotBlockLight.rebuild(region), RELIGHT)
+                .whenComplete((light, failure) -> client.execute(() -> {
+                    if (failure != null) {
+                        LOGGER.warn("Detached native light unavailable; retaining coarse terrain", failure);
+                        return;
+                    }
+                    if (!stillCurrent.getAsBoolean()) return;
+                    try {
+                        install.accept(light);
+                    } catch (RuntimeException problem) {
+                        LOGGER.warn("Detached native detail unavailable; retaining coarse terrain", problem);
+                    }
+                }));
     }
 
     static MeshStats compile(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light) {

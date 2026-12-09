@@ -167,8 +167,11 @@ final class PreviewTarget implements AutoCloseable {
                     Layer layer = order.get(i);
                     int offset = i * stride;
                     transform.set(clip).translate(layer.x(), layer.y(), layer.z()).get(offset, uniforms.data());
-                    shiftedPlane.set(exitPlane);
-                    shiftedPlane.w += exitPlane.x * layer.x() + exitPlane.y * layer.y() + exitPlane.z * layer.z();
+                    if (layer.frameBridge()) shiftedPlane.set(0, 0, 0, 1);
+                    else {
+                        shiftedPlane.set(exitPlane);
+                        shiftedPlane.w += exitPlane.x * layer.x() + exitPlane.y * layer.y() + exitPlane.z * layer.z();
+                    }
                     shiftedPlane.get(offset + 64, uniforms.data());
                     var fog = atmosphere.fogColor();
                     float renderEnd = atmosphere == SnapshotAtmosphere.NEUTRAL ? 8192
@@ -217,7 +220,12 @@ final class PreviewTarget implements AutoCloseable {
         }
     }
 
-    record Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort) {
+    record Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort,
+                 boolean frameBridge) {
+        Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort) {
+            this(vertices, indices, x, y, z, sort, false);
+        }
+
         Layer(GpuBufferSlice vertices, int indices) {
             this(vertices, indices, 0, 0, 0, null);
         }
