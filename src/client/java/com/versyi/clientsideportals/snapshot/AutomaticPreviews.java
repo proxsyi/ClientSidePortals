@@ -17,8 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
@@ -27,7 +25,7 @@ import java.util.concurrent.Executors;
 final class AutomaticPreviews {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
     private static final double DISTANCE = 20;
-    private static final Sighting OCCLUDED = new Sighting(null);
+    private static final RayHit OCCLUDED = new RayHit(null, null);
     private static final float[][] SAMPLES = {
             {0, 0}, {-0.4f, 0}, {0.4f, 0}, {0, -0.4f}, {0, 0.4f},
             {-0.4f, -0.4f}, {-0.4f, 0.4f}, {0.4f, -0.4f}, {0.4f, 0.4f},
@@ -41,7 +39,8 @@ final class AutomaticPreviews {
     });
     private static boolean enabled = true;
     private static boolean busy;
-    private static Request wanted;
+    private static CachedPortalRoute.Sighting<?> wanted;
+    private static ClientLevel wantedLevel;
     private static long tick;
     private static long retryTick;
     private static long generation;
@@ -55,6 +54,7 @@ final class AutomaticPreviews {
     static void enable(boolean on) {
         enabled = on;
         wanted = null;
+        wantedLevel = null;
         generation++;
         retryTick = 0;
     }
@@ -65,34 +65,26 @@ final class AutomaticPreviews {
         var scope = PortalCacheScope.current(client);
         if (level == null || scope == null || client.player == null) {
             wanted = null;
+            wantedLevel = null;
             return;
         }
         var next = sight(client, level);
-        if (!java.util.Objects.equals(wanted, next)) {
+        if (wantedLevel != level || !java.util.Objects.equals(wanted, next)) {
+            wantedLevel = level;
             wanted = next;
             retryTick = tick;
         }
-        if (next == null || busy || tick < retryTick || next.active()) return;
+        if (next == null || busy || tick < retryTick || next.active(level)) return;
         retryTick = tick + 60;
 
-        Path directory = scope.directory();
-        Path file = next.end != null ? NetherSnapshots.fileFor(directory.resolve("end-routes"), next.end.key())
-                : NetherSnapshots.fileFor(directory, next.nether);
+        var directory = scope.directory();
         var paletteCodec = PalettedContainer.codecRW(BlockState.CODEC,
                 Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
         long started = generation;
         busy = true;
         CompletableFuture.supplyAsync(() -> {
-            if (!Files.isRegularFile(file)) return null;
             try {
-                if (next.end != null) {
-                    var arrival = SnapshotRegion.readEnd(file, next.end, paletteCodec);
-                    return new Prepared(arrival.region(), SnapshotBlockLight.rebuild(arrival.region()), arrival);
-                }
-                SnapshotRegion region = SnapshotRegion.read(file, next.nether, paletteCodec);
-                PortalOpening target = region.destination();
-                if (next.nether.width() != target.width() || next.nether.height() != target.height()) return null;
-                return new Prepared(region, SnapshotBlockLight.rebuild(region), null);
+                return next.prepare(directory, paletteCodec);
             } catch (IOException | RuntimeException e) {
                 throw new CompletionException(e);
             }
@@ -107,21 +99,14 @@ final class AutomaticPreviews {
             if (prepared == null) return;
             if (!next.equals(sight(client, level))) return;
             try {
-                if (prepared.arrival != null) {
-                    PreviewSession.startEnd(client, level, next.end, prepared.arrival, prepared.light);
-                    return;
-                }
-                PreviewMeshProbe.compile(client, level, prepared.region, prepared.light, mesh -> {
-                    PreviewSession.start(level, next.nether, prepared.region.destination(), mesh);
-                    PreviewSession.queueNearby(client, prepared.region, prepared.light);
-                });
+                prepared.start(client, level);
             } catch (RuntimeException e) {
                 LOGGER.warn("Could not activate the cached portal preview", e);
             }
         }));
     }
 
-    private static Request sight(Minecraft client, ClientLevel level) {
+    private static CachedPortalRoute.Sighting<?> sight(Minecraft client, ClientLevel level) {
         var camera = client.gameRenderer.mainCamera();
         if (camera == null) return null;
         Vec3 eye = camera.position();
@@ -130,33 +115,21 @@ final class AutomaticPreviews {
             var far = new Vector4f(sample[0], sample[1], 0.01f, 1f).mul(inverse);
             Vec3 direction = new Vec3(far.x, far.y, far.z).normalize();
             if (direction.lengthSqr() < 0.5 || !Double.isFinite(direction.lengthSqr())) continue;
-            Sighting result = BlockGetter.traverseBlocks(eye, eye.add(direction.scale(DISTANCE)), level,
+            RayHit result = BlockGetter.traverseBlocks(eye, eye.add(direction.scale(DISTANCE)), level,
                     (world, pos) -> {
                         if (!world.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return OCCLUDED;
                         var state = world.getBlockState(pos);
-                        if (state.is(Blocks.NETHER_PORTAL) || state.is(Blocks.END_PORTAL))
-                            return new Sighting(pos.immutable());
+                        for (var route : CachedPortalRoute.VANILLA)
+                            if (route.matches(state)) return new RayHit(route, pos.immutable());
                         return state.isSolidRender() ? OCCLUDED : null;
                     }, ignored -> OCCLUDED);
-            if (result.pos != null) {
-                if (level.getBlockState(result.pos).is(Blocks.END_PORTAL)) {
-                    var opening = EndPortalPatch.at(level, result.pos);
-                    if (opening.isPresent() && eye.y > EndViewTransform.center(opening.get()).y + 0.025)
-                        return new Request(level, null, opening.get());
-                } else {
-                    var opening = PortalOpening.at(level, result.pos);
-                    if (opening.isPresent()) return new Request(level, opening.get(), null);
-                }
+            if (result.route != null) {
+                var sighting = result.route.sight(level, result.pos, eye);
+                if (sighting.isPresent()) return sighting.get();
             }
         }
         return null;
     }
 
-    private record Sighting(BlockPos pos) {}
-    private record Request(ClientLevel level, PortalOpening nether, EndPortalPatch end) {
-        boolean active() {
-            return end != null ? PreviewSession.isActiveFor(level, end) : PreviewSession.isActiveFor(level, nether);
-        }
-    }
-    private record Prepared(SnapshotRegion region, SnapshotBlockLight light, SnapshotRegion.EndArrival arrival) {}
+    private record RayHit(CachedPortalRoute<?> route, BlockPos pos) {}
 }

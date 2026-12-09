@@ -1,0 +1,94 @@
+package com.versyi.clientsideportals.snapshot;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.phys.Vec3;
+import com.mojang.serialization.Codec;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+
+/** Internal extension point for confirmed portal types; detection, cache reads and drawing stay separate. */
+interface CachedPortalRoute<P> {
+    List<CachedPortalRoute<?>> VANILLA = List.of(new Nether(), new End());
+
+    boolean matches(BlockState block);
+    Optional<P> opening(ClientLevel level, BlockPos pos, Vec3 eye);
+    boolean active(ClientLevel level, P opening);
+
+    /** Worker thread: use only the confirmed opening, local cache and snapshot codec. */
+    Activation prepare(Path directory, P opening, Codec<PalettedContainer<BlockState>> codec) throws IOException;
+
+    default Optional<Sighting<P>> sight(ClientLevel level, BlockPos pos, Vec3 eye) {
+        return opening(level, pos, eye).map(opening -> new Sighting<>(this, opening));
+    }
+
+    @FunctionalInterface
+    interface Activation {
+        /** Client thread: recheck scene and sighting before activation. */
+        void start(Minecraft client, ClientLevel level);
+    }
+
+    record Sighting<P>(CachedPortalRoute<P> route, P opening) {
+        boolean active(ClientLevel level) { return route.active(level, opening); }
+
+        Activation prepare(Path directory, Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            return route.prepare(directory, opening, codec);
+        }
+    }
+
+    final class Nether implements CachedPortalRoute<PortalOpening> {
+        @Override public boolean matches(BlockState block) { return block.is(Blocks.NETHER_PORTAL); }
+
+        @Override public Optional<PortalOpening> opening(ClientLevel level, BlockPos pos, Vec3 eye) {
+            return PortalOpening.at(level, pos);
+        }
+
+        @Override public boolean active(ClientLevel level, PortalOpening opening) {
+            return PreviewSession.isActiveFor(level, opening);
+        }
+
+        @Override public Activation prepare(Path directory, PortalOpening opening,
+                                             Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            Path file = NetherSnapshots.fileFor(directory, opening);
+            if (!Files.isRegularFile(file)) return null;
+            SnapshotRegion region = SnapshotRegion.read(file, opening, codec);
+            PortalOpening target = region.destination();
+            if (opening.width() != target.width() || opening.height() != target.height()) return null;
+            var light = SnapshotBlockLight.rebuild(region);
+            return (client, level) -> PreviewMeshProbe.compile(client, level, region, light, mesh -> {
+                PreviewSession.start(level, opening, target, mesh);
+                PreviewSession.queueNearby(client, region, light);
+            });
+        }
+    }
+
+    final class End implements CachedPortalRoute<EndPortalPatch> {
+        @Override public boolean matches(BlockState block) { return block.is(Blocks.END_PORTAL); }
+
+        @Override public Optional<EndPortalPatch> opening(ClientLevel level, BlockPos pos, Vec3 eye) {
+            return EndPortalPatch.at(level, pos)
+                    .filter(opening -> eye.y > EndViewTransform.center(opening).y + 0.025);
+        }
+
+        @Override public boolean active(ClientLevel level, EndPortalPatch opening) {
+            return PreviewSession.isActiveFor(level, opening);
+        }
+
+        @Override public Activation prepare(Path directory, EndPortalPatch opening,
+                                             Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            Path file = NetherSnapshots.fileFor(directory.resolve("end-routes"), opening.key());
+            if (!Files.isRegularFile(file)) return null;
+            var arrival = SnapshotRegion.readEnd(file, opening, codec);
+            var light = SnapshotBlockLight.rebuild(arrival.region());
+            return (client, level) -> PreviewSession.startEnd(client, level, opening, arrival, light);
+        }
+    }
+}
