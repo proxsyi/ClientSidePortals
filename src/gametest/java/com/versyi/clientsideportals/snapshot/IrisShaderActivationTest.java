@@ -104,6 +104,64 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         });
     }
 
+    static void verifyShadowPreflight(ClientGameTestContext context, TestServerContext server,
+                                      PortalOpening opening) {
+        if (!Boolean.getBoolean("clientSidePortals.measureIrisShadowPreflight")) return;
+        var duringShadow = new java.util.concurrent.atomic.AtomicLong();
+        context.runOnClient(client -> {
+            try {
+                var api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+                var callback = Class.forName("net.irisshaders.iris.api.v0.IrisShadowRenderCallback");
+                Object observer = java.lang.reflect.Proxy.newProxyInstance(callback.getClassLoader(),
+                        new Class<?>[]{callback}, (proxy, method, arguments) -> {
+                            if ("renderShadow".equals(method.getName()) && IrisRenderBridge.hasPendingShadowPermit())
+                                duringShadow.incrementAndGet();
+                            return null;
+                        });
+                api.getMethod("registerShadowRenderCallback", callback).invoke(
+                        api.getMethod("getInstance").invoke(null), observer);
+            } catch (ReflectiveOperationException | LinkageError failure) {
+                throw new AssertionError("Iris shadow observation unavailable", failure);
+            }
+        });
+        var initial = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        context.waitFor(client -> IrisRenderBridge.preflightCounts().matched() >= initial.matched() + 8, 260);
+        var steady = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        long checked = steady.offered() - initial.offered();
+        long matched = steady.matched() - initial.matched();
+        if (duringShadow.get() < 8 || checked != matched || steady.missed() != initial.missed())
+            throw new AssertionError("A steady preflight diverged from actual composition: "
+                    + checked + " offered, " + matched + " matched, " + duringShadow.get() + " seen by Iris");
+        server.runCommand("tp @a 4.0 82 -6.0 180 -6");
+        context.waitFor(client -> Math.abs(client.player.getYRot()) > 175, 100);
+        var away = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        context.waitTicks(12);
+        var afterAway = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        if (afterAway.offered() != away.offered() || afterAway.denied() <= away.denied())
+            throw new AssertionError("Shadow preflight did not fail open after turning away");
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        try {
+            server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+            context.waitFor(client -> Math.abs(client.player.getYRot()) < 1, 100);
+            var noPreview = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+            context.waitTicks(12);
+            var stock = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+            if (stock.offered() != noPreview.offered() || stock.denied() <= noPreview.denied())
+                throw new AssertionError("Shadow preflight did not fail open without a preview");
+        } finally {
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+        }
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
+                && PreviewSession.hidePortalOutline(opening.corner()), 240);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Iris shadow preflight (observation only): {} matched from {} stationary permits; actual shadow observed {}; "
+                        + "turned-away and no-preview frames denied",
+                matched, checked, duringShadow.get());
+    }
+
     static void verifySildurStockShadow(ClientGameTestContext context, TestServerContext server,
                                         PortalOpening opening) {
         if (!Boolean.getBoolean("clientSidePortals.irisShadowDiagnostic")) return;

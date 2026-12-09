@@ -424,6 +424,40 @@ final class PreviewSession {
 
     static long worldFrameCount() { return worldFrames; }
 
+    // Phase one of the measurement only. A previous completed view supplies
+    // a reusable selection, never a permit: freshly match the real current
+    // camera and resident revision before Iris can replace it with the light camera.
+    static ShadowProof shadowPreflight(CameraRenderState camera) {
+        Active session = active;
+        var client = Minecraft.getInstance();
+        if (session == null || session.level != client.level || session.plan == null || session.viewer == null
+                || session.lastCompleteShadow == null || camera == null || !camera.initialized || camera.isPanoramicMode
+                || session.models != client.getModelManager().getBlockStateModelSet()
+                || session.cutoutLeaves != client.options.cutoutLeaves().get()
+                || session.ambientOcclusion != client.options.ambientOcclusion().get()
+                || !session.pendingNative.isEmpty()
+                || session.lastCompleteView != session.view || !stillLit(session)) return null;
+        var host = client.gameRenderer.mainRenderTarget();
+        if (host == null || !host.hasDepth() || host.getDepthTextureView() == null) return null;
+        var common = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
+        var current = ShadowProof.capture(session, camera, host, common, client.options.getEffectiveRenderDistance());
+        if (!current.equals(session.lastCompleteShadow)) return null;
+        for (SectionPos section : session.plan.candidates) {
+            if (!session.resident.containsKey(section) && session.view.includes(session.anchor, section, false)) return null;
+        }
+        return current;
+    }
+
+    record ShadowProof(Active session, Selection selection, long geometryRevision, RenderTarget host,
+                               int width, int height, Vec3 position, float yaw, float pitch, Matrix4f viewProjection,
+                               int distance) {
+        static ShadowProof capture(Active active, CameraRenderState camera, RenderTarget host, Matrix4f viewProjection,
+                                   int distance) {
+            return new ShadowProof(active, active.view, active.geometryRevision, host, host.width, host.height,
+                    camera.pos, camera.yRot, camera.xRot, new Matrix4f(viewProjection), distance);
+        }
+    }
+
     static void draw(CameraRenderState camera, RenderTarget host) {
         worldFrames++;
         Active session = active;
@@ -563,6 +597,14 @@ final class PreviewSession {
             session.establishedLive = true;
             session.lastNativeSections = session.selectedNativeSections;
             session.lastCompleteView = session.view;
+            if (IrisRenderBridge.measuring()) {
+                // Only a submitted, complete and non-crossing frame is evidence.
+                var fresh = crossing.reveal() == 0 && Math.abs(signed) >= 1.05
+                        ? ShadowProof.capture(session, camera, host, common, client.options.getEffectiveRenderDistance())
+                        : null;
+                IrisRenderBridge.shadowComposition(fresh);
+                session.lastCompleteShadow = fresh;
+            }
             if (session.overworldView) fineOverworldFrames++;
             frames++;
         } catch (RuntimeException failure) {
@@ -794,6 +836,7 @@ final class PreviewSession {
         boolean finishedNativePlan;
         Selection oppositeWarmView;
         Selection lastCompleteView;
+        ShadowProof lastCompleteShadow;
         Vec3 oppositeEye;
         long lastNearbyMotionNs;
         final Set<SectionPos> rejectedExact = new java.util.HashSet<>();
