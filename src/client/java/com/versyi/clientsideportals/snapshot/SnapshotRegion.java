@@ -10,6 +10,8 @@ import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.CardinalLighting;
+import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -42,10 +44,13 @@ final class SnapshotRegion {
     private final SnapshotDecor decor;
     private final SnapshotAtmosphere atmosphere;
     private final SnapshotLighting lighting;
+    private final boolean skyLight;
+    private final CardinalLighting.Type cardinalLight;
 
     private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
                            Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes, SnapshotDecor decor,
-                           SnapshotAtmosphere atmosphere, SnapshotLighting lighting) {
+                           SnapshotAtmosphere atmosphere, SnapshotLighting lighting, boolean skyLight,
+                           CardinalLighting.Type cardinalLight) {
         this.destination = destination;
         this.destinationDimension = dimension;
         this.destinationAnchor = anchor;
@@ -56,7 +61,9 @@ final class SnapshotRegion {
         this.biomes = Map.copyOf(biomes);
         this.decor = decor;
         this.atmosphere = atmosphere;
-        this.lighting = lighting;
+        this.lighting = java.util.Objects.requireNonNull(lighting);
+        this.skyLight = skyLight;
+        this.cardinalLight = java.util.Objects.requireNonNull(cardinalLight);
     }
 
     static SnapshotRegion read(Path file, PortalOpening expectedViewer,
@@ -96,7 +103,7 @@ final class SnapshotRegion {
         var result = new SnapshotRegion(destination, destination.dimension(), destination.corner(), data.minSectionY(),
                 data.maxSectionY(), columns, states, biomes,
                 SnapshotDecor.read(visual, data.minSectionY(), data.maxSectionY(), columns),
-                data.atmosphere(), data.lighting());
+                data.atmosphere(), data.lighting(), data.skyLight(), data.cardinalLight());
         result.validateDestinationOpening();
         return result;
     }
@@ -182,11 +189,21 @@ final class SnapshotRegion {
         if (!columns.contains(ChunkPos.pack(anchor.getX() >> 4, anchor.getZ() >> 4))) {
             throw new IOException("Snapshot omits the arrival chunk");
         }
+        var atmosphere = SnapshotAtmosphere.read(root.getCompoundOrEmpty("atmosphere"), dimension);
+        boolean skyLight = root.getBooleanOr("skyLight", atmosphere.skybox() == Skybox.OVERWORLD);
+        var cardinal = dimension.equals("minecraft:the_nether") ? CardinalLighting.Type.NETHER : CardinalLighting.Type.DEFAULT;
+        String savedCardinal = root.getStringOr("cardinalLight", "");
+        for (var type : CardinalLighting.Type.values()) {
+            if (type.getSerializedName().equals(savedCardinal)) cardinal = type;
+        }
         return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes,
-                SnapshotDecor.read(root, min, max, columns),
-                SnapshotAtmosphere.read(root.getCompoundOrEmpty("atmosphere"), dimension),
-                SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension));
+                SnapshotDecor.read(root, min, max, columns), atmosphere,
+                SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension, skyLight), skyLight, cardinal);
     }
+
+    boolean hasSkyLight() { return skyLight; }
+
+    CardinalLighting.Type cardinalLightType() { return cardinalLight; }
 
     SnapshotAtmosphere atmosphere() {
         return atmosphere;

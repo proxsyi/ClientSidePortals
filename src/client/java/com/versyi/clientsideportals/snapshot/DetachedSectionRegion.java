@@ -54,8 +54,7 @@ final class DetachedSectionRegion extends RenderSectionRegion {
 
     @Override
     public CardinalLighting cardinalLighting() {
-        return snapshot.destinationDimension().equals("minecraft:the_nether")
-                ? CardinalLighting.NETHER : CardinalLighting.DEFAULT;
+        return snapshot.cardinalLightType().get();
     }
 
     @Override

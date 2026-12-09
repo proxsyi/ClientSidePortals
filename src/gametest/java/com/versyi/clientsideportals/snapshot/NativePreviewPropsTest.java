@@ -37,6 +37,11 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
         var netherZero = new CompletableFuture<Sample>();
         var netherSky = new CompletableFuture<Sample>();
         var netherBlock = new CompletableFuture<Sample>();
+        var skyless = SnapshotLighting.read(new CompoundTag(), "test:skyless");
+        var skied = SnapshotLighting.read(new CompoundTag(), "test:with_sky", true);
+        var configured = SnapshotLighting.read(roundTripLighting(skied), "test:with_sky", true);
+        if (skyless.skyFactor() != 0 || skied.skyFactor() != 1.0f || configured.skyFactor() != 0.25f)
+            throw new AssertionError("Legacy custom destinations borrowed world lighting or ignored saved lighting");
         var legacy = SnapshotLighting.read(new CompoundTag(), "minecraft:the_nether");
         var roundTrip = SnapshotLighting.read(legacy.toTag(), "minecraft:the_nether");
         if (!legacy.equals(roundTrip) || roundTrip.skyFactor() != 0 || roundTrip.ambientColor().x() <= 0)
@@ -102,6 +107,12 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
                         + "boat RGB sum bright={} dark={} block-only={} sky-only={}; Nether face light and yaw changed",
                 first.itemPixels, next.itemPixels, first.boatPixels, first.boatRgb, shadowed.boatRgb,
                 torch.boatRgb, daylight.boatRgb);
+    }
+
+    private static CompoundTag roundTripLighting(SnapshotLighting source) {
+        var tag = source.toTag();
+        tag.putFloat("skyFactor", 0.25f);
+        return tag;
     }
 
     private static void capture(Minecraft client, float age, Vector4f plane, int boatLight, float boatYaw,

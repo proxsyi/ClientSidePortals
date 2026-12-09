@@ -6,6 +6,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.attribute.EnvironmentAttributeProbe;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
@@ -28,19 +29,24 @@ record SnapshotLighting(float skyFactor, Vector3fc blockTint, Vector3fc skyColor
     }
 
     static SnapshotLighting read(CompoundTag tag, String dimension) {
+        return read(tag, dimension, SnapshotAtmosphere.legacy(dimension).skybox() == Skybox.OVERWORLD);
+    }
+
+    static SnapshotLighting read(CompoundTag tag, String dimension, boolean skyLight) {
         var nether = dimension.equals("minecraft:the_nether");
         var end = dimension.equals("minecraft:the_end");
         var overworld = dimension.equals("minecraft:overworld");
-        if (tag.isEmpty() && !nether && !end && !overworld) return null;
         // Legacy Overworld snapshots use a fixed daylight fallback, never the source dimension.
         // Old Nether and End snapshots can use their built-in 26.3 light attributes.
+        // For other dimensions, use the saved skybox as a conservative default.
+        // Missing metadata must never select the current world's lightmap.
         var block = EnvironmentAttributes.BLOCK_LIGHT_TINT.defaultValue();
         var sky = nether ? ARGB.vector3fFromRGB24(0x7a7aff)
                 : end ? ARGB.vector3fFromRGB24(0xac60cd) : EnvironmentAttributes.SKY_LIGHT_COLOR.defaultValue();
         var ambient = nether ? ARGB.vector3fFromRGB24(0x302821)
                 : end ? ARGB.vector3fFromRGB24(0x3f473f)
                 : overworld ? ARGB.vector3fFromRGB24(0x0a0a0a) : EnvironmentAttributes.AMBIENT_LIGHT_COLOR.defaultValue();
-        return new SnapshotLighting(bounded(tag, "skyFactor", nether || end ? 0 : 1, 4),
+        return new SnapshotLighting(bounded(tag, "skyFactor", skyLight ? 1 : 0, 4),
                 readColor(tag, "blockTint", block), readColor(tag, "skyColor", sky),
                 readColor(tag, "ambient", ambient));
     }

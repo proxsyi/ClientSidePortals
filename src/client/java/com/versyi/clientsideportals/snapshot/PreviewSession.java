@@ -1465,7 +1465,8 @@ final class PreviewSession {
             }
             try {
                 dropDraws += NativePreviewProps.draw(client, encoder, target.target(), props, origin, eye, clip, plane,
-                        atmosphere.skybox() == net.minecraft.world.level.dimension.DimensionType.Skybox.NONE, target.lightmap(client));
+                        snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                        target.lightmap(client));
             } catch (RuntimeException failure) {
                 // A broken or unsupported prop must never turn off the aperture.
                 if (!propFailureLogged) {

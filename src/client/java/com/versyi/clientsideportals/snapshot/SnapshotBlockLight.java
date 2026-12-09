@@ -30,7 +30,7 @@ final class SnapshotBlockLight {
     }
 
     static SnapshotBlockLight rebuild(SnapshotRegion region) {
-        boolean skylight = region.destinationDimension().equals("minecraft:overworld");
+        boolean skylight = region.hasSkyLight();
         var source = new Source(region, skylight);
         var engine = new LevelLightEngine(source, true, skylight);
         for (long key : region.columns()) {

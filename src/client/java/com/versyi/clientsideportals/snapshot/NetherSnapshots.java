@@ -192,7 +192,8 @@ public final class NetherSnapshots {
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
         return new Capture(columns, sections, blockEntities, items, boats, level.getMinSectionY(),
                 level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec(),
-                SnapshotAtmosphere.capture(level, atmospherePosition), SnapshotLighting.capture(level, atmospherePosition));
+                SnapshotAtmosphere.capture(level, atmospherePosition), SnapshotLighting.capture(level, atmospherePosition),
+                level.dimensionType().hasSkyLight(), level.dimensionType().cardinalLightType());
     }
 
     private static CompoundTag visualPosition(ClientLevel level, Entity entity) {
@@ -244,6 +245,8 @@ public final class NetherSnapshots {
         if (!data.boats.isEmpty()) root.put("boats", data.boats);
         root.put("atmosphere", data.atmosphere.toTag());
         root.put("lighting", data.lighting.toTag());
+        root.putBoolean("skyLight", data.skyLight);
+        root.putString("cardinalLight", data.cardinalLight.getSerializedName());
         ListTag sections = new ListTag();
         for (Section section : data.sections) {
             CompoundTag tag = coordinates(section.x, section.y, section.z);
@@ -281,7 +284,8 @@ public final class NetherSnapshots {
 
     record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items, ListTag boats,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec,
-                           SnapshotAtmosphere atmosphere, SnapshotLighting lighting) {}
+                           SnapshotAtmosphere atmosphere, SnapshotLighting lighting, boolean skyLight,
+                           net.minecraft.world.level.CardinalLighting.Type cardinalLight) {}
 
     private static final class Pending {
         final PortalCacheScope scope;

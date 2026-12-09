@@ -86,6 +86,32 @@ public final class SnapshotCheck {
             var skyLayer = net.minecraft.world.level.LightLayer.SKY;
             require(sun.at(new BlockPos(-12, 60, -12), skyLayer).orElseThrow() == 15, "open sky above roof");
             require(sun.at(new BlockPos(-12, 57, -12), skyLayer).orElseThrow() < 15, "skylight under a solid roof");
+            var endViewer = new EndPortalPatch("minecraft:the_end", java.util.List.of(viewer.corner()));
+            skyRoot.putString("route", "end_portal");
+            skyRoot.put("viewer", endViewer.toTag());
+            var arrival = new CompoundTag();
+            arrival.putString("dimension", "example:dark_skybox");
+            arrival.putDouble("x", dest.corner().getX());
+            arrival.putDouble("y", dest.corner().getY());
+            arrival.putDouble("z", dest.corner().getZ());
+            arrival.putFloat("yaw", 0);
+            arrival.putFloat("pitch", 0);
+            skyRoot.put("arrival", arrival);
+            skyRoot.putBoolean("skyLight", true);
+            skyRoot.putString("cardinalLight", net.minecraft.world.level.CardinalLighting.Type.NETHER.getSerializedName());
+            NbtIo.writeCompressed(skyRoot, file);
+            var custom = SnapshotRegion.readEnd(file, endViewer, codec).region();
+            require(custom.hasSkyLight() && custom.lighting().skyFactor() == 1.0f,
+                    "saved dimension skylight is independent of its identifier and skybox");
+            require(SnapshotBlockLight.rebuild(custom).at(new BlockPos(-12, 60, -12), skyLayer).orElseThrow() == 15,
+                    "custom dimension skylight is reconstructed");
+            require(custom.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                    "saved destination cardinal light is independent of its identifier");
+            skyRoot.remove("skyLight");
+            NbtIo.writeCompressed(skyRoot, file);
+            var legacy = SnapshotRegion.readEnd(file, endViewer, codec).region();
+            require(!legacy.hasSkyLight() && legacy.lighting().skyFactor() == 0,
+                    "legacy unknown destination keeps a conservative non-host lightmap");
             NbtIo.writeCompressed(root, file);
             rejected(() -> SnapshotRegion.read(file, dest, codec), "mismatched source portal");
 
