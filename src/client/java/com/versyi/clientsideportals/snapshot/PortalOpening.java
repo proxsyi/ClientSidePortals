@@ -30,7 +30,12 @@ record PortalOpening(String dimension, BlockPos corner, Direction.Axis axis, int
                 distance = candidate;
             }
         }
-        if (best == null) return Optional.empty();
+        return best == null ? Optional.empty() : at(level, best);
+    }
+
+    static Optional<PortalOpening> at(ClientLevel level, BlockPos best) {
+        if (!level.hasChunk(best.getX() >> 4, best.getZ() >> 4)
+                || !level.getBlockState(best).is(Blocks.NETHER_PORTAL)) return Optional.empty();
         Direction.Axis axis = level.getBlockState(best).getValue(NetherPortalBlock.AXIS);
         BlockUtil.FoundRectangle rect = BlockUtil.getLargestRectangleAround(best, axis,
                 PortalShape.MAX_WIDTH, Direction.Axis.Y, PortalShape.MAX_HEIGHT, pos -> {

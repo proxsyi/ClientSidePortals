@@ -69,6 +69,24 @@ public final class SnapshotCheck {
             require(light.at(new BlockPos(-1, 52, -4)).orElseThrow() == 15, "light source level");
             require(light.at(new BlockPos(0, 52, -4)).orElseThrow() == 14, "light across a captured chunk boundary");
             require(light.at(new BlockPos(0, 75, 0)).isEmpty(), "discard light outside captured chunks");
+            // Rebuild the same saved column as Overworld terrain with a solid roof.
+            var skyView = new PortalOpening("minecraft:the_nether", viewer.corner(), viewer.axis(), 2, 3);
+            var skyDest = new PortalOpening("minecraft:overworld", dest.corner(), dest.axis(), 2, 3);
+            var skyRoot = root.copy();
+            skyRoot.put("viewer", skyView.toTag());
+            skyRoot.put("destination", skyDest.toTag());
+            var roof = data.copy();
+            for (int x = 2; x < 8; x++) {
+                for (int z = 2; z < 8; z++) roof.set(x, 10, z, Blocks.STONE.defaultBlockState());
+            }
+            skyRoot.getListOrEmpty("sections").getCompoundOrEmpty(0)
+                    .put("states", codec.encodeStart(NbtOps.INSTANCE, roof).getOrThrow());
+            NbtIo.writeCompressed(skyRoot, file);
+            var sun = SnapshotBlockLight.rebuild(SnapshotRegion.read(file, skyView, codec));
+            var skyLayer = net.minecraft.world.level.LightLayer.SKY;
+            require(sun.at(new BlockPos(-12, 60, -12), skyLayer).orElseThrow() == 15, "open sky above roof");
+            require(sun.at(new BlockPos(-12, 57, -12), skyLayer).orElseThrow() < 15, "skylight under a solid roof");
+            NbtIo.writeCompressed(root, file);
             rejected(() -> SnapshotRegion.read(file, dest, codec), "mismatched source portal");
 
             sections.add(section.copy());
@@ -101,8 +119,11 @@ public final class SnapshotCheck {
                             from.getStringOr("axis", "").equals("x") ? Direction.Axis.X : Direction.Axis.Z,
                             from.getInt("width").orElseThrow(), from.getInt("height").orElseThrow());
                     SnapshotRegion read = SnapshotRegion.read(path, key, codec);
-                    System.out.printf("Decoded %s -> %s (%d sections)%n", key.dimension(),
-                            read.destination().dimension(), read.sectionCount());
+                    long start = System.nanoTime();
+                    var rebuilt = SnapshotBlockLight.rebuild(read);
+                    require(rebuilt.at(read.destination().corner()).isPresent(), "live snapshot portal light");
+                    System.out.printf("Decoded %s -> %s (%d sections), rebuilt lighting in %d ms%n", key.dimension(),
+                            read.destination().dimension(), read.sectionCount(), (System.nanoTime() - start) / 1_000_000L);
                     count++;
                 }
                 require(count > 0, "live cache directory contains at least one snapshot");

@@ -134,6 +134,13 @@ final class SnapshotRegion {
         return columns;
     }
 
+    int highestSection(int x, int z) {
+        for (int y = maxY - 1; y >= minY; y--) {
+            if (hasSection(x, y, z)) return y;
+        }
+        return minY - 1;
+    }
+
     boolean hasSection(int x, int y, int z) {
         return blocks.containsKey(new SectionKey(x, y, z));
     }

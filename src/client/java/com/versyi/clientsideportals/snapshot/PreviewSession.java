@@ -58,9 +58,8 @@ final class PreviewSession {
 
     static void start(ClientLevel level, PortalOpening viewer, PortalOpening destination,
                       SectionCompiler.Results mesh) {
-        if (viewer.axis() != destination.axis() || viewer.width() != destination.width()
-                || viewer.height() != destination.height()) {
-            throw new IllegalArgumentException("This prototype requires aligned, equal-size openings");
+        if (viewer.width() != destination.width() || viewer.height() != destination.height()) {
+            throw new IllegalArgumentException("This prototype requires equal-size openings");
         }
         stop();
         var next = new Active(level, viewer, destination);
@@ -87,6 +86,10 @@ final class PreviewSession {
                 new SectionCompiler(false, false, session.models, modelManager.getFluidStateModelSet(),
                         client.getBlockColors()),
                 new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
+    }
+
+    static boolean isActiveFor(ClientLevel level, PortalOpening portal) {
+        return active != null && active.level == level && active.viewer.equals(portal);
     }
 
     static int meshedSectionCount() {
@@ -125,25 +128,27 @@ final class PreviewSession {
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
         Vec3 position = camera.pos;
         PortalOpening local = session.viewer;
-        Vec3 center = center(local);
+        Vec3 center = NetherViewTransform.center(local);
         if (position.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE) return;
         boolean normalZ = local.axis() == Direction.Axis.X;
         double signed = normalZ ? position.z - center.z : position.x - center.x;
         if (Math.abs(signed) < 0.35) return;
 
-        // Match the host camera projection and direction. Only identical axis, equal-size pairs
-        // use this translation; rotated pairs await the Rust transform bridge.
+        // Use a rigid rotation for differing axes, keeping distances and the aperture size intact.
+        var mapping = new NetherViewTransform(local, session.destination);
         SectionPos section = SectionPos.of(session.destination.corner());
-        Vec3 destinationEye = position.add(center(session.destination).subtract(center));
+        Vec3 destinationEye = mapping.mapPoint(position);
         Vec3 origin = new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
         Vec3 localEye = destinationEye.subtract(origin);
         var common = new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix);
-        var clip = new Matrix4f(common).translate((float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
+        var clip = mapping.orientForTarget(common)
+                .translate((float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
 
         double sign = Math.signum(signed);
-        Vec3 destinationPlane = center(session.destination).subtract(origin);
-        Vector4f plane = normalZ ? new Vector4f(0, 0, (float) -sign, (float) (sign * destinationPlane.z - 0.15))
-                : new Vector4f((float) -sign, 0, 0, (float) (sign * destinationPlane.x - 0.15));
+        Vec3 destinationPlane = NetherViewTransform.center(session.destination).subtract(origin);
+        Vec3 normal = mapping.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
+        Vector4f plane = new Vector4f((float) normal.x, 0, (float) normal.z,
+                (float) (-normal.dot(destinationPlane) - 0.15));
         // Center plane is biased toward the current viewer to avoid coincident vanilla portal depth.
         var polygon = mask(local, position, 0.19 * sign);
         if (camera.cullFrustum != null) {
@@ -174,13 +179,6 @@ final class PreviewSession {
         double widthZ = z ? 0 : portal.width();
         return List.of(vector(x, y, depth), vector(x + widthX, y, depth + widthZ),
                 vector(x + widthX, y + portal.height(), depth + widthZ), vector(x, y + portal.height(), depth));
-    }
-
-    private static Vec3 center(PortalOpening portal) {
-        boolean z = portal.axis() == Direction.Axis.X;
-        var p = portal.corner();
-        return new Vec3(p.getX() + (z ? portal.width() / 2.0 : 0.5),
-                p.getY() + portal.height() / 2.0, p.getZ() + (z ? 0.5 : portal.width() / 2.0));
     }
 
     private static Vector3f vector(double x, double y, double z) {

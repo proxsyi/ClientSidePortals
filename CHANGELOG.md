@@ -7,4 +7,6 @@
 - Capture local Nether crossing snapshots in both directions and validate their version, block palettes, and portal identity before replacing the cache.
 - Verify detached Minecraft block-light propagation and standalone Rust portal clipping geometry.
 - Prototype a developer-only preview that meshes a bounded group of saved Nether sections with native block models and composites it into an aligned portal with depth clipping.
-- Automatic preview selection, full-region rendering, crossing effects, and multiplayer are not implemented yet.
+- Detect visible linked Nether portals automatically in dev builds, with safe fallback for missing or occluded views.
+- Preview equal-size openings with either aligned or rotated axes, and rebuild detached Overworld skylight.
+- Full-region rendering, crossing effects, and multiplayer are not implemented yet.

@@ -37,7 +37,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         try (var singleplayer = context.worldBuilder().create()) {
             singleplayer.getConnection().waitForChunksRender();
-            var snapshot = fixture();
+            var fixture = fixture();
+            var snapshot = fixture.region();
             var light = SnapshotBlockLight.rebuild(snapshot);
             // Use the same native compiled layers for both the mesh check and the isolated GPU pass.
             var visible = new CompletableFuture<Long>();
@@ -101,14 +102,22 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             LoggerFactory.getLogger("client_side_portals_test")
                     .info("GPU snapshot test drew {} terrain pixels; aperture and foreground clipping passed", pixels);
-            assertWorldPreview(context, singleplayer.getServer(), snapshot, light);
+            assertWorldPreview(context, singleplayer.getServer(), fixture.tag(), false);
+            assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
         }
     }
 
     private static void assertWorldPreview(ClientGameTestContext context,
                                            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
-                                           SnapshotRegion snapshot, SnapshotBlockLight light) {
+                                           CompoundTag encoded, boolean rotated) {
         var portal = viewerOpening();
+        try {
+            var dir = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                    .resolve("client-side-portals"));
+            Files.deleteIfExists(NetherSnapshots.fileFor(dir, portal));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
         server.runCommand("fill -4 79 -6 5 79 5 minecraft:stone");
         server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
         server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
@@ -116,19 +125,33 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         server.runCommand("tp @a 1.0 80 -3.5 0 -9");
         context.waitFor(client -> client.player != null && client.level != null &&
                 client.player.getY() >= 79 && client.level.getBlockState(portal.corner()).is(Blocks.NETHER_PORTAL), 300);
-        context.waitTicks(3);
+        context.waitTicks(4);
+        long initialFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+        if (context.computeOnClient(client -> PreviewSession.meshedSectionCount()) != 0) {
+            throw new AssertionError("Activated without a saved destination");
+        }
         var disabled = new CompletableFuture<int[]>();
         context.runOnClient(client -> readPortalCenter(client, disabled));
         context.waitFor(client -> disabled.isDone(), 100);
         var shown = new CompletableFuture<int[]>();
-        long previousFrameCount = context.computeOnClient(client -> PreviewSession.frameCount());
-        context.runOnClient(client -> PreviewMeshProbe.compile(client, client.level, snapshot, light, mesh -> {
-            PreviewSession.start(client.level, portal, snapshot.destination(), mesh);
-            PreviewSession.queueNearby(client, snapshot, light);
-        }));
+        server.runCommand("fill -1 80 0 2 84 0 minecraft:stone");
+        context.waitFor(client -> client.level.getBlockState(new BlockPos(1, 82, 0)).is(Blocks.STONE), 120);
+        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                .resolve("client-side-portals"));
+        try {
+            Files.createDirectories(cache);
+            NbtIo.writeCompressed(encoded, NetherSnapshots.fileFor(cache, portal));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        context.waitTicks(70);
+        if (context.computeOnClient(client -> PreviewSession.frameCount()) != initialFrames) {
+            throw new AssertionError("Activated through an opaque occluder");
+        }
+        server.runCommand("fill -1 80 0 2 84 0 minecraft:air");
         try {
             context.waitFor(client -> PreviewSession.meshedSectionCount() == 2
-                    && PreviewSession.frameCount() > previousFrameCount + 2, 120);
+                    && PreviewSession.frameCount() > initialFrames + 2, 200);
             context.runOnClient(client -> readPortalCenter(client, shown));
             context.waitFor(client -> shown.isDone(), 100);
             int changed = 0;
@@ -138,7 +161,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             if (changed < before.length * 0.45) throw new AssertionError("Preview did not change the in-world portal");
             LoggerFactory.getLogger("client_side_portals_test")
-                    .info("Two-section in-world portal preview changed {} of {} sampled pixels", changed, before.length);
+                    .info("Automatically activated {} two-section portal preview changed {} of {} sampled pixels",
+                            rotated ? "rotated" : "aligned", changed, before.length);
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(portal.corner()).isAir(), 120);
@@ -221,21 +245,28 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         });
     }
 
-    private static SnapshotRegion fixture() {
+    private record Fixture(SnapshotRegion region, CompoundTag tag) {}
+
+    private static Fixture fixture() {
+        return fixture(false);
+    }
+
+    private static Fixture fixture(boolean rotated) {
         var source = viewerOpening();
-        var dest = new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), Direction.Axis.X, 2, 3);
+        var axis = rotated ? Direction.Axis.Z : Direction.Axis.X;
+        var dest = new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), axis, 2, 3);
         var strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         var air = Blocks.AIR.defaultBlockState();
         var states = new PalettedContainer<>(air, strategy);
         var codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);
-        var portal = Blocks.NETHER_PORTAL.defaultBlockState().setValue(NetherPortalBlock.AXIS, Direction.Axis.X);
+        var portal = Blocks.NETHER_PORTAL.defaultBlockState().setValue(NetherPortalBlock.AXIS, axis);
         for (int y = 0; y < 5; y++) {
             for (int x = 3; x < 7; x++) {
-                states.set(x, y, 4, x == 3 || x == 6 || y == 0 || y == 4
+                states.set(rotated ? 4 : x, y, rotated ? x : 4, x == 3 || x == 6 || y == 0 || y == 4
                         ? Blocks.OBSIDIAN.defaultBlockState() : portal);
             }
         }
-        states.set(6, 1, 6, Blocks.GLOWSTONE.defaultBlockState());
+        states.set(rotated ? 1 : 6, 1, 6, Blocks.GLOWSTONE.defaultBlockState());
         states.set(3, 0, 6, Blocks.NETHERRACK.defaultBlockState());
 
         var section = new CompoundTag();
@@ -271,7 +302,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");
             try {
                 NbtIo.writeCompressed(tag, file);
-                return SnapshotRegion.read(file, source, codec);
+                return new Fixture(SnapshotRegion.read(file, source, codec), tag);
             } finally {
                 Files.deleteIfExists(file);
             }

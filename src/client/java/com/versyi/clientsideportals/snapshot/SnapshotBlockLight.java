@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.OptionalInt;
 import java.util.function.BiConsumer;
 
-/** Runs Minecraft's native block-light engine against detached snapshot data, never live chunks. */
+/** Rebuilds Minecraft block and, in the Overworld, sky light against detached snapshot data. */
 final class SnapshotBlockLight {
     private final SnapshotRegion region;
     private final LevelLightEngine engine;
@@ -30,8 +30,9 @@ final class SnapshotBlockLight {
     }
 
     static SnapshotBlockLight rebuild(SnapshotRegion region) {
-        var source = new Source(region);
-        var engine = new LevelLightEngine(source, true, false);
+        boolean skylight = region.destination().dimension().equals("minecraft:overworld");
+        var source = new Source(region, skylight);
+        var engine = new LevelLightEngine(source, true, skylight);
         for (long key : region.columns()) {
             ChunkPos chunk = ChunkPos.unpack(key);
             for (int section = source.getMinSectionY(); section < source.getMaxSectionY(); section++) {
@@ -40,6 +41,7 @@ final class SnapshotBlockLight {
                 }
             }
         }
+        engine.runLightUpdates();
         for (long key : region.columns()) {
             engine.propagateLightSources(ChunkPos.unpack(key));
         }
@@ -56,18 +58,22 @@ final class SnapshotBlockLight {
     }
 
     OptionalInt at(BlockPos pos) {
+        return at(pos, LightLayer.BLOCK);
+    }
+
+    OptionalInt at(BlockPos pos, LightLayer layer) {
         if (region.blockState(pos).isEmpty()) return OptionalInt.empty();
-        return OptionalInt.of(engine.getLayerListener(LightLayer.BLOCK).getLightValue(pos));
+        return OptionalInt.of(engine.getLayerListener(layer).getLightValue(pos));
     }
 
     private static final class Source implements LightChunkGetter, BlockGetter {
         private final SnapshotRegion region;
         private final Map<Long, Column> columns = new HashMap<>();
 
-        Source(SnapshotRegion region) {
+        Source(SnapshotRegion region, boolean skylight) {
             this.region = region;
             for (long key : region.columns()) {
-                columns.put(key, new Column(ChunkPos.unpack(key)));
+                columns.put(key, new Column(ChunkPos.unpack(key), skylight));
             }
         }
 
@@ -86,15 +92,49 @@ final class SnapshotBlockLight {
 
         private final class Column implements LightChunk {
             private final ChunkPos pos;
+            private final ChunkSkyLightSources sky;
 
-            Column(ChunkPos pos) { this.pos = pos; }
+            Column(ChunkPos pos, boolean skylight) {
+                this.pos = pos;
+                sky = new ChunkSkyLightSources(this);
+                if (!skylight) return;
+
+                // ChunkSkyLightSources.update uses local x/z. Its native occlusion logic receives
+                // a local-coordinate view, backed by the snapshot at this column's exact origin.
+                int worldX = pos.x() * 16, worldZ = pos.z() * 16;
+                BlockGetter local = new BlockGetter() {
+                    private final BlockPos.MutableBlockPos world = new BlockPos.MutableBlockPos();
+                    @Override public int getHeight() { return Column.this.getHeight(); }
+                    @Override public int getMinY() { return Column.this.getMinY(); }
+                    @Override public BlockEntity getBlockEntity(BlockPos p) { return null; }
+                    @Override public BlockState getBlockState(BlockPos p) {
+                        if (p.getY() < getMinY() || p.getY() >= getMinY() + getHeight()) {
+                            return Blocks.AIR.defaultBlockState();
+                        }
+                        return Column.this.getBlockState(world.set(worldX + p.getX(), p.getY(), worldZ + p.getZ()));
+                    }
+                    @Override public FluidState getFluidState(BlockPos p) { return getBlockState(p).getFluidState(); }
+                };
+                int top = region.highestSection(pos.x(), pos.z());
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        scan:
+                        for (int section = top; section >= getMinSectionY(); section--) {
+                            if (!region.hasSection(pos.x(), section, pos.z())) continue;
+                            for (int y = section * 16 + 15; y >= section * 16; y--) {
+                                if (sky.update(local, x, y, z)) break scan;
+                            }
+                        }
+                    }
+                }
+            }
             @Override public int getHeight() { return Source.this.getHeight(); }
             @Override public int getMinY() { return Source.this.getMinY(); }
             @Override public BlockEntity getBlockEntity(BlockPos pos) { return null; }
             @Override public BlockState getBlockState(BlockPos pos) { return Source.this.getBlockState(pos); }
             @Override public FluidState getFluidState(BlockPos pos) { return Source.this.getFluidState(pos); }
             @Override public ChunkSkyLightSources getSkyLightSources() {
-                throw new UnsupportedOperationException("Sky light is not modelled by the block-light adapter");
+                return sky;
             }
             @Override public void findBlockLightSources(BiConsumer<BlockPos, BlockState> sink) {
                 region.findBlockLightSources(pos.x(), pos.z(), sink);

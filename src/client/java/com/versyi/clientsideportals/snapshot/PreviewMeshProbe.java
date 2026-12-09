@@ -38,13 +38,16 @@ public final class PreviewMeshProbe {
         PreviewTarget.register();
         PortalComposite.register();
         PreviewSession.register();
+        AutomaticPreviews.register();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
                 dispatcher.register(LiteralArgumentBuilder.<FabricClientCommandSource>literal("cspmesh")
                         .executes(context -> run(context.getSource(), false))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("preview")
                                 .executes(context -> run(context.getSource(), true)))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("auto")
+                                .executes(context -> { AutomaticPreviews.enable(true); return 1; }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("stop")
-                                .executes(context -> { PreviewSession.stop(); return 1; }))));
+                                .executes(context -> { AutomaticPreviews.enable(false); PreviewSession.stop(); return 1; }))));
     }
 
     private static int run(FabricClientCommandSource source, boolean preview) {
