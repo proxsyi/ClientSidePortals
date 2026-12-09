@@ -77,7 +77,7 @@ final class LocalPreviewProps {
             if (done.view() != null) {
                 lastKnown = done.view();
             } else if (lastKnown != null && !lastKnown.historical()) {
-                lastKnown = new View(lastKnown.items(), lastKnown.boats(), true, lastKnown.observedNanos());
+                lastKnown = new View(lastKnown.items(), lastKnown.boats(), lastKnown.texts(), true, lastKnown.observedNanos());
             }
         }
         // When a portal ticket expires the server may unload the destination; keep the
@@ -107,7 +107,12 @@ final class LocalPreviewProps {
                     boat.getId(), boat.getHurtTime(), boat.getHurtDir(), boat.getDamage(), boat.getBubbleAngle(1),
                     boat.getRowingTime(0, 1), boat.getRowingTime(1, 1), boat.isUnderWater(), light(level, boat)));
         }
-        return new View(List.copyOf(itemView), List.copyOf(boatView));
+        var textEntities = new ArrayList<net.minecraft.world.entity.Display.TextDisplay>();
+        level.getEntities(EntityTypeTest.forClass(net.minecraft.world.entity.Display.TextDisplay.class), area,
+                entity -> present(level, entity), textEntities, SnapshotTexts.LIMIT);
+        var texts = textEntities.stream().map(label -> SnapshotTexts.sample(label, light(level, label)))
+                .filter(java.util.Objects::nonNull).toList();
+        return new View(List.copyOf(itemView), List.copyOf(boatView), texts, false, System.nanoTime());
     }
 
     private static boolean present(ServerLevel level, Entity entity) {
@@ -125,13 +130,13 @@ final class LocalPreviewProps {
                 level.getBrightness(LightLayer.SKY, pos));
     }
 
-    record View(List<Item> items, List<Boat> boats, boolean historical, long observedNanos) {
+    record View(List<Item> items, List<Boat> boats, List<SnapshotTexts> texts, boolean historical, long observedNanos) {
         View(List<Item> items, List<Boat> boats) {
             this(items, boats, false);
         }
 
         View(List<Item> items, List<Boat> boats, boolean historical) {
-            this(items, boats, historical, System.nanoTime());
+            this(items, boats, List.of(), historical, System.nanoTime());
         }
 
         float itemAge(Item item) {

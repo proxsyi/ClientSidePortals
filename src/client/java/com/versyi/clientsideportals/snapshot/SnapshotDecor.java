@@ -17,10 +17,10 @@ import java.util.List;
 import java.util.Set;
 
 /** Historical visual data only: no entity construction, inventory payload, or tick behavior. */
-record SnapshotDecor(List<Drop> drops, List<Marker> blockEntities, List<SavedBoat> boats) {
+record SnapshotDecor(List<Drop> drops, List<Marker> blockEntities, List<SavedBoat> boats, List<SnapshotTexts> texts) {
     private static final int LIMIT = 2_048;
     static final int BOAT_LIMIT = 32;
-    static final SnapshotDecor EMPTY = new SnapshotDecor(List.of(), List.of(), List.of());
+    static final SnapshotDecor EMPTY = new SnapshotDecor(List.of(), List.of(), List.of(), List.of());
     private static final Set<EntityType<?>> VANILLA_BOATS = Set.of(
             EntityTypes.OAK_BOAT, EntityTypes.OAK_CHEST_BOAT,
             EntityTypes.SPRUCE_BOAT, EntityTypes.SPRUCE_CHEST_BOAT,
@@ -77,8 +77,17 @@ record SnapshotDecor(List<Drop> drops, List<Marker> blockEntities, List<SavedBoa
                     Mth.wrapDegrees(finite(tag.getFloatOr("pitch", 0), 0)),
                     tag.getBooleanOr("underwater", false), light(tag)));
         }
-        return drops.isEmpty() && markers.isEmpty() && boats.isEmpty() ? EMPTY
-                : new SnapshotDecor(List.copyOf(drops), List.copyOf(markers), List.copyOf(boats));
+        var texts = new ArrayList<SnapshotTexts>();
+        var textTags = root.getListOrEmpty("texts");
+        for (int n = 0; n < Math.min(textTags.size(), SnapshotTexts.LIMIT); n++) {
+            var tag = textTags.getCompoundOrEmpty(n);
+            var pos = position(tag, minSection, maxSection, columns);
+            if (pos == null) continue;
+            var text = SnapshotTexts.read(tag, pos);
+            if (text != null) texts.add(text);
+        }
+        return drops.isEmpty() && markers.isEmpty() && boats.isEmpty() && texts.isEmpty() ? EMPTY
+                : new SnapshotDecor(List.copyOf(drops), List.copyOf(markers), List.copyOf(boats), List.copyOf(texts));
     }
 
     LocalPreviewProps.View historical() {
@@ -94,7 +103,7 @@ record SnapshotDecor(List<Drop> drops, List<Marker> blockEntities, List<SavedBoa
         var boatView = boats.stream().map(saved -> new LocalPreviewProps.Boat(saved.position(), saved.type(),
                 saved.yaw(), saved.pitch(), 0, saved.position().hashCode(), 0, 0, 0, 0, 0, 0,
                 saved.underwater(), saved.light())).toList();
-        return new LocalPreviewProps.View(List.copyOf(items), boatView, true);
+        return new LocalPreviewProps.View(List.copyOf(items), boatView, texts, true, System.nanoTime());
     }
 
     private static Vec3 position(CompoundTag tag, int minSection, int maxSection, Set<Long> columns) {
