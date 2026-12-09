@@ -451,6 +451,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     .info("Automatically activated {} two-section portal preview changed {} of {} sampled pixels",
                             rotated ? "rotated" : "aligned", changed, before.length);
             PortalShowcaseCapture.still(context, rotated ? "nether-rotated-view" : "nether-cached-view");
+            if (!rotated) verifyResourcePackReload(context, portal, after);
             if (!rotated) {
                 long beforeSwirl = context.computeOnClient(client -> PortalPixelSwirl.drawCount());
                 var withSwirl = new CompletableFuture<int[]>();
@@ -530,6 +531,86 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         } finally {
             context.runOnClient(client -> PreviewSession.stop());
         }
+    }
+
+    private static void verifyResourcePackReload(ClientGameTestContext context, PortalOpening portal,
+                                                 int[] originalPixels) {
+        var packDirectory = context.computeOnClient(client -> client.getResourcePackDirectory());
+        var originalPacks = context.computeOnClient(client -> List.copyOf(
+                client.getResourcePackRepository().getSelectedIds()));
+        java.nio.file.Path folder;
+        try {
+            Files.createDirectories(packDirectory);
+            folder = Files.createTempDirectory(packDirectory, "csp-texture-fixture-");
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        var texture = folder.resolve("assets/minecraft/textures/block/crimson_planks.png");
+        var metadata = folder.resolve("pack.mcmeta");
+        String packId = "file/" + folder.getFileName();
+        try {
+            var version = net.minecraft.SharedConstants.getCurrentVersion()
+                    .packVersion(net.minecraft.server.packs.PackType.CLIENT_RESOURCES);
+            Files.writeString(metadata, """
+                    {"pack":{"description":"Portal resource reload fixture","min_format":[%d,%d],"max_format":[%d,%d]}}
+                    """.formatted(version.major(), version.minor(), version.major(), version.minor()));
+            Files.createDirectories(texture.getParent());
+            var pixels = new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++) pixels.setRGB(x, y, (x ^ y) % 4 == 0 ? 0x45fff4 : 0x14d9d9);
+            if (!javax.imageio.ImageIO.write(pixels, "png", texture.toFile()))
+                throw new IOException("PNG fixture encoder unavailable");
+            var packs = new java.util.ArrayList<>(originalPacks);
+            packs.add(packId);
+            reloadPacksAndPortal(context, portal, packs, packId);
+            var changed = new CompletableFuture<int[]>();
+            context.runOnClient(client -> readPortalCenter(client, changed));
+            context.waitFor(client -> changed.isDone(), 100);
+            long replacement = cyanPixels(changed.join()) - cyanPixels(originalPixels);
+            if (replacement < 100)
+                throw new AssertionError("Reloaded crimson plank texture not visible in the cached portal: " + replacement);
+            PortalShowcaseCapture.still(context, "resource-pack-through-portal");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Changing the live resource pack recolored {} cached portal pixels without a new crossing", replacement);
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        } finally {
+            reloadPacksAndPortal(context, portal, originalPacks, "");
+            try {
+                for (var file : List.of(texture, texture.getParent(), folder.resolve("assets/minecraft/textures"),
+                        folder.resolve("assets/minecraft"), folder.resolve("assets"), metadata, folder)) {
+                    Files.deleteIfExists(file);
+                }
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }
+    }
+
+    private static void reloadPacksAndPortal(ClientGameTestContext context, PortalOpening portal,
+                                             List<String> packs, String requiredPack) {
+        long frames = context.computeOnClient(client -> PreviewSession.frameCount());
+        var reload = context.computeOnClient(client -> {
+            var repo = client.getResourcePackRepository();
+            repo.reload();
+            if (!requiredPack.isEmpty() && !repo.isAvailable(requiredPack)) {
+                throw new AssertionError("Client did not discover disposable resource pack " + requiredPack);
+            }
+            repo.setSelected(packs);
+            return client.reloadResourcePacks();
+        });
+        context.waitFor(client -> reload.isDone(), 360);
+        reload.join();
+        context.waitFor(client -> client.gui.screen() == null
+                && PreviewSession.isPreparedFor(client.level, portal)
+                && PreviewSession.frameCount() > frames + 3, 240);
+    }
+
+    private static long cyanPixels(int[] pixels) {
+        return java.util.Arrays.stream(pixels).filter(pixel -> {
+            int r = (pixel >>> 16) & 255, g = (pixel >>> 8) & 255, b = pixel & 255;
+            return g > r * 1.25 && b > r * 1.25;
+        }).count();
     }
 
     private static void assertVisiblePortalBudget(ClientGameTestContext context,

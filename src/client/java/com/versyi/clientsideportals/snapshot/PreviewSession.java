@@ -424,7 +424,14 @@ final class PreviewSession {
         Active session = active;
         // A respawn or settings edit can occur before the next cleanup tick.
         var client = Minecraft.getInstance();
-        if (session == null || session.level != client.level || !refreshLeafSetting(client, session)) return;
+        if (session == null || session.level != client.level) return;
+        if (session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
+            // A frame can run between atlas publication and the next client tick.
+            // Never composite resident vertices with UVs from the old atlas.
+            stop();
+            return;
+        }
+        if (!refreshLeafSetting(client, session)) return;
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
