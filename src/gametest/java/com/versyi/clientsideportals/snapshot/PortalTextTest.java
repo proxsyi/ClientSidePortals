@@ -75,18 +75,28 @@ public final class PortalTextTest implements FabricClientGameTest {
                 PortalShowcaseCapture.still(context, "portal-text-foreground-blended");
 
                 server.runCommand("kill @e[tag=csp_front]");
-                server.runCommand("summon minecraft:text_display 1.0 82.55 4.0 {Tags:[\"csp_back\"],billboard:\"center\","
-                        + "text:{text:\"WWWWWW\",color:\"light_purple\"},background:16777215,brightness:{block:15,sky:15}}");
+                // The portal itself emits magenta particles. Use a red-dominant
+                // raspberry glyph and positively verify the same text before moving it.
+                server.runCommand("summon minecraft:text_display 1.0 82.55 1.2 {Tags:[\"csp_back\"],billboard:\"center\","
+                        + "text:{text:\"WWWWWW\",color:\"#FF2060\"},background:0,brightness:{block:15,sky:15}}");
+                context.waitTicks(14);
+                int[] rearPositiveControl = frame(context);
+                int positive = 0;
+                for (int i = 0; i < baseline.length; i++)
+                    if (green(baseline[i]) && raspberryText(rearPositiveControl[i])) positive++;
+                if (positive < 10) throw new AssertionError("Text hue positive control was not visible: " + positive);
+                server.runCommand("tp @e[tag=csp_back] 1.0 82.55 4.0");
                 context.waitTicks(14);
                 int[] behind = frame(context);
                 int leakedRear = 0;
                 for (int i = 0; i < baseline.length; i++)
-                    if (green(baseline[i]) && magenta(behind[i])) leakedRear++;
+                    if (green(baseline[i]) && raspberryText(behind[i])) leakedRear++;
+                PortalShowcaseCapture.still(context, "portal-text-rear-host-occluded");
                 if (leakedRear != 0) throw new AssertionError("Host text drew through the portal: " + leakedRear);
 
                 server.runCommand("kill @e[tag=csp_back]");
                 server.runCommand("summon minecraft:text_display 1.0 82.55 1.2 {Tags:[\"csp_front\"],billboard:\"center\","
-                        + "text:{text:\"WWWWWW\",color:\"light_purple\"},background:0,brightness:{block:15,sky:15}}");
+                        + "text:{text:\"WWWWWW\",color:\"#FF2060\"},background:0,brightness:{block:15,sky:15}}");
                 server.runCommand("fill 0 82 0 1 83 0 minecraft:blue_concrete");
                 context.waitFor(client -> client.level != null
                         && client.level.getBlockState(new BlockPos(0, 82, 0)).is(Blocks.CONCRETE.blue()), 90);
@@ -95,7 +105,7 @@ public final class PortalTextTest implements FabricClientGameTest {
                 int obstructed = 0, frontBleed = 0;
                 for (int i = 0; i < baseline.length; i++) {
                     if (green(baseline[i]) && blue(occluded[i])) obstructed++;
-                    if (green(baseline[i]) && magenta(occluded[i])) frontBleed++;
+                    if (green(baseline[i]) && raspberryText(occluded[i])) frontBleed++;
                 }
                 if (obstructed < 100 || frontBleed > 2)
                     throw new AssertionError("Host opaque block should hide both text and aperture: "
@@ -213,5 +223,7 @@ public final class PortalTextTest implements FabricClientGameTest {
     private static boolean white(int c) { return r(c) > 145 && greenValue(c) > 145 && b(c) > 145; }
     private static boolean red(int c) { return r(c) > 82 && r(c) > 1.6 * greenValue(c) && r(c) > 1.6 * b(c); }
     private static boolean blue(int c) { return b(c) > 50 && b(c) > 1.6 * greenValue(c) && b(c) > 1.6 * r(c); }
-    private static boolean magenta(int c) { return r(c) > 100 && b(c) > 100 && greenValue(c) < 100; }
+    private static boolean raspberryText(int c) {
+        return r(c) > 155 && b(c) > 50 && b(c) < 155 && r(c) > 1.5 * b(c) && greenValue(c) < 80;
+    }
 }
