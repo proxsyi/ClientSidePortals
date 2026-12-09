@@ -34,16 +34,27 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
     static void verifyIsolatedSurface(ClientGameTestContext context, String route) {
         var hostPixels = new CompletableFuture<int[]>();
         var portalPixels = new CompletableFuture<int[]>();
-        context.runOnClient(client -> {
-            if (!irisShaderActive()) throw new AssertionError("No active Iris shader for " + route);
-            var host = client.gameRenderer.mainRenderTarget();
-            var target = PreviewSession.activeTarget().target();
-            if (target.width != host.width || target.height != host.height)
-                throw new AssertionError("Iris isolation requires matching full-size framebuffers");
-            captureCenter(host, hostPixels, true);
-            captureCenter(target, portalPixels, false);
+        // The host target also receives the HUD. Its crosshair is not a world shader.
+        boolean hideHud = context.computeOnClient(client -> {
+            if (client.gui.hud.isHidden()) return false;
+            client.gui.hud.toggle();
+            return true;
         });
-        context.waitFor(client -> hostPixels.isDone() && portalPixels.isDone(), 100);
+        try {
+            context.waitTicks(4);
+            context.runOnClient(client -> {
+                if (!irisShaderActive()) throw new AssertionError("No active Iris shader for " + route);
+                var host = client.gameRenderer.mainRenderTarget();
+                var target = PreviewSession.activeTarget().target();
+                if (target.width != host.width || target.height != host.height)
+                    throw new AssertionError("Iris isolation requires matching full-size framebuffers");
+                captureCenter(host, hostPixels, true);
+                captureCenter(target, portalPixels, false);
+            });
+            context.waitFor(client -> hostPixels.isDone() && portalPixels.isDone(), 100);
+        } finally {
+            if (hideHud) context.runOnClient(client -> client.gui.hud.toggle());
+        }
         int[] host = hostPixels.join(), portal = portalPixels.join();
         int sensitive = 0, preserved = 0;
         for (int i = 0; i < portal.length; i++) {
