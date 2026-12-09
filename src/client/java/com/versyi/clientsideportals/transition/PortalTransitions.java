@@ -26,6 +26,8 @@ public final class PortalTransitions {
     private static long revealFrames;
     private static long sampledFrames;
     private static long frozenRevealFrames;
+    private static long frozenCoverFrames;
+    private static long rejectedArrivals;
 
     private PortalTransitions() {}
 
@@ -38,10 +40,7 @@ public final class PortalTransitions {
                     || client.gui.screen() instanceof LevelLoadingScreen) return;
             if (context.levelState().cameraRenderState != null
                     && context.levelState().cameraRenderState.initialized && client.player != null) {
-                if (state.expected != null && !state.expected.matches(client.player)) {
-                    state.pixels = null;
-                    state.rejectPreview = true;
-                }
+                confirmPosition(state, client);
                 state.ready = System.nanoTime();
             }
         });
@@ -92,9 +91,29 @@ public final class PortalTransitions {
         if (state == null || state.destination != client.level
                 || reason != LevelLoadingScreen.Reason.NETHER_PORTAL || state.ready != 0
                 || System.nanoTime() - state.committed > TIMEOUT_NS) return false;
-        pixels(graphics, 0, state.pixels);
+        int[] confirmedColors = state.confirmed && !state.rejectPreview ? state.pixels : null;
+        pixels(graphics, 0, confirmedColors);
+        if (confirmedColors != null) frozenCoverFrames++;
         coverFrames++;
         return true;
+    }
+
+    /** Observe the first server-applied movement packet; do not expose unconfirmed pixels while loading. */
+    public static void onServerPosition(Minecraft client) {
+        Crossing state = crossing;
+        if (state != null && state.destination == client.level && state.ready == 0 && !state.confirmed
+                && !state.rejectPreview && client.player != null) confirmPosition(state, client);
+    }
+
+    private static void confirmPosition(Crossing state, Minecraft client) {
+        if (state.rejectPreview) return;
+        if (state.expected != null && !state.expected.matches(client.player)) {
+            state.pixels = null;
+            state.rejectPreview = true;
+            rejectedArrivals++;
+        } else {
+            state.confirmed = true;
+        }
     }
 
     private static void reveal(Minecraft client, GuiGraphicsExtractor graphics) {
@@ -142,6 +161,8 @@ public final class PortalTransitions {
     public static long revealFrameCount() { return revealFrames; }
     public static long sampledFrameCount() { return sampledFrames; }
     public static long frozenRevealFrameCount() { return frozenRevealFrames; }
+    public static long frozenCoverFrameCount() { return frozenCoverFrames; }
+    public static long rejectedArrivalCount() { return rejectedArrivals; }
 
     private static final class Crossing {
         final ClientLevel destination;
@@ -150,6 +171,7 @@ public final class PortalTransitions {
         long ready;
         int[] pixels;
         boolean revealStarted;
+        boolean confirmed;
         boolean rejectPreview;
 
         Crossing(ClientLevel destination, long now, NetherLanding expected) {

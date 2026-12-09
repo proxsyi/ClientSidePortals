@@ -216,8 +216,10 @@ final class PreviewSession {
             var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon));
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
-            session.target.drawUploaded(Minecraft.getInstance(), layers, clip, plane, localEye);
-            PortalComposite.draw(session.target.target(), host, common, polygon, crossing.reveal());
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            session.target.drawUploaded(Minecraft.getInstance(), encoder, layers, clip, plane, localEye);
+            PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
+            encoder.submit();
             PreviewTiming.draw(start);
             PortalPixelSwirl.draw(Minecraft.getInstance(), host, common, local, position, surfaceBias, sign,
                     crossing.reveal());
@@ -253,8 +255,10 @@ final class PreviewSession {
             var layers = session.select(target, ApertureSectionCull.fromMask(source, points));
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
-            session.target.drawUploaded(Minecraft.getInstance(), layers, target, new Vector4f(0, 0, 0, 1), destinationEye);
-            PortalComposite.drawTiles(session.target.target(), host, source, quads, 0);
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            session.target.drawUploaded(Minecraft.getInstance(), encoder, layers, target, new Vector4f(0, 0, 0, 1), destinationEye);
+            PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
+            encoder.submit();
             frames++;
             endFrames++;
             PreviewTiming.draw(start);

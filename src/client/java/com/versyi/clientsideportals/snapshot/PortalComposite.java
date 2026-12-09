@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
@@ -56,12 +57,18 @@ final class PortalComposite {
 
     static void drawTiles(RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
                           List<? extends List<? extends Vector3fc>> quads, float reveal) {
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        drawTiles(encoder, preview, host, clipFromLocal, quads, reveal);
+        encoder.submit();
+    }
+
+    static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
+                          List<? extends List<? extends Vector3fc>> quads, float reveal) {
         if (preview == host || !host.hasDepth() || quads.isEmpty() || quads.size() > MAX_QUADS
                 || quads.stream().anyMatch(quad -> quad.size() != 4)) {
             throw new IllegalArgumentException("Compositing requires separate targets, host depth and aperture quads");
         }
         int vertexCount = quads.size() * QUAD_TRIANGLES.length;
-        var encoder = RenderSystem.getDevice().createCommandEncoder();
         var heap = encoder.transientMemory();
         GpuBufferSlice vertices;
         GpuBufferSlice view;
@@ -91,6 +98,5 @@ final class PortalComposite {
             pass.setVertexBuffer(0, vertices);
             pass.draw(vertexCount, 1, 0, 0);
         }
-        encoder.submit();
     }
 }

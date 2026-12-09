@@ -8,6 +8,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -15,6 +16,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPacketListener.class)
 abstract class ClientRespawnMixin {
+    @Inject(method = "handleMovePlayer", at = @At("TAIL"))
+    private void clientSidePortals$afterAuthoritativeMove(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
+        PortalTransitions.onServerPosition(Minecraft.getInstance());
+    }
+
     @Inject(method = "handleRespawn", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/Minecraft;setLevel(Lnet/minecraft/client/multiplayer/ClientLevel;)V"))
     private void clientSidePortals$beforeDetach(ClientboundRespawnPacket packet, CallbackInfo ci) {

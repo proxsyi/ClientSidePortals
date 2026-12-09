@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
@@ -80,14 +81,11 @@ final class PreviewTarget implements AutoCloseable {
         if (transparentMesh != null && sort != null) layers.add(new Layer(
                 heap.uploadGpu(transparentMesh.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX),
                 transparentMesh.drawState().indexCount(), 0, 0, 0, sort));
-        drawLayers(client, encoder, layers, clip, exitPlane, eye);
+        drawUploaded(client, encoder, layers, clip, exitPlane, eye);
+        encoder.submit();
     }
 
-    void drawUploaded(Minecraft client, Collection<Layer> layers, Matrix4f clip, Vector4f exitPlane, Vec3 eye) {
-        drawLayers(client, RenderSystem.getDevice().createCommandEncoder(), layers, clip, exitPlane, eye);
-    }
-
-    private void drawLayers(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+    void drawUploaded(Minecraft client, CommandEncoder encoder,
                             Collection<Layer> layers, Matrix4f clip, Vector4f exitPlane, Vec3 eye) {
         var heap = encoder.transientMemory();
         var shader = RenderSystem.getCompiledPipeline(TERRAIN);
@@ -144,7 +142,6 @@ final class PreviewTarget implements AutoCloseable {
                 pass.drawIndexed(layer.indices(), 1, first, 0, 0);
             }
         }
-        encoder.submit();
     }
 
     record Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort) {

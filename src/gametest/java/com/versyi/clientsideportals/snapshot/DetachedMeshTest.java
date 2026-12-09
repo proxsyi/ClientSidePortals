@@ -153,7 +153,15 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             if (profile.contains("no samples")) throw new AssertionError("Portal CPU timing did not capture draw, mesh, and overlay");
             LoggerFactory.getLogger("client_side_portals_test").info(profile);
             assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
-            assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag());
+            assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag(), false, false);
+        }
+        try (var rotated = context.worldBuilder().create()) {
+            rotated.getConnection().waitForChunksRender();
+            assertSurvivalDissolve(context, rotated.getServer(), fixture(true).tag(), true, false);
+        }
+        try (var relinked = context.worldBuilder().create()) {
+            relinked.getConnection().waitForChunksRender();
+            assertSurvivalDissolve(context, relinked.getServer(), fixture(true).tag(), true, true);
         }
     }
 
@@ -259,18 +267,27 @@ public final class DetachedMeshTest implements FabricClientGameTest {
 
     private static void assertSurvivalDissolve(ClientGameTestContext context,
                                                net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
-                                               CompoundTag encoded) {
+                                               CompoundTag encoded, boolean rotated, boolean relinked) {
         var portal = viewerOpening();
         // Match the saved fixture to an actual vanilla destination instead of relying on a
         // generated frame at an unknown position.
         server.runCommand("execute in minecraft:the_nether run forceload add 0 0");
         context.waitTicks(35);
-        server.runCommand("execute in minecraft:the_nether run fill 1 49 1 8 53 8 minecraft:air");
-        server.runCommand("execute in minecraft:the_nether run fill 1 48 1 8 48 8 minecraft:obsidian");
-        server.runCommand("execute in minecraft:the_nether run fill 3 48 4 6 52 4 minecraft:obsidian");
-        server.runCommand("execute in minecraft:the_nether run fill 4 49 4 5 51 4 minecraft:air");
-        server.runCommand("execute in minecraft:the_nether run setblock 4 49 4 minecraft:fire");
+        int destinationX = relinked ? 10 : 4;
+        server.runCommand("execute in minecraft:the_nether run fill 1 49 1 13 53 11 minecraft:air");
+        server.runCommand("execute in minecraft:the_nether run fill 1 48 1 13 48 11 minecraft:obsidian");
+        if (rotated) {
+            server.runCommand("execute in minecraft:the_nether run fill " + destinationX
+                    + " 48 3 " + destinationX + " 52 6 minecraft:obsidian");
+            server.runCommand("execute in minecraft:the_nether run fill " + destinationX
+                    + " 49 4 " + destinationX + " 51 5 minecraft:air");
+        } else {
+            server.runCommand("execute in minecraft:the_nether run fill 3 48 4 6 52 4 minecraft:obsidian");
+            server.runCommand("execute in minecraft:the_nether run fill 4 49 4 5 51 4 minecraft:air");
+        }
+        server.runCommand("execute in minecraft:the_nether run setblock " + destinationX + " 49 4 minecraft:fire");
         context.waitTicks(12);
+        server.runCommand("fill -4 79 -6 5 79 5 minecraft:stone");
         server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
         server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
         server.runCommand("setblock 0 81 2 minecraft:fire");
@@ -292,6 +309,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.sampledFrameCount());
         long fromPreview = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount());
+        long frozenCover = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenCoverFrameCount());
+        long rejected = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.rejectedArrivalCount());
         context.waitFor(client -> client.player != null && !client.player.isCreative()
                 && PreviewSession.isActiveFor(client.level, portal), 240);
 
@@ -315,8 +336,9 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 net.minecraft.world.level.Level.NETHER) && client.player != null
                 && !(client.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen), 480);
         var landing = context.computeOnClient(client -> client.player.position());
-        if (landing.distanceToSqr(4.5, 49.0, 4.5) > 9 || predicted == null
-                || !context.computeOnClient(client -> predicted.matches(client.player))) {
+        if (landing.distanceToSqr(destinationX + 0.5, 49.0, 4.5) > 9 || predicted == null
+                || context.computeOnClient(client -> predicted.matches(client.player)) == relinked
+                || rotated && Math.abs(context.computeOnClient(client -> client.player.getYRot()) - 90) > 1) {
             throw new AssertionError("Native teleport did not match the cached arrival: actual=" + landing
                     + ", predicted=" + predicted);
         }
@@ -326,13 +348,27 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount()) <= revealed) {
             throw new AssertionError("Prepared survival crossing never displayed the dissolve");
         }
-        if (context.computeOnClient(client -> com.versyi.clientsideportals.transition.PortalTransitions.sampledFrameCount())
-                != sampled + 1 || context.computeOnClient(client ->
-                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount()) <= fromPreview) {
-            throw new AssertionError("Prepared crossing did not dissolve the in-memory preview colors");
+        long colorFrames = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount());
+        if (relinked) {
+            if (colorFrames != fromPreview
+                    || context.computeOnClient(client ->
+                    com.versyi.clientsideportals.transition.PortalTransitions.frozenCoverFrameCount()) != frozenCover
+                    || context.computeOnClient(client ->
+                    com.versyi.clientsideportals.transition.PortalTransitions.rejectedArrivalCount()) != rejected + 1) {
+                throw new AssertionError("Unexpected arrival showed unconfirmed cached colors");
+            }
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Vanilla relink landed at {} and used the fallback dissolve, not stale cached colors", landing);
+        } else {
+            if (context.computeOnClient(client -> com.versyi.clientsideportals.transition.PortalTransitions.sampledFrameCount())
+                    != sampled + 1 || colorFrames <= fromPreview) {
+                throw new AssertionError("Prepared crossing did not dissolve the in-memory preview colors");
+            }
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "{} survival portal landed at {} and dissolved its cached scene; retreat did not commit",
+                    rotated ? "Rotated" : "Aligned", landing);
         }
-        LoggerFactory.getLogger("client_side_portals_test").info(
-                "Survival portal dissolved its cached scene after arrival; backing out did not commit a transfer");
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {
