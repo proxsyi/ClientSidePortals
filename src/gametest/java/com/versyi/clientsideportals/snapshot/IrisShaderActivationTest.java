@@ -297,6 +297,8 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info("Sodium split and local index provenance: {}",
                     SodiumQuadTrace.indexedSample());
         } finally {
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Sodium split-stage counters: {}", SodiumQuadTrace.splitCounters());
             SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
             server.runCommand("setblock 2 83 1 minecraft:air");
             server.runCommand("setblock 5 83 1 minecraft:air");

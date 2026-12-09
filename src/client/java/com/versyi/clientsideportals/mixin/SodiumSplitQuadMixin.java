@@ -33,6 +33,7 @@ abstract class SodiumSplitQuadMixin implements SodiumQuadTrace.Quad {
         if (source instanceof SodiumQuadTrace.Quad parent && parent.traceLineage() != null
                 && result.getReturnValue() instanceof SodiumQuadTrace.Quad child) {
             var lineage = parent.traceLineage();
+            SodiumQuadTrace.copied();
             child.traceLineage(new SodiumQuadTrace.Lineage(lineage.owner(), lineage.copies() + 1));
         }
     }

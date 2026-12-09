@@ -32,6 +32,13 @@ public final class SodiumQuadTrace {
     public enum Kind { PORTAL, GLASS, OTHER }
     public enum Phase { NO_GLASS, SAME_SECTION, STOCK_ONLY, SPLIT, OFF }
     private static volatile IndexSample indexSample;
+    private static final AtomicLong copies = new AtomicLong(), rewrites = new AtomicLong(),
+            modifiedMeshes = new AtomicLong(), readouts = new AtomicLong();
+    public static String splitCounters() {
+        return "copies=" + copies.get() + ", rewrites=" + rewrites.get() + ", modifiedMeshes=" + modifiedMeshes.get()
+                + ", indexReadouts=" + readouts.get();
+    }
+    public static void copied() { if (phase == Phase.SPLIT) copies.incrementAndGet(); }
     private static volatile Phase phase = Phase.OFF;
 
     public static void phase(Phase value) { phase = value; }
@@ -172,13 +179,17 @@ public final class SodiumQuadTrace {
     public static Sample sample(Phase phase) { return samples.get(phase); }
 
     public static void startModified() {
-        if (ENABLED && phase == Phase.SPLIT) merge.set(new Merge(phase, true));
+        if (ENABLED && phase == Phase.SPLIT) {
+            modifiedMeshes.incrementAndGet();
+            merge.set(new Merge(phase, true));
+        }
     }
 
     public static void markRewrite(int slot, Lineage lineage) {
         if (!ENABLED || slot < 0) return;
         var current = merge.get();
         if (current == null || !current.modified) return;
+        rewrites.incrementAndGet();
         if (current.replacements.containsKey(slot)) current.replacements.put(slot, null);
         else current.replacements.put(slot, lineage);
     }
@@ -206,6 +217,7 @@ public final class SodiumQuadTrace {
     }
 
     private static void inspectLocalIndices(String sorter, Parts mesh, ByteBuffer view) {
+        readouts.incrementAndGet();
         var read = view.asReadOnlyBuffer().order(ByteOrder.nativeOrder()).asIntBuffer();
         if (read.remaining() == 0 || read.remaining() % 6 != 0) return;
         var owners = mesh.traceOwners();
