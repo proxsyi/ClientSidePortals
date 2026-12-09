@@ -49,6 +49,14 @@ record PortalOpening(String dimension, BlockPos corner, Direction.Axis axis, int
                 rect.minCorner.immutable(), axis, rect.axis1Size, rect.axis2Size));
     }
 
+    boolean contains(BlockPos pos) {
+        int heightOffset = pos.getY() - corner.getY();
+        int widthOffset = axis == Direction.Axis.X ? pos.getX() - corner.getX() : pos.getZ() - corner.getZ();
+        boolean onPlane = axis == Direction.Axis.X ? pos.getZ() == corner.getZ() : pos.getX() == corner.getX();
+        return onPlane && widthOffset >= 0 && widthOffset < width
+                && heightOffset >= 0 && heightOffset < height;
+    }
+
     String storageKey() {
         return dimension + "|" + corner.getX() + "|" + corner.getY() + "|" + corner.getZ()
                 + "|" + axis.getSerializedName() + "|" + width + "|" + height;

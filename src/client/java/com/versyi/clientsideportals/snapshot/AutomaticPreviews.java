@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 final class AutomaticPreviews {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
     private static final double DISTANCE = 20;
+    private static final double NEARBY_WARMUP = 5;
     private static final RayHit OCCLUDED = new RayHit(null, null);
     private static final float[][] SAMPLES = {
             {0, 0}, {-0.4f, 0}, {0.4f, 0}, {0, -0.4f}, {0, 0.4f},
@@ -128,7 +129,11 @@ final class AutomaticPreviews {
                 if (sighting.isPresent()) return sighting.get();
             }
         }
-        return null;
+        // Read and warm a close loaded Nether opening before a turn exposes it.
+        // Prefer the actual view above; no fog/geometry is drawn on this fallback.
+        return PortalOpening.nearPlayer(level, client.player.getBoundingBox(), NEARBY_WARMUP)
+                .flatMap(opening -> CachedPortalRoute.VANILLA.getFirst().sight(level, opening.corner(), eye))
+                .orElse(null);
     }
 
     private record RayHit(CachedPortalRoute<?> route, BlockPos pos) {}

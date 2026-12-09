@@ -117,7 +117,7 @@ public final class PreviewMeshProbe {
             }
 
             try {
-                MeshStats stats = compile(client, level, prepared.snapshot(), prepared.light(), mesh -> {
+                MeshStats stats = compileWithSprites(client, level, prepared.snapshot(), prepared.light(), mesh -> {
                     if (preview) {
                         PreviewSession.start(level, opening.get(), prepared.snapshot().destination(), mesh);
                         PreviewSession.queueNearby(client, prepared.snapshot(), prepared.light());
@@ -141,6 +141,11 @@ public final class PreviewMeshProbe {
 
     static MeshStats compile(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light,
                              java.util.function.Consumer<SectionCompiler.Results> consumer) {
+        return compileWithSprites(client, level, region, light, compiled -> consumer.accept(compiled.mesh()));
+    }
+
+    static MeshStats compileWithSprites(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light,
+                                        java.util.function.Consumer<PreviewAnimatedSprites.Compiled> consumer) {
         var models = client.getModelManager();
         var compiler = new SectionCompiler(false, false, models.getBlockStateModelSet(),
                 models.getFluidStateModelSet(), client.getBlockColors());
@@ -148,9 +153,11 @@ public final class PreviewMeshProbe {
         SectionPos section = SectionPos.of(region.destinationAnchor());
         try (var buffers = new SectionBufferBuilderPack()) {
             long start = System.nanoTime();
-            var compiled = compiler.compile(section, input, VertexSorting.DISTANCE_TO_ORIGIN, buffers);
+            var result = PreviewAnimatedSprites.capture(models.getBlockStateModelSet(), input, section,
+                    () -> compiler.compile(section, input, VertexSorting.DISTANCE_TO_ORIGIN, buffers));
+            var compiled = result.mesh();
             try {
-                consumer.accept(compiled);
+                consumer.accept(result);
                 int vertices = compiled.renderedLayers.values().stream()
                         .mapToInt(mesh -> mesh.drawState().vertexCount()).sum();
                 return new MeshStats(vertices, compiled.renderedLayers.size(), (System.nanoTime() - start) / 1_000_000L);

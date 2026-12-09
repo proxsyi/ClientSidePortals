@@ -68,7 +68,7 @@ public final class NetherSnapshots {
         if (origin.isEmpty()) return;
         try {
             long start = System.nanoTime();
-            Capture snapshot = capture(old, player.chunkPosition(), minecraft.options.getEffectiveRenderDistance());
+            Capture snapshot = capture(old, player.chunkPosition(), player.getEyePosition(), minecraft.options.getEffectiveRenderDistance());
             pending = new Pending(scope, next, origin.get(), snapshot, 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
@@ -110,7 +110,7 @@ public final class NetherSnapshots {
                 || (old.dimension().equals(Level.NETHER) && next.dimension().equals(Level.OVERWORLD));
     }
 
-    static Capture capture(ClientLevel level, ChunkPos center, int renderDistance) {
+    static Capture capture(ClientLevel level, ChunkPos center, net.minecraft.world.phys.Vec3 atmospherePosition, int renderDistance) {
         int radius = Math.min(32, Math.max(0, renderDistance));
         var columns = new ArrayList<ChunkPos>();
         var sections = new ArrayList<Section>();
@@ -157,7 +157,8 @@ public final class NetherSnapshots {
         }
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
         return new Capture(columns, sections, blockEntities, items, level.getMinSectionY(),
-                level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec());
+                level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec(),
+                SnapshotAtmosphere.capture(level, atmospherePosition));
     }
 
     private static CompoundTag coordinates(int x, int y, int z) {
@@ -190,6 +191,7 @@ public final class NetherSnapshots {
         root.putLongArray("loadedColumns", data.columns.stream().mapToLong(ChunkPos::pack).toArray());
         root.put("blockEntities", data.blockEntities);
         root.put("items", data.items);
+        root.put("atmosphere", data.atmosphere.toTag());
         ListTag sections = new ListTag();
         for (Section section : data.sections) {
             CompoundTag tag = coordinates(section.x, section.y, section.z);
@@ -226,7 +228,8 @@ public final class NetherSnapshots {
     record Section(int x, int y, int z, PalettedContainer<BlockState> states, SnapshotBiomes biomes) {}
 
     record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items,
-                           int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec) {}
+                           int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec,
+                           SnapshotAtmosphere atmosphere) {}
 
     private static final class Pending {
         final PortalCacheScope scope;

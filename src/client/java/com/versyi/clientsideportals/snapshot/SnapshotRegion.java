@@ -40,9 +40,11 @@ final class SnapshotRegion {
     private final Map<SectionKey, PalettedContainer<BlockState>> blocks;
     private final Map<SectionKey, SnapshotBiomes> biomes;
     private final SnapshotDecor decor;
+    private final SnapshotAtmosphere atmosphere;
 
     private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
-                           Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes, SnapshotDecor decor) {
+                           Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes, SnapshotDecor decor,
+                           SnapshotAtmosphere atmosphere) {
         this.destination = destination;
         this.destinationDimension = dimension;
         this.destinationAnchor = anchor;
@@ -52,6 +54,7 @@ final class SnapshotRegion {
         this.blocks = Map.copyOf(blocks);
         this.biomes = Map.copyOf(biomes);
         this.decor = decor;
+        this.atmosphere = atmosphere;
     }
 
     static SnapshotRegion read(Path file, PortalOpening expectedViewer,
@@ -151,7 +154,12 @@ final class SnapshotRegion {
             throw new IOException("Snapshot omits the arrival chunk");
         }
         return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes,
-                SnapshotDecor.read(root, min, max, columns));
+                SnapshotDecor.read(root, min, max, columns),
+                SnapshotAtmosphere.read(root.getCompoundOrEmpty("atmosphere"), dimension));
+    }
+
+    SnapshotAtmosphere atmosphere() {
+        return atmosphere;
     }
 
     String destinationDimension() {
@@ -207,6 +215,11 @@ final class SnapshotRegion {
             if (hasSection(x, y, z)) return y;
         }
         return minY - 1;
+    }
+
+    void forEachSectionState(net.minecraft.core.SectionPos section, java.util.function.Consumer<BlockState> each) {
+        var palette = blocks.get(new SectionKey(section.x(), section.y(), section.z()));
+        if (palette != null) palette.getAll(each);
     }
 
     boolean hasSection(int x, int y, int z) {

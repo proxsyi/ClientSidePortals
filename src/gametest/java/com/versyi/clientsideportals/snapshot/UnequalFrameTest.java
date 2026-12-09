@@ -40,6 +40,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         assertRigidMask(LARGE, SMALL);
         assertRigidMask(SMALL, LARGE);
         verifyProjectileIntersections();
+        verifyThinNativeFace();
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             game.getConnection().waitForChunksRender();
@@ -74,7 +75,23 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
             verifyObservedProjectile(context, server);
+            verifyWarmBeforeTurn(context, server);
         }
+    }
+
+    private static void verifyThinNativeFace() {
+        for (int side : new int[]{-1, 1}) {
+            for (double distance : new double[]{0.2, 0.29, 0.8, 9}) {
+                double depth = PreviewSession.maskDepth(distance * side, side) * side;
+                if (depth <= 0.125 || depth > 0.13)
+                    throw new AssertionError("Composited face does not cover its native film tightly");
+            }
+            if (PreviewSession.maskDepth(0.1 * side, side) * side >= 0)
+                throw new AssertionError("Slab-inside viewer should use the visible opposite face");
+        }
+        if (!LARGE.contains(LARGE.corner()) || LARGE.contains(LARGE.corner().above(LARGE.height()))
+                || LARGE.contains(LARGE.corner().north()) || LARGE.contains(LARGE.corner().west()))
+            throw new AssertionError("Portal interior permits an edge, frame, or neighboring depth");
     }
 
     private static void verifyProjectileIntersections() {
@@ -87,6 +104,25 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || PortalProjectiles.intersection(LARGE, before.add(7, 0, 0), after.add(7, 0, 0)) != null
                 || PortalProjectiles.intersection(LARGE, before, before.add(1, 0, 0)) != null)
             throw new AssertionError("Projectile preview admitted an outside/parallel path or missed a valid crossing");
+    }
+
+    private static void verifyWarmBeforeTurn(ClientGameTestContext context, TestServerContext server) {
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        server.runCommand("tp @a 4.0 82 -1.0 180 0");
+        context.waitTicks(8);
+        long frames = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.runOnClient(client -> AutomaticPreviews.enable(true));
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, LARGE)
+                && PreviewSession.meshedSectionCount() > 1, 180);
+        if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
+            throw new AssertionError("Portal drew outside its view while warming nearby cached sections");
+        server.runCommand("tp @a 4.0 82 -1.0 0 0");
+        context.waitFor(client -> PreviewSession.frameCount() > frames, 20);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Nearby hidden Nether preview preloaded multiple sections, drew nothing until the turn");
     }
 
     private static void verifyObservedProjectile(ClientGameTestContext context, TestServerContext server) {
@@ -165,7 +201,15 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 && PortalSeam.sourceDrawCount() > source && PortalSeam.destinationDrawCount() > destination
                 && PortalFrameCaps.drawCount() > caps, 220);
         context.waitTicks(10);
-        context.runOnClient(client -> readCenter(client, active));
+        context.runOnClient(client -> {
+            var target = PreviewSession.activeTarget().target();
+            var host = client.gameRenderer.mainRenderTarget();
+            if (target.width != host.width || target.height != host.height) {
+                throw new AssertionError("Portal target does not match full framebuffer resolution: "
+                        + target.width + "x" + target.height + " vs " + host.width + "x" + host.height);
+            }
+            readCenter(client, active);
+        });
         context.waitFor(client -> active.isDone(), 100);
         int changed = 0;
         for (int i = 0; i < active.join().length; i++)

@@ -81,7 +81,7 @@ public final class EndSnapshotCapture {
         try {
             BlockPos arrival = BlockPos.containing(state.position);
             capture = NetherSnapshots.capture(client.level, new ChunkPos(arrival.getX() >> 4, arrival.getZ() >> 4),
-                    client.options.getEffectiveRenderDistance());
+                    state.position.add(0, player.getEyeHeight(), 0), client.options.getEffectiveRenderDistance());
         } catch (RuntimeException ex) {
             WRITING.set(false);
             LOGGER.warn("Could not capture the observed End route", ex);

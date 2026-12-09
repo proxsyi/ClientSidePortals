@@ -11,6 +11,7 @@ import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
+import net.minecraft.resources.Identifier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -28,6 +29,8 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.Objects;
 
 /** Developer-only live pass for bounded captured regions and aligned Nether openings. */
@@ -36,6 +39,10 @@ final class PreviewSession {
     private static final int MAX_RESIDENT_SECTIONS = 96;
     private static final long MAX_RESIDENT_BYTES = 96L * 1024 * 1024;
     private static final int PLAN_TICKS_WITHOUT_VIEW = 3;
+    private static final int MAX_WARM_SECTIONS = 12;
+    // Vanilla Nether portal quads are at 6/16 and 10/16 of the block.
+    private static final double PORTAL_FACE = 0.125;
+    private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
     private static long frames;
     private static long endFrames;
@@ -69,11 +76,11 @@ final class PreviewSession {
     }
 
     static void start(ClientLevel level, PortalOpening viewer, PortalOpening destination,
-                      SectionCompiler.Results mesh) {
+                      PreviewAnimatedSprites.Compiled compiled) {
         stop();
         var next = new Active(level, viewer, destination, null, null);
         try {
-            next.append(next.anchor, mesh);
+            next.append(next.anchor, compiled);
             active = next; // An empty root can still have visible terrain in adjacent sections.
         } catch (RuntimeException e) {
             next.close();
@@ -87,7 +94,7 @@ final class PreviewSession {
         var next = new Active(level, null, null, opening, arrival);
         try {
             var region = arrival.region();
-            PreviewMeshProbe.compile(client, level, region, light, mesh -> next.append(next.anchor, mesh));
+            PreviewMeshProbe.compileWithSprites(client, level, region, light, compiled -> next.append(next.anchor, compiled));
             active = next;
             queueNearby(client, region, light);
             if (!next.hasTerrain() && next.plan == null) stop();
@@ -102,6 +109,7 @@ final class PreviewSession {
         Active session = active;
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
+        session.atmosphere = region.atmosphere();
         session.decor = region.decor();
         session.chests = PreviewChests.capture(region);
         if (session.unequal()) session.frameCaps = PortalFrameCaps.capture(region, session.destination);
@@ -159,7 +167,8 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             var plane = new Vector4f(0, 0, 0, 1);
             current.terrainCache.invalidate();
-            current.target.drawUploaded(client, encoder, layers, clip, plane, eye);
+            PreviewAnimatedSprites.markActive(client, current.visibleSprites);
+            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, current.atmosphere);
             PreviewDrops.draw(client, encoder, current.target.target(), current.decor, sectionOrigin(current.anchor),
                     eye, clip, plane);
             PreviewChests.draw(client, encoder, current.target.target(), current.chests, sectionOrigin(current.anchor),
@@ -179,6 +188,10 @@ final class PreviewSession {
 
     private static Vec3 sectionOrigin(SectionPos section) {
         return new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
+    }
+
+    static PreviewTarget activeTarget() {
+        return active == null ? null : active.target;
     }
 
     static int meshedSectionCount() {
@@ -269,8 +282,9 @@ final class PreviewSession {
         Vec3 normal = mapping.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
         Vector4f plane = new Vector4f((float) normal.x, 0, (float) normal.z,
                 (float) (-normal.dot(destinationPlane) - 0.15));
-        // Center plane is biased toward the current viewer to avoid coincident vanilla portal depth.
-        double surfaceBias = Math.min(0.19, Math.abs(signed) * 0.45) * sign;
+        // Keep the mask tight to the native face. A bias proportional to camera distance
+        // intersected the vanilla quad as the player approached and left a purple sliver.
+        double surfaceBias = maskDepth(signed, sign);
         var polygon = mask(local, position, surfaceBias);
         if (camera.cullFrustum != null) {
             var p = local.corner();
@@ -352,6 +366,15 @@ final class PreviewSession {
         return endFrames;
     }
 
+    static double maskDepth(double signed, double entrySide) {
+        double towardEntry = signed * entrySide;
+        // Avoid projecting a face behind the near plane from inside the vanilla portal slab.
+        // Once the player is on its departure side, traversal/dissolve owns the reveal.
+        if (towardEntry > PORTAL_FACE + 0.05) return (PORTAL_FACE + PORTAL_DEPTH_BIAS) * entrySide;
+        if (towardEntry > -PORTAL_FACE + 0.05) return (-PORTAL_FACE + PORTAL_DEPTH_BIAS) * entrySide;
+        return Math.min(PORTAL_FACE, Math.abs(signed) * 0.45) * entrySide;
+    }
+
     static List<Vector3fc> mask(PortalOpening portal, Vec3 eye, double normalBias) {
         boolean z = portal.axis() == Direction.Axis.X;
         var p = portal.corner();
@@ -385,7 +408,7 @@ final class PreviewSession {
         }
     }
 
-    private record Resident(List<GpuBuffer> buffers, List<PreviewTarget.Layer> layers, long bytes) {
+    private record Resident(List<GpuBuffer> buffers, List<PreviewTarget.Layer> layers, Set<Identifier> sprites, long bytes) {
         void close() {
             buffers.forEach(GpuBuffer::close);
         }
@@ -407,6 +430,8 @@ final class PreviewSession {
         int nextCandidate;
         int scannedWithoutCandidate;
         List<PreviewTarget.Layer> visible = List.of();
+        Set<Identifier> visibleSprites = Set.of();
+        int warmed;
         boolean geometryChanged;
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
@@ -414,6 +439,7 @@ final class PreviewSession {
         ApertureTraversal.Sample lastTraversal;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
+        SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
         List<PreviewChests.Chest> chests = List.of();
         List<BlockPos> frameCaps = List.of();
@@ -441,7 +467,8 @@ final class PreviewSession {
             return resident.values().stream().anyMatch(section -> !section.layers.isEmpty());
         }
 
-        void append(SectionPos section, SectionCompiler.Results mesh) {
+        void append(SectionPos section, PreviewAnimatedSprites.Compiled compiled) {
+            var mesh = compiled.mesh();
             long bytes = 0;
             var buffers = new ArrayList<GpuBuffer>();
             var layers = new ArrayList<PreviewTarget.Layer>();
@@ -459,7 +486,7 @@ final class PreviewSession {
                             (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f,
                             layer.translucent() ? mesh.transparencyState : null));
                 }
-                resident.put(section, new Resident(buffers, layers, bytes));
+                resident.put(section, new Resident(buffers, layers, compiled.sprites(), bytes));
                 residentBytes += bytes;
                 geometryChanged = true;
             } catch (RuntimeException e) {
@@ -480,9 +507,13 @@ final class PreviewSession {
                 scannedWithoutCandidate = 0;
             }
             var selected = new ArrayList<PreviewTarget.Layer>();
+            var sprites = new LinkedHashSet<Identifier>();
             for (var entry : resident.entrySet()) {
-                if (view.includes(anchor, entry.getKey())) selected.addAll(entry.getValue().layers);
+                if (!view.includes(anchor, entry.getKey())) continue;
+                selected.addAll(entry.getValue().layers);
+                sprites.addAll(entry.getValue().sprites);
             }
+            visibleSprites = Set.copyOf(sprites);
             visible = List.copyOf(selected);
             geometryChanged = false;
             return visible;
@@ -491,7 +522,24 @@ final class PreviewSession {
         void buildNext() {
             Plan work = plan;
             Selection selection = view;
-            if (work == null || selection == null || ++ticksWithoutView > PLAN_TICKS_WITHOUT_VIEW) return;
+            if (work == null) return;
+            if (selection == null) {
+                // A nearby opening can be prepared outside the player's view. Never
+                // draw it there, but budget a few of the nearest captured sections.
+                if (warmed >= MAX_WARM_SECTIONS || residentBytes >= MAX_RESIDENT_BYTES) return;
+                for (SectionPos section : work.candidates) {
+                    if (Math.abs(section.x() - anchor.x()) > 1 || Math.abs(section.y() - anchor.y()) > 1
+                            || Math.abs(section.z() - anchor.z()) > 1) continue;
+                    if (!resident.containsKey(section)) {
+                        buildSection(work, section);
+                        warmed++;
+                        return;
+                    }
+                }
+                warmed = MAX_WARM_SECTIONS;
+                return;
+            }
+            if (++ticksWithoutView > PLAN_TICKS_WITHOUT_VIEW) return;
             boolean atCapacity = resident.size() >= MAX_RESIDENT_SECTIONS || residentBytes >= MAX_RESIDENT_BYTES;
             SectionPos evict = null;
             if (atCapacity) {
@@ -524,12 +572,17 @@ final class PreviewSession {
                 geometryChanged = true;
                 RenderSystem.queueFencedTask(old::close);
             }
+            buildSection(work, candidate);
+        }
+
+        private void buildSection(Plan work, SectionPos section) {
             long start = PreviewTiming.start();
-            var mesh = work.compiler.compile(candidate, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers);
+            var compiled = PreviewAnimatedSprites.capture(models, work.region, section,
+                    () -> work.compiler.compile(section, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers));
             try {
-                append(candidate, mesh);
+                append(section, compiled);
             } finally {
-                mesh.release();
+                compiled.mesh().release();
                 work.buffers.clearAll();
                 PreviewTiming.section(start);
             }
@@ -544,6 +597,7 @@ final class PreviewSession {
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask) {
+            PreviewAnimatedSprites.markActive(client, visibleSprites);
             long now = System.nanoTime();
             var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
             boolean movingProjectile = projectiles.animating(now);
@@ -552,7 +606,7 @@ final class PreviewSession {
                 return;
             }
             long record = PreviewTiming.start();
-            target.drawUploaded(client, encoder, layers, clip, plane, eye, window);
+            target.drawUploaded(client, encoder, layers, clip, plane, eye, window, atmosphere);
             PreviewTiming.terrain(record);
             long decorations = PreviewTiming.start();
             dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
@@ -574,9 +628,10 @@ final class PreviewSession {
         }
 
         void target(int width, int height) {
-            float scale = Math.min(1, 512f / Math.max(width, height));
-            int w = Math.max(1, Math.round(width * scale));
-            int h = Math.max(1, Math.round(height * scale));
+            // Match the host render target pixel for pixel (including Retina).
+            // PortalRasterWindow limits raster work, not the texture's resolution.
+            int w = Math.max(1, width);
+            int h = Math.max(1, height);
             if (target != null && target.target().width == w && target.target().height == h) return;
             if (target != null) {
                 PreviewTarget old = target;

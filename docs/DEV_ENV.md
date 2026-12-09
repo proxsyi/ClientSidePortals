@@ -97,3 +97,10 @@ The larger stationary fixture uses 631 saved sections and builds a view-dependen
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame/arrow test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.
 
 The arrow cue observes an actual local arrow crossing or approaching a lit opening and continues its image briefly in the detached preview. The cue is not a destination entity, collision, damage calculation, or proof of remote arrival. It carries no cross-client data, and an unseen or out-of-aperture shot does not trigger it. The camera can still see only the local aperture.
+
+### Manual preview quality checks
+
+- The detached target matches the main framebuffer size. The screen-space scissor limits where it draws; it does not downscale the view. Test at windowed and high-DPI sizes when comparing quality and frame pacing.
+- A nearby lit opening can warm a bounded set of cached sections offscreen. Turning toward it prioritizes the view and its look-ahead region. Only observed, saved sections are available; uncaptured terrain is not generated or requested from a server.
+- Fresh captures include the destination's native sky and fog inputs. Old snapshots load with dimension-specific defaults until a new crossing refreshes them. The Overworld pass currently covers sky color and horizon, not moving celestial bodies or weather; the End uses Minecraft's End sky texture.
+- The detached mesh retains animated block and fluid sprite IDs and keeps the native texture animation live with Sodium's visible-only setting. No block entity simulation is run for snapshots.

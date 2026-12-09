@@ -54,10 +54,11 @@ final class PreviewTarget implements AutoCloseable {
         return RenderPipelines.register(builder.build());
     }
 
+    private static final int VIEW_BYTES = 128;
     private final TextureTarget target;
 
     // Explicit initialization before the game prepares shader pipelines.
-    static void register() {}
+    static void register() { DetachedSky.register(); }
 
     PreviewTarget(int width, int height) {
         target = new TextureTarget("Detached portal preview", width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
@@ -97,6 +98,11 @@ final class PreviewTarget implements AutoCloseable {
 
     void drawUploaded(Minecraft client, CommandEncoder encoder, Collection<Layer> layers,
                       Matrix4f clip, Vector4f exitPlane, Vec3 eye, PortalRasterWindow window) {
+        drawUploaded(client, encoder, layers, clip, exitPlane, eye, window, SnapshotAtmosphere.NEUTRAL);
+    }
+
+    void drawUploaded(Minecraft client, CommandEncoder encoder, Collection<Layer> layers, Matrix4f clip,
+                      Vector4f exitPlane, Vec3 eye, PortalRasterWindow window, SnapshotAtmosphere atmosphere) {
         var heap = encoder.transientMemory();
         var shader = RenderSystem.getCompiledPipeline(TERRAIN);
         var atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
@@ -110,7 +116,7 @@ final class PreviewTarget implements AutoCloseable {
         if (opaqueIndices != 0) sequential.getBuffer(opaqueIndices);
         var draws = new java.util.ArrayList<Draw>(layers.size());
         int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
-        int stride = (80 + alignment - 1) / alignment * alignment;
+        int stride = (VIEW_BYTES + alignment - 1) / alignment * alignment;
         // Finish index mappings before opening the shared uniform allocation.
         var indexSlices = new GpuBufferSlice[order.size()];
         for (int i = 0; i < order.size(); i++) {
@@ -123,7 +129,7 @@ final class PreviewTarget implements AutoCloseable {
             }
         }
         if (!order.isEmpty()) {
-            try (var uniforms = heap.allocateGpuMapped((long) stride * (order.size() - 1) + 80, alignment,
+            try (var uniforms = heap.allocateGpuMapped((long) stride * (order.size() - 1) + VIEW_BYTES, alignment,
                     GpuBuffer.USAGE_UNIFORM)) {
                 var transform = new Matrix4f();
                 var shiftedPlane = new Vector4f();
@@ -134,12 +140,26 @@ final class PreviewTarget implements AutoCloseable {
                     shiftedPlane.set(exitPlane);
                     shiftedPlane.w += exitPlane.x * layer.x() + exitPlane.y * layer.y() + exitPlane.z * layer.z();
                     shiftedPlane.get(offset + 64, uniforms.data());
-                    draws.add(new Draw(layer, uniforms.slice().slice(offset, 80), indexSlices[i]));
+                    var fog = atmosphere.fogColor();
+                    float renderEnd = atmosphere == SnapshotAtmosphere.NEUTRAL ? 8192
+                            : Math.max(16, client.options.getEffectiveRenderDistance() * 16f);
+                    float renderStart = renderEnd - Math.clamp(renderEnd / 10f, 4, 64);
+                    uniforms.data().putFloat(offset + 80, (float) eye.x - layer.x())
+                            .putFloat(offset + 84, (float) eye.y - layer.y())
+                            .putFloat(offset + 88, (float) eye.z - layer.z())
+                            .putFloat(offset + 92, 0)
+                            .putFloat(offset + 96, fog.x()).putFloat(offset + 100, fog.y())
+                            .putFloat(offset + 104, fog.z()).putFloat(offset + 108, 1)
+                            .putFloat(offset + 112, atmosphere.fogStart())
+                            .putFloat(offset + 116, Math.max(atmosphere.fogStart() + 0.001f, atmosphere.fogEnd()))
+                            .putFloat(offset + 120, renderStart).putFloat(offset + 124, renderEnd);
+                    draws.add(new Draw(layer, uniforms.slice().slice(offset, VIEW_BYTES), indexSlices[i]));
                 }
             }
         }
+        boolean hasSky = DetachedSky.draw(client, encoder, target, clip, eye, window, atmosphere);
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
-                target.getColorTextureView(), Optional.of(new Vector4f(0.1f, 0.04f, 0.2f, 1.0f)),
+                target.getColorTextureView(), hasSky ? Optional.empty() : Optional.of(atmosphere.clearColor()),
                 target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {
             if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
             boolean transparent = false;

@@ -62,7 +62,7 @@ interface CachedPortalRoute<P> {
             SnapshotRegion region = SnapshotRegion.read(file, opening, codec);
             PortalOpening target = region.destination();
             var light = SnapshotBlockLight.rebuild(region);
-            return (client, level) -> PreviewMeshProbe.compile(client, level, region, light, mesh -> {
+            return (client, level) -> PreviewMeshProbe.compileWithSprites(client, level, region, light, mesh -> {
                 PreviewSession.start(level, opening, target, mesh);
                 PreviewSession.queueNearby(client, region, light);
             });

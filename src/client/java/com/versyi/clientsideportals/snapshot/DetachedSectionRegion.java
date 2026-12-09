@@ -31,9 +31,20 @@ final class DetachedSectionRegion extends RenderSectionRegion {
         this.biomeRegistry = clientLevel.registryAccess().lookupOrThrow(Registries.BIOME);
     }
 
+    void forEachSectionState(net.minecraft.core.SectionPos section, java.util.function.Consumer<BlockState> each) {
+        snapshot.forEachSectionState(section, each);
+    }
+
     @Override
     public BlockState getBlockState(BlockPos pos) {
-        return snapshot.blockState(pos).orElseGet(Blocks.AIR::defaultBlockState);
+        BlockState state = snapshot.blockState(pos).orElseGet(Blocks.AIR::defaultBlockState);
+        var opening = snapshot.destination();
+        // Only the linked exit's vanilla film is replaced. Leave its obsidian
+        // frame and any unrelated captured portals untouched.
+        if (opening != null && state.is(Blocks.NETHER_PORTAL) && opening.contains(pos)) {
+            return Blocks.AIR.defaultBlockState();
+        }
+        return state;
     }
 
     @Override

@@ -253,6 +253,81 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         }
     }
 
+    static void assertAnimatedPortalBlocks(ClientGameTestContext context,
+                                                  net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        var fixture = fixture(false, true);
+        context.runOnClient(client -> PreviewMeshProbe.compileWithSprites(client, client.level, fixture.region(),
+                SnapshotBlockLight.rebuild(fixture.region()), compiled -> {
+                    var ids = compiled.sprites().stream().map(Object::toString).toList();
+                    if (!ids.contains("minecraft:block/magma") || !ids.contains("minecraft:block/lava_still")
+                            || !ids.contains("minecraft:block/lava_flow")) {
+                        throw new AssertionError("Detached compiler missed animated block or fluid sprites: " + ids);
+                    }
+                }));
+        var portal = viewerOpening();
+        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                .resolve("client-side-portals"));
+        try {
+            Files.createDirectories(cache);
+            NbtIo.writeCompressed(fixture.tag(), NetherSnapshots.fileFor(cache, portal));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        server.runCommand("gamerule minecraft:advance_time false");
+        server.runCommand("gamerule minecraft:advance_weather false");
+        server.runCommand("weather clear");
+        server.runCommand("time set noon");
+        server.runCommand("fill -4 79 -6 7 79 5 minecraft:stone");
+        server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
+        server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
+        server.runCommand("setblock 0 81 2 minecraft:fire");
+        server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+        long frames = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.waitFor(client -> PreviewSession.activeTarget() != null
+                && PreviewSession.frameCount() > frames + 2, 240);
+        // Let all mesh and initial animation work finish; only the detached scene contains magma or lava.
+        context.waitTicks(45);
+        int[] first = readDetachedCenter(context);
+        for (int i = 0; i < 10; i++) {
+            context.waitTicks(4);
+            int[] next = readDetachedCenter(context);
+            int changed = 0;
+            for (int pixel = 0; pixel < first.length; pixel++) {
+                if (first[pixel] != next[pixel]) changed++;
+            }
+            if (changed > 12) {
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Stationary detached animated block textures changed {} center pixels", changed);
+                return;
+            }
+        }
+        throw new AssertionError("Animated destination textures froze after initial mesh and texture uploads");
+    }
+
+    private static int[] readDetachedCenter(ClientGameTestContext context) {
+        var done = new CompletableFuture<int[]>();
+        context.runOnClient(client -> {
+            var target = PreviewSession.activeTarget();
+            if (target == null) throw new AssertionError("No live detached target");
+            Screenshot.takeScreenshot(target.target(), image -> {
+                try (image) {
+                    var pixels = new int[49 * 49];
+                    int index = 0;
+                    for (int y = image.getHeight() / 2 - 24; y <= image.getHeight() / 2 + 24; y++) {
+                        for (int x = image.getWidth() / 2 - 24; x <= image.getWidth() / 2 + 24; x++) {
+                            pixels[index++] = image.getPixel(x, y);
+                        }
+                    }
+                    done.complete(pixels);
+                } catch (RuntimeException ex) {
+                    done.completeExceptionally(ex);
+                }
+            });
+        });
+        context.waitFor(client -> done.isDone(), 100);
+        return done.join();
+    }
+
     private static void assertConservativeSectionPlanes() {
         var random = new java.util.Random(6392613);
         int rejected = 0;
@@ -996,6 +1071,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
     }
 
     private static Fixture fixture(boolean rotated) {
+        return fixture(rotated, false);
+    }
+
+    private static Fixture fixture(boolean rotated, boolean animated) {
         var source = viewerOpening();
         var axis = rotated ? Direction.Axis.Z : Direction.Axis.X;
         var dest = new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), axis, 2, 3);
@@ -1014,6 +1093,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         states.set(3, 0, 6, Blocks.NETHERRACK.defaultBlockState());
         states.set(4, 2, 8, Blocks.STAINED_GLASS.red().defaultBlockState());
         states.set(6, 2, 7, Blocks.CHEST.defaultBlockState());
+        if (animated) {
+            for (int y = 0; y <= 6; y++) {
+                for (int x = 1; x <= 8; x++) states.set(x, y, 8, Blocks.MAGMA_BLOCK.defaultBlockState());
+            }
+            states.set(6, 1, 6, Blocks.LAVA.defaultBlockState());
+        }
 
         var section = new CompoundTag();
         section.putInt("x", 0);
