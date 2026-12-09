@@ -159,6 +159,9 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.arrivalReplayIsolationOnly', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
+    if (providers.gradleProperty('portalHostDrawMeasurement').isPresent())
+        systemProperty 'clientSidePortals.hostDrawMeasurement', 'true'
+
     if (providers.gradleProperty('portalTextFixture').isPresent())
         systemProperty 'clientSidePortals.portalTextFixture', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')

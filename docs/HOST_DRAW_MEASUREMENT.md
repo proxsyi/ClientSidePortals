@@ -1,0 +1,42 @@
+# Source-world opaque draw measurement
+
+The host-side question is separate from existing detached preview culling:
+would source terrain already covered by a ready aperture be costly enough to
+justify skipping its opaque draws? No production render behavior is changed.
+
+## Reproduce on the pinned Sodium profile
+
+Put only Sodium 0.9.4 for Minecraft 26.3 in the disposable game-test mod
+directory (see [DEV_ENV.md](DEV_ENV.md)). Run:
+
+```sh
+./gradlew --offline runClientGameTest -PportalBetaFixtureOnly -PportalHostDrawMeasurement
+```
+
+The 8×6 end of the real unequal Survival fixture warms an existing saved
+destination, measures a reference trace and restarts the preview without
+rebuilding the world. It separately measures first exact full-framebuffer
+coverage after activation and replays the same close sidestep trace with
+the measurement active. These are local wall-clock p95 intervals, not
+isolated GPU duration or an FPS claim. The activation sample is a fresh
+preview from an already saved snapshot; it is not cold filesystem I/O or
+first-ever portal travel.
+
+The opt-in, game-test-only mixin observes both indexed branches after Sodium
+has found a non-empty SOLID slice mask. Cached batches are not rebuilt every
+frame. Thus the denominator counts candidate section submissions observed
+during actual **command rebuilds**, not every draw or all visible chunks.
+Samples enter the report only when the adjacent final frames both showed
+the same completely drawn non-dissolving aperture. The inset mask requires
+the whole padded section box to project strictly inside the portal and be
+strictly behind it. That padding is valid only as a fixture convention;
+production must verify real conservative mesh bounds before dropping a
+command. Boundary cases stay in the denominator, not the candidate count.
+
+There is no command interception in the shipped mod or the default game
+tests. Iris is explicitly excluded from this fixture. A later optimization
+would need separate exact same-pose before/after comparisons of host pixels,
+rim/foreground depth and suitable GPU profiling, plus visible shadow,
+reflection, and history checks for any shader pack with a documented
+independent camera pass. No optimization of those passes is justified by
+this measurement.

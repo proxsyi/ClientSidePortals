@@ -1,0 +1,163 @@
+package com.versyi.clientsideportals.snapshot;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
+import org.slf4j.LoggerFactory;
+
+import java.util.Locale;
+
+/** Optional measurement in a disposable Sodium fixture. Never changes terrain commands. */
+@SuppressWarnings("UnstableApiUsage")
+public final class HostDrawMeasurement {
+    private static final double PAD = 0.5, RIM = 0.125;
+    private static final int SAMPLE_FRAMES = 80;
+    private static HostDrawMeasurement active;
+    private static Object solid;
+    private static boolean registered;
+    private final PortalOpening portal;
+    private final long started = System.nanoTime();
+    private final int fullWidth, fullHeight;
+    private long completeFrames = PreviewSession.frameCount();
+    private long firstExactNs;
+    private long sectionCommands, candidates, classificationNs;
+    private long pendingCommands, pendingCandidates, pendingNs;
+    private int frames, observedExactFrames;
+    private boolean readyForCommands;
+
+    private HostDrawMeasurement(PortalOpening portal, Minecraft client) {
+        this.portal = portal;
+        var target = client.gameRenderer.mainRenderTarget();
+        fullWidth = target.width;
+        fullHeight = target.height;
+    }
+
+    static void collect(ClientGameTestContext context, TestServerContext server, PortalOpening portal) {
+        if (!Boolean.getBoolean("clientSidePortals.hostDrawMeasurement")) return;
+        var loader = FabricLoader.getInstance();
+        if (loader.isModLoaded("iris") || loader.getModContainer("sodium")
+                .filter(mod -> mod.getMetadata().getVersion().getFriendlyString().equals("0.9.4+mc26.3")).isEmpty())
+            throw new IllegalStateException("Host draw measurement requires the pinned Sodium profile without Iris");
+        if (portal.axis() != Direction.Axis.X) throw new IllegalArgumentException("Fixture requires an X aperture");
+        Runnable motion = () -> {
+            for (int i = 0; i < 8; i++) {
+                double x = i % 2 == 0 ? 3.4 : 4.6;
+                server.runCommand("tp @a " + x + " 82 -2.0 0 0");
+                context.waitTicks(2);
+            }
+        };
+        server.runCommand("tp @a 4.0 82 -2.0 0 0");
+        context.waitTicks(12);
+        String baseline = FramePacing.measure(context, motion);
+        server.runCommand("tp @a 4.0 82 -2.0 0 0");
+        context.waitTicks(12);
+        context.runOnClient(client -> {
+            if (!registered) {
+                LevelRenderEvents.END_MAIN.register(render -> {
+                    if (active != null) active.endFrame();
+                });
+                registered = true;
+            }
+            if (solid == null) {
+                try {
+                    solid = Class.forName("net.caffeinemc.mods.sodium.client.render.chunk.terrain.DefaultTerrainRenderPasses")
+                            .getField("SOLID").get(null);
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("Cannot resolve pinned Sodium opaque pass", e);
+                }
+            }
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        context.waitTicks(9);
+        context.runOnClient(client -> {
+            active = new HostDrawMeasurement(portal, client);
+            AutomaticPreviews.enable(true);
+        });
+        try {
+            context.waitFor(client -> active.firstExactNs > 0, 300);
+            String pacing = FramePacing.measure(context, motion);
+            context.waitFor(client -> active.frames >= SAMPLE_FRAMES, 300);
+            context.runOnClient(client -> {
+                if (active.observedExactFrames == 0 || active.sectionCommands == 0)
+                    throw new AssertionError("Pinned Sodium hook saw no source SOLID command work paired with an exact aperture");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Host draw audit: {}; baseline moving window {}; instrumented moving window {}",
+                        active.report(), baseline, pacing);
+            });
+        } finally {
+            context.runOnClient(client -> active = null);
+            server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+        }
+    }
+
+    public static void observe(Object pass, int x, int y, int z) {
+        HostDrawMeasurement m = active;
+        if (m == null || pass != solid || !m.readyForCommands) return;
+        long start = System.nanoTime();
+        var eye = Minecraft.getInstance().gameRenderer.mainCamera().position();
+        m.pendingCommands++;
+        if (m.contains(eye, x, y, z)) m.pendingCandidates++;
+        m.pendingNs += System.nanoTime() - start;
+    }
+
+    private boolean contains(Vec3 eye, int sectionX, int sectionY, int sectionZ) {
+        double plane = portal.corner().getZ() + 0.5;
+        double side = Math.signum(plane - eye.z);
+        if (Math.abs(plane - eye.z) <= 0.5) return false;
+        // Bias the source-facing plane outward; reject edge-bound geometry. The
+        // half-block pad is a fixture convention, not a bound for arbitrary models.
+        plane -= side * 0.13;
+        double left = portal.corner().getX() + RIM, right = portal.corner().getX() + portal.width() - RIM;
+        double bottom = portal.corner().getY() + RIM, top = portal.corner().getY() + portal.height() - RIM;
+        for (int iz = 0; iz < 2; iz++) {
+            double z = sectionZ * 16.0 + (iz == 0 ? -PAD : 16 + PAD);
+            if ((z - plane) * side <= 0.26) return false;
+            double f = (plane - eye.z) / (z - eye.z);
+            for (int ix = 0; ix < 2; ix++) {
+                double x = sectionX * 16.0 + (ix == 0 ? -PAD : 16 + PAD);
+                double px = eye.x + (x - eye.x) * f;
+                if (px <= left || px >= right) return false;
+            }
+            for (int iy = 0; iy < 2; iy++) {
+                double y = sectionY * 16.0 + (iy == 0 ? -PAD : 16 + PAD);
+                double py = eye.y + (y - eye.y) * f;
+                if (py <= bottom || py >= top) return false;
+            }
+        }
+        return true;
+    }
+
+    private void endFrame() {
+        long total = PreviewSession.frameCount();
+        var client = Minecraft.getInstance();
+        boolean exact = total > completeFrames && PreviewSession.isActiveFor(client.level, portal)
+                && PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().reveal() == 0;
+        completeFrames = total;
+        if (exact) {
+            var target = PreviewSession.activeTarget().target();
+            if (target.width != fullWidth || target.height != fullHeight)
+                throw new AssertionError("Exact preview was not full framebuffer size");
+            if (firstExactNs == 0) firstExactNs = System.nanoTime() - started;
+            if (pendingCommands > 0) observedExactFrames++;
+            sectionCommands += pendingCommands;
+            candidates += pendingCandidates;
+            classificationNs += pendingNs;
+        }
+        readyForCommands = exact;
+        if (firstExactNs != 0) frames++;
+        pendingCommands = pendingCandidates = pendingNs = 0;
+    }
+
+    private String report() {
+        return String.format(Locale.ROOT,
+                "fresh preview activation (warm saved snapshot) to exact %.2f ms at %dx%d; %d paired exact frames with rebuilt SOLID section submissions; "
+                        + "%d / %d fixture-bound candidates; instrumented average %.3f µs per section",
+                firstExactNs / 1_000_000.0, fullWidth, fullHeight, observedExactFrames,
+                candidates, sectionCommands, classificationNs / (Math.max(1, sectionCommands) * 1_000.0));
+    }
+}
