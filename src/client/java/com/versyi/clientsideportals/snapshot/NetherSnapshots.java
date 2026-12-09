@@ -38,7 +38,9 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -125,6 +127,7 @@ public final class NetherSnapshots {
         var columns = new ArrayList<ChunkPos>();
         var sections = new ArrayList<Section>();
         var included = new java.util.HashSet<ChunkPos>();
+        var biomeHalo = new HashMap<ChunkPos, BitSet>();
         var blockEntities = new ListTag();
         var items = new ListTag();
         var boats = new ListTag();
@@ -152,10 +155,24 @@ public final class NetherSnapshots {
             ChunkPos pos = chunk.getPos();
             columns.add(pos);
             included.add(pos);
+            var occupied = new BitSet(data.length);
             for (int index = 0; index < data.length; index++) {
                 if (data[index].hasOnlyAir()) continue;
+                occupied.set(index);
                 sections.add(new Section(pos.x(), level.getSectionYFromSectionIndex(index), pos.z(),
                         data[index].getStates().copy(), SnapshotBiomes.capture(data[index])));
+            }
+            if (!occupied.isEmpty()) {
+                // Native biome zoom and the maximum client blend radius can sample the
+                // adjoining section, including when the entire section is air.
+                var nearby = (BitSet) occupied.clone();
+                for (int y = occupied.nextSetBit(0); y >= 0; y = occupied.nextSetBit(y + 1)) {
+                    nearby.set(Math.max(0, y - 1), Math.min(data.length, y + 2));
+                }
+                for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                    var neighbor = new ChunkPos(pos.x() + dx, pos.z() + dz);
+                    biomeHalo.computeIfAbsent(neighbor, key -> new BitSet()).or(nearby);
+                }
             }
             for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
                 if (blockEntities.size() >= MAX_VISUAL_RECORDS) break;
@@ -164,6 +181,20 @@ public final class NetherSnapshots {
                 CompoundTag visual = coordinates(p.getX(), p.getY(), p.getZ());
                 visual.putString("type", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(e.getValue().getType()).toString());
                 blockEntities.add(visual);
+            }
+        }
+        var airBiomes = new ArrayList<BiomeSection>();
+        halo: for (var chunk : candidates) {
+            var pos = chunk.getPos();
+            if (!included.contains(pos)) continue;
+            var nearby = biomeHalo.get(pos);
+            if (nearby == null) continue;
+            var data = chunk.getSections();
+            for (int y = nearby.nextSetBit(0); y >= 0; y = nearby.nextSetBit(y + 1)) {
+                if (!data[y].hasOnlyAir()) continue;
+                if (airBiomes.size() == SnapshotRegion.MAX_AIR_BIOME_SECTIONS) break halo;
+                var biomes = SnapshotBiomes.capture(data[y]);
+                if (biomes != null) airBiomes.add(new BiomeSection(pos.x(), level.getSectionYFromSectionIndex(y), pos.z(), biomes));
             }
         }
         for (Entity entity : level.entitiesForRendering()) {
@@ -190,7 +221,7 @@ public final class NetherSnapshots {
             }
         }
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
-        return new Capture(columns, sections, blockEntities, items, boats, level.getMinSectionY(),
+        return new Capture(columns, sections, airBiomes, blockEntities, items, boats, level.getMinSectionY(),
                 level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec(),
                 SnapshotAtmosphere.capture(level, atmospherePosition), SnapshotLighting.capture(level, atmospherePosition),
                 level.dimensionType().hasSkyLight(), level.dimensionType().cardinalLightType());
@@ -256,6 +287,15 @@ public final class NetherSnapshots {
             sections.add(tag);
         }
         root.put("sections", sections);
+        if (!data.airBiomes.isEmpty()) {
+            ListTag halo = new ListTag();
+            for (var section : data.airBiomes) {
+                var tag = coordinates(section.x, section.y, section.z);
+                tag.put("biomes", section.biomes.toTag());
+                halo.add(tag);
+            }
+            root.put("airBiomes", halo);
+        }
         return root;
     }
 
@@ -282,7 +322,9 @@ public final class NetherSnapshots {
 
     record Section(int x, int y, int z, PalettedContainer<BlockState> states, SnapshotBiomes biomes) {}
 
-    record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items, ListTag boats,
+    record BiomeSection(int x, int y, int z, SnapshotBiomes biomes) {}
+
+    record Capture(List<ChunkPos> columns, List<Section> sections, List<BiomeSection> airBiomes, ListTag blockEntities, ListTag items, ListTag boats,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec,
                            SnapshotAtmosphere atmosphere, SnapshotLighting lighting, boolean skyLight,
                            net.minecraft.world.level.CardinalLighting.Type cardinalLight) {}
