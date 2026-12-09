@@ -13,13 +13,17 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.concurrent.CompletableFuture;
 
 /** Same-world feature-off baseline for a stale distant silhouette after a real portal return. */
 @SuppressWarnings("UnstableApiUsage")
 final class ArrivalReplayIsolationCheck implements AutoCloseable {
     private static final String SNAPSHOT_ARRIVAL = "clientSidePortals.testSnapshotArrival";
-    private static final String SCENE_POSE = "tp @a 39.5 81 7.5 0 0"; // aperture is out of frame, behind the camera
+    // Move the matched pose into chunk row 1 so Sodium can load row 7 as a
+    // required meshing neighbor for our distant row-6 silhouette.
+    private static final Vec3 SCENE_POSITION = new Vec3(39.5, 81, 23.5);
+    private static final Path EVIDENCE = Path.of("arrival-replay-evidence").toAbsolutePath();
     private static final String LIVE = "minecraft:cyan_concrete";
     private static final String STALE = "minecraft:red_concrete";
     // The integrated server's 8-chunk setting did not deliver row 7 in this fixture.
@@ -59,16 +63,17 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
             server.runCommand("gamerule minecraft:advance_weather false");
             server.runCommand("time set noon");
             server.runCommand("weather clear");
-            // Near wall occupies a few distant chunks and mimics a stepped edge and separate crown.
-            // Everything besides these deliberate color swaps remains the same save and camera.
+            // The distant wall mimics a stepped edge and separate crown; the
+            // small stable platform keeps camera height identical on both passes.
             server.runCommand("forceload add 16 96 64 111");
+            server.runCommand("fill 38 80 22 41 80 25 minecraft:smooth_stone");
             moveToControlPose(context, server);
             context.waitTicks(24);
             long snapshotBefore = context.computeOnClient(client -> PortalTransitions.snapshotFrameCount());
             fillMarker(server, LIVE);
-            Frame baseline = settledFrame(context);
+            Frame baseline = settledFrame(context, LIVE, "01-live-feature-off.png");
             fillMarker(server, STALE);
-            Frame stale = settledFrame(context);
+            Frame stale = settledFrame(context, STALE, "02-stale-positive-control.png");
             if (context.computeOnClient(client -> PortalTransitions.snapshotFrameCount()) != snapshotBefore)
                 throw new AssertionError("Feature-off control unexpectedly drew an arrival snapshot");
             return new ArrivalReplayIsolationCheck(context, oldDistance, oldFade, oldBob, baseline, stale);
@@ -101,9 +106,9 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     void verifyAfterReturn(ClientGameTestContext context, TestServerContext server) {
         moveToControlPose(context, server);
         long lastSnapshotFrame = context.computeOnClient(client -> PortalTransitions.snapshotFrameCount());
-        Frame immediate = settledFrame(context);
+        Frame immediate = settledFrame(context, LIVE, "03-live-just-after-handoff.png");
         context.waitTicks(80); // longer than the full 2.5 s hold and 750 ms blend cap
-        Frame after = settledFrame(context);
+        Frame after = settledFrame(context, LIVE, "04-live-after-settle.png");
         if (context.computeOnClient(client -> PortalTransitions.snapshotFrameCount()) != lastSnapshotFrame)
             throw new AssertionError("Arrival terrain was redrawn after the handoff had already completed");
         compare(immediate);
@@ -114,17 +119,20 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
         if (actual.width != baseline.width || actual.height != baseline.height
                 || !actual.pose.equals(baseline.pose) || !stale.pose.equals(baseline.pose))
             throw new AssertionError("Feature-off and post-handoff frames used different camera or render distance");
-        int differingControl = 0, liveLike = 0, staleLike = 0;
+        int differingControl = 0, liveLike = 0, staleLike = 0, maxControlDifference = 0;
         for (int i = 0; i < baseline.colors.length; i++) {
             int livePixel = baseline.colors[i], stalePixel = stale.colors[i], shownPixel = actual.colors[i];
-            if (distance(livePixel, stalePixel) < 38) continue; // exclude unrelated sky, HUD and terrain
+            int controlDifference = distance(livePixel, stalePixel);
+            maxControlDifference = Math.max(maxControlDifference, controlDifference);
+            if (controlDifference < 38) continue; // exclude unrelated sky, HUD and terrain
             differingControl++;
             if (distance(shownPixel, livePixel) <= 12) liveLike++;
             if (distance(shownPixel, stalePixel) <= 12) staleLike++;
         }
         if (differingControl < 100 || liveLike * 100 < differingControl * 95 || staleLike * 100 > differingControl)
             throw new AssertionError("Far silhouette replay or insensitive control: " + liveLike + " live, "
-                    + staleLike + " stale of " + differingControl + " control pixels");
+                    + staleLike + " stale of " + differingControl + " control pixels, max control distance "
+                    + maxControlDifference + "; see " + EVIDENCE);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Settled arrival vs matched feature-off frame: {} / {} changed silhouette pixels matched live; {} matched stale",
                 liveLike, differingControl, staleLike);
@@ -143,8 +151,9 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     }
 
     private static void moveToControlPose(ClientGameTestContext context, TestServerContext server) {
-        server.runCommand("execute in minecraft:overworld run " + SCENE_POSE);
-        context.waitFor(client -> client.player != null && client.player.position().distanceToSqr(new Vec3(39.5, 81, 7.5)) < 1e-6
+        server.runCommand("execute in minecraft:overworld run tp @a " + SCENE_POSITION.x + " "
+                + SCENE_POSITION.y + " " + SCENE_POSITION.z + " 0 0"); // aperture behind the camera
+        context.waitFor(client -> client.player != null && client.player.position().distanceToSqr(SCENE_POSITION) < 1e-6
                 && client.player.getYRot() == 0 && client.player.getXRot() == 0
                 && client.options.getEffectiveRenderDistance() == 8 && client.gui.screen() == null, 100);
     }
@@ -156,7 +165,29 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
         }
     }
 
-    private static Frame settledFrame(ClientGameTestContext context) {
+    private static boolean markerArrived(net.minecraft.client.Minecraft client, BlockPos marker, String block) {
+        var level = client.level;
+        if (level == null) return false;
+        // Sodium ChunkTracker requires the central column plus all eight
+        // neighbors, even if the marker's own block packet already arrived.
+        int cx = marker.getX() >> 4, cz = marker.getZ() >> 4;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (!level.hasChunk(cx + dx, cz + dz)) return false;
+            }
+        }
+        return block.equals(BuiltInRegistries.BLOCK.getKey(level.getBlockState(marker).getBlock()).toString());
+    }
+
+    private static Frame settledFrame(ClientGameTestContext context, String expected, String filename) {
+        Path output = EVIDENCE.resolve(filename);
+        try {
+            Files.createDirectories(EVIDENCE);
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        context.waitFor(client -> markerArrived(client, HILL_CHECK, expected)
+                && markerArrived(client, CROWN_CHECK, expected), 180);
         context.waitFor(client -> client.levelRenderer.hasRenderedAllSections(), 180);
         context.waitTicks(8); // let camera interpolation and visual effects stabilize
         var result = new CompletableFuture<Frame>();
@@ -172,12 +203,18 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
                     for (int y = top; y < bottom; y++) {
                         for (int x = left; x < right; x++) colors[index++] = image.getPixel(x, y);
                     }
+                    image.writeToFile(output);
                     result.complete(new Frame(width, height, pose, colors));
+                } catch (IOException failure) {
+                    result.completeExceptionally(failure);
                 }
             });
         });
         context.waitFor(client -> result.isDone(), 100);
-        return result.join();
+        var frame = result.join();
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Saved matched arrival probe {} at {}", output, frame.pose);
+        return frame;
     }
 
     private static int distance(int a, int b) {
