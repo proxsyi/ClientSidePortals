@@ -1578,6 +1578,9 @@ final class PreviewSession {
                     snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
+            if (snapshotForDisplay != null && snapshotForDisplay.weather().wet())
+                PortalWeather.draw(client, encoder, target, snapshotForDisplay.weather(), drawAtmosphere,
+                        sectionOrigin(anchor), eye, clip, plane, window, now);
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }

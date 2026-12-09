@@ -97,6 +97,8 @@ def nativeGeometry = providers.gradleProperty('portalNativeGeometry')
 }
 
 tasks.named('runClient', JavaExec) {
+    if (providers.gradleProperty('portalPreviewWeather').isPresent())
+        systemProperty 'clientSidePortals.previewWeather', 'true'
     if (project.hasProperty('portalEnhancedReload')) {
         jvmArgs '-XX:+AllowEnhancedClassRedefinition'
     }
@@ -141,13 +143,17 @@ loom.runs.named('clientGameTest') {
 }
 
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
+def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
-    if (arrivalReplayIsolation) {
+    inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
+    if (arrivalReplayIsolation || weatherFixtureOnly) {
         filesMatching('fabric.mod.json') {
             filter { line ->
                 line.contains('"fabric-client-gametest"')
-                        ? '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.CreativeReturnReadinessTest"]'
+                        ? (weatherFixtureOnly
+                                ? '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.DestinationWeatherTest"]'
+                                : '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.CreativeReturnReadinessTest"]')
                         : line
             }
         }
@@ -157,6 +163,8 @@ tasks.named('processGametestResources', ProcessResources) {
 tasks.named('runClientGameTest', JavaExec) {
     if (arrivalReplayIsolation)
         systemProperty 'clientSidePortals.arrivalReplayIsolationOnly', 'true'
+    if (weatherFixtureOnly || providers.gradleProperty('portalPreviewWeather').isPresent())
+        systemProperty 'clientSidePortals.previewWeather', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
     if (providers.gradleProperty('portalTextFixture').isPresent())
