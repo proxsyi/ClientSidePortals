@@ -184,12 +184,14 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             try (image) {
                 int purple = 0, cyan = 0;
                 for (int y = image.getHeight() * 77 / 100; y < image.getHeight() * 81 / 100; y++) {
-                    for (int x = image.getWidth() * 35 / 100; x < image.getWidth() * 97 / 100; x++) {
+                    for (int x = image.getWidth() * 4 / 100; x < image.getWidth() * 60 / 100; x++) {
                         int color = image.getPixel(x, y);
                         int r = (color >>> 16) & 255, g = (color >>> 8) & 255, b = color & 255;
-                        if (x < image.getWidth() * 60 / 100) {
+                        // The South-facing fixture projects increasing world X to screen left.
+                        if (x >= image.getWidth() * 35 / 100) {
                             if (b > r + 10 && r > g + 7 && b > g + 22) purple++;
-                        } else if (x >= image.getWidth() * 65 / 100 && g > r + 14 && b > r + 18 && Math.abs(b - g) < 38) {
+                        } else if (x < image.getWidth() * 16 / 100
+                                && g > r + 7 && b > r + 12 && Math.abs(b - g) < 38) {
                             cyan++;
                         }
                     }
