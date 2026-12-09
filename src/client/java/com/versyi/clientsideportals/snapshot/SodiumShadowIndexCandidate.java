@@ -1,5 +1,12 @@
 package com.versyi.clientsideportals.snapshot;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.pipeline.IndexType;
+import org.lwjgl.system.MemoryStack;
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import net.minecraft.core.BlockPos;
 import com.versyi.clientsideportals.mixin.GlShadowRenderPassAccess;
 import com.mojang.renderpearl.api.commands.RenderPass;
@@ -20,7 +27,55 @@ public final class SodiumShadowIndexCandidate {
             && SodiumQuadTrace.enabled();
     private static final Map<Object, Prepared> pending = Collections.synchronizedMap(new WeakHashMap<>());
     private static final boolean WITNESS = Boolean.getBoolean("clientSidePortals.measureSodiumShadowGlWitness");
+    private static final boolean LIVE_FIXTURE = Boolean.getBoolean("clientSidePortals.trySodiumShadowGlFixture")
+            && System.getProperty("clientSidePortals.expectedIrisPack", "").equals("Sildur's Enhanced Default v1.20 Fast.zip");
+    private static boolean substitute;
+    private static LiveBuffer isolatedBuffer;
+    private static long alternateDraws, fencedRetirements;
     private static Publication active;
+
+    public static boolean liveFixture() { return ENABLED && WITNESS && LIVE_FIXTURE; }
+    public static void setFixtureSubstitution(boolean enabled) {
+        if (!liveFixture()) return;
+        RenderSystem.assertOnRenderThread();
+        substitute = enabled;
+        if (!enabled) retire();
+    }
+
+    public record LiveCounts(long alternateDraws, long fencedRetirements) {}
+    public static LiveCounts liveCounts() { return new LiveCounts(alternateDraws, fencedRetirements); }
+    private record LiveBuffer(Publication publication, PortalOpening opening, int[] indices, GpuBuffer buffer) {}
+
+    private static void retire() {
+        var old = isolatedBuffer;
+        isolatedBuffer = null;
+        if (old != null) {
+            // The GL encoder inserts an OpenGL completion fence; destruction
+            // is polled on the render thread after earlier submitted draws.
+            RenderSystem.queueFencedTask(old.buffer::close);
+            fencedRetirements++;
+        }
+    }
+
+    private static void prepareSeparateBuffer(Candidate candidate) {
+        if (!liveFixture() || !substitute || candidate != observedDraw) return;
+        var opening = candidate.permit.sourceOpening();
+        if (isolatedBuffer != null && isolatedBuffer.publication == candidate.publication
+                && isolatedBuffer.opening.equals(opening)
+                && Arrays.equals(isolatedBuffer.indices, candidate.isolatedIndices)) return;
+        retire();
+        // Here the host composite already submitted and closed its render
+        // pass. Never allocate or upload the alternate resource in a draw hook.
+        try (var stack = MemoryStack.stackPush()) {
+            var bytes = stack.malloc(candidate.isolatedIndices.length * Integer.BYTES).order(ByteOrder.nativeOrder());
+            bytes.asIntBuffer().put(candidate.isolatedIndices);
+            var buffer = RenderSystem.getDevice().createBuffer(() -> "CSP fixture portal-shadow indices",
+                    GpuBuffer.USAGE_INDEX, bytes);
+            isolatedBuffer = new LiveBuffer(candidate.publication, opening, candidate.isolatedIndices, buffer);
+        } catch (RuntimeException ignored) {
+            // Allocation failure keeps the bound original index buffer.
+        }
+    }
     private static long actualShadowCommands, actualRegularCommands, exactShadowFrames, matchingRegionBatches, sameRegionDuplicates;
     private static int largestBatch;
     private static long published, denied, offered, matched;
@@ -44,6 +99,7 @@ public final class SodiumShadowIndexCandidate {
     private static Candidate observedDraw;
 
     public static void auditActualBatch(RenderPass pass, PointerBuffer offsets, IntBuffer counts, IntBuffer bases, int draws) {
+        latestMatchedCommand = null;
         if (!ENABLED || !WITNESS || active == null || !(pass instanceof GlShadowRenderPassAccess access)
                 || !access.csp$passBackend().getClass().getName().equals("com.mojang.renderpearl.backend.opengl.GlRenderPass")
                 || access.csp$originalVertices()[0] == null || offsets.remaining() < draws
@@ -67,10 +123,12 @@ public final class SodiumShadowIndexCandidate {
             return;
         }
         actualShadowCommands++;
-        if (offeredThisFrame != null && active == offeredThisFrame.publication && observedDraw == null)
+        if (offeredThisFrame != null && active == offeredThisFrame.publication && observedDraw == null) {
             observedDraw = offeredThisFrame;
+            latestMatchedCommand = offeredThisFrame;
+        }
     }
-    private record Publication(Prepared prepared, Allocation allocation) {}
+    private record Publication(Prepared prepared, Allocation allocation, ClientLevel level) {}
     private record Candidate(Publication publication, PreviewSession.ShadowProof permit, int[] isolatedIndices) {}
 
     private static Candidate offeredThisFrame;
@@ -93,14 +151,18 @@ public final class SodiumShadowIndexCandidate {
                 Object section = output.getClass().getField("section").get(output);
                 var prepared = pending.remove(output);
                 // Any new upload (including sort-only updates) invalidates the old candidate.
-                if (active != null && active.prepared.section == section) active = null;
+                if (active != null && active.prepared.section == section) {
+                    active = null;
+                    if (LIVE_FIXTURE) retire();
+                }
                 if (prepared == null || prepared.section != section || !sameOutput(output, prepared)) continue;
                 var allocation = stillInstalled(prepared);
                 if (allocation == null) continue;
-                active = new Publication(prepared, allocation);
+                active = new Publication(prepared, allocation, Minecraft.getInstance().level);
                 published++;
             } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
                 active = null;
+                if (LIVE_FIXTURE) retire();
             }
         }
     }
@@ -154,6 +216,11 @@ public final class SodiumShadowIndexCandidate {
         observedDraw = null;
         var publication = active;
         if (publication == null) return;
+        if (publication.level != Minecraft.getInstance().level) {
+            active = null;
+            if (LIVE_FIXTURE) retire();
+            return;
+        }
         if (permit == null) { denied++; return; }
         try {
             if (!publication.allocation.equals(stillInstalled(publication.prepared))) { denied++; return; }
@@ -192,11 +259,56 @@ public final class SodiumShadowIndexCandidate {
             try {
                 if (candidate.publication.allocation.equals(stillInstalled(candidate.publication.prepared))) {
                     matched++;
-                    if (candidate == observedDraw) exactShadowFrames++;
+                    if (candidate == observedDraw) {
+                        exactShadowFrames++;
+                        prepareSeparateBuffer(candidate);
+                    }
                 }
             } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) { }
         }
     }
+
+    /** One complete native GL draw, no prefix/suffix, no region batch edit. */
+    public static boolean tryFixtureSingletonDraw(RenderPass pass, int originalDraws) {
+        if (!liveFixture() || !substitute || originalDraws != 1 || !IrisRenderBridge.realShadow()
+                || offeredThisFrame == null || offeredThisFrame != latestMatchedCommand) return false;
+        var candidate = offeredThisFrame;
+        var isolated = isolatedBuffer;
+        if (isolated == null || isolated.publication != candidate.publication || isolated.buffer.isClosed()
+                || !isolated.opening.equals(candidate.permit.sourceOpening())
+                || !Arrays.equals(isolated.indices, candidate.isolatedIndices)
+                || !(pass instanceof GlShadowRenderPassAccess access)
+                || access.csp$originalIndex() != candidate.publication.allocation.index
+                || alternateForFrame == candidate) return false;
+        if (!access.csp$passBackend().getClass().getName().equals("com.mojang.renderpearl.backend.opengl.GlRenderPass"))
+            return false;
+        try {
+            if (candidate.publication.level != Minecraft.getInstance().level
+                    || !candidate.publication.allocation.equals(stillInstalled(candidate.publication.prepared)))
+                return false;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) { return false; }
+
+        // Use a new one-element command with the original base vertex and
+        // the independently owned buffer's byte offset zero. Keep pipeline,
+        // vertex buffer and all pass/region uniforms exactly as the host set.
+        try (var stack = MemoryStack.stackPush()) {
+            var offsets = stack.mallocPointer(1).put(0, 0L);
+            var counts = stack.mallocInt(1).put(0, isolated.indices.length);
+            var bases = stack.mallocInt(1).put(0, (int) candidate.publication.allocation.vertex);
+            var stock = candidate.publication.allocation.index;
+            pass.setIndexBuffer(isolated.buffer, IndexType.INT);
+            try {
+                pass.multiDrawIndexed(offsets, counts, bases, 1);
+            } finally {
+                pass.setIndexBuffer(stock, IndexType.INT);
+            }
+        }
+        alternateForFrame = candidate;
+        alternateDraws++;
+        return true;
+    }
+
+    private static Candidate alternateForFrame, latestMatchedCommand;
 
     private static boolean inside(PortalOpening portal, BlockPos pos) {
         var start = portal.corner();

@@ -1,5 +1,5 @@
 {
-  "textures": {"particle": "block/purple_stained_glass", "glass": "block/purple_stained_glass"},
+  "textures": {"particle": "block/cyan_stained_glass", "glass": "block/cyan_stained_glass"},
   "elements": [
     {
       "from": [3,0,0], "to": [11,16,32],

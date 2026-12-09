@@ -19,6 +19,7 @@ abstract class GlShadowDrawWitnessMixin {
     private void csp$observeActualBatch(RenderPass pass, PointerBuffer offsets, IntBuffer counts, IntBuffer bases,
                                         int draws, Operation<Void> original) {
         SodiumShadowIndexCandidate.auditActualBatch(pass, offsets, counts, bases, draws);
-        original.call(pass, offsets, counts, bases, draws);
+        if (!SodiumShadowIndexCandidate.tryFixtureSingletonDraw(pass, draws))
+            original.call(pass, offsets, counts, bases, draws);
     }
 }

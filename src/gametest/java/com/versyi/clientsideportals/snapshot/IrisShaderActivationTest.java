@@ -323,15 +323,46 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             if (preview.offered() != preview.matched() || preview.removed() != 96 || preview.retained() != 64
                     || preview.glassKept() != 64)
                 throw new AssertionError("Detached CPU candidate did not exactly match intended owners: " + preview);
-            context.runOnClient(client -> {
+            boolean live = SodiumShadowIndexCandidate.liveFixture();
+            FloorShadow baseline = null, alternate = null;
+            if (live) {
+                baseline = floorShadow(context);
+                PortalShowcaseCapture.still(context, "sildur-split-stock-baseline");
+                var initial = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
+                context.runOnClient(client -> SodiumShadowIndexCandidate.setFixtureSubstitution(true));
+                context.waitFor(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws()
+                        >= initial.alternateDraws() + 8, 100);
+                alternate = floorShadow(context);
+                PortalShowcaseCapture.still(context, "sildur-split-alternate-shadow");
+            }
+            var beforeStock = context.computeOnClient(client -> {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
+                return SodiumShadowIndexCandidate.counts();
             });
+            var alternateBeforeStock = context.computeOnClient(client ->
+                    SodiumShadowIndexCandidate.liveCounts().alternateDraws());
             context.waitTicks(16);
             var stock = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts());
-            if (stock.offered() != preview.offered() || stock.denied() <= preview.denied())
+            if (stock.offered() != beforeStock.offered() || stock.denied() <= beforeStock.denied())
                 throw new AssertionError("Stock-only frame offered an alternate index candidate: " + stock);
+            if (live) {
+                FloorShadow fallback = floorShadow(context);
+                PortalShowcaseCapture.still(context, "sildur-split-preview-off-fallback");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "OpenGL single-section shadow isolation: baseline {}; alternate {}; fallback {}; state {}",
+                        baseline, alternate, fallback, context.computeOnClient(client ->
+                                SodiumShadowIndexCandidate.liveCounts()).toString());
+                if (baseline.purple() < 150 || alternate.purple() > baseline.purple() * 0.05
+                        || baseline.cyan() < 100 || Math.abs(baseline.cyan() - alternate.cyan()) > baseline.cyan() * 0.05
+                        || Math.abs(baseline.purple() - fallback.purple()) > baseline.purple() * 0.05
+                        || Math.abs(baseline.cyan() - fallback.cyan()) > baseline.cyan() * 0.05
+                        || context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws())
+                            != alternateBeforeStock)
+                    throw new AssertionError("Alternate-index floor color or stock fallback differed from its contract");
+            }
         } finally {
+            context.runOnClient(client -> SodiumShadowIndexCandidate.setFixtureSubstitution(false));
             LoggerFactory.getLogger("client_side_portals_test").info("Detached CPU shadow index candidate: {}",
                     context.computeOnClient(client -> SodiumShadowIndexCandidate.counts()).toString());
             LoggerFactory.getLogger("client_side_portals_test").info("Read-only final GL draw witness: {}",
