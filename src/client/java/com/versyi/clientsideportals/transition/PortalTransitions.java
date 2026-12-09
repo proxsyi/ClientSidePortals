@@ -57,6 +57,7 @@ public final class PortalTransitions {
     private static long survivalNativeFallbacks;
     private static long survivalSnapshotLoadingFrames;
     private static long survivalBackgroundCueFrames;
+    private static long survivalPixelFadeFrames;
     private static SurvivalArrivalTiming lastSurvivalArrival;
 
     public record SurvivalArrivalTiming(long poseMs, long inputMs, long blendMs, long finishedMs,
@@ -66,6 +67,7 @@ public final class PortalTransitions {
 
     public static void register() {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
+        ArrivalOverlay.register();
         LevelRenderEvents.END_MAIN.register(context -> {
             var client = Minecraft.getInstance();
             Crossing state = crossing;
@@ -391,8 +393,13 @@ public final class PortalTransitions {
                 completed++;
                 return;
             }
-            ArrivalOverlay.draw(state.frame, graphics, alpha);
-            if (state.instant) instantPreviewBlends++;
+            if (state.instant) {
+                ArrivalOverlay.draw(state.frame, graphics, alpha);
+                instantPreviewBlends++;
+            } else {
+                ArrivalOverlay.drawTimedPixels(state.frame, graphics, alpha);
+                if (alpha < 255) survivalPixelFadeFrames++;
+            }
             return;
         }
         long elapsed = now - state.ready;
@@ -450,6 +457,7 @@ public final class PortalTransitions {
     public static long instantReadyReturnCount() { return instantReadyReturns; }
     public static long instantWaitingForSceneFrameCount() { return instantWaitingForSceneFrames; }
 
+    public static long survivalPixelFadeFrameCount() { return survivalPixelFadeFrames; }
     public static long survivalNativeFallbackCount() { return survivalNativeFallbacks; }
     public static long survivalSnapshotLoadingFrameCount() { return survivalSnapshotLoadingFrames; }
     public static long survivalBackgroundCueFrameCount() { return survivalBackgroundCueFrames; }

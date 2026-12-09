@@ -32,4 +32,5 @@
 - Prepare the return preview from the scene just left, without waiting on disk or reusing an obsolete saved view.
 - Respect Minecraft’s opaque or cutout leaf setting in cached portal views and smoothly fade nearby live objects into the arrival scene.
 - Keep the Survival portal countdown separate from committed loading. Continue the dissolve past the visible portal film, and use vanilla loading instead of a generated veil when no matching arrival snapshot is ready.
+- Preserve the timed-only violet pixel breakaway on the moving-snapshot handoff; instant crossings retain the plain scene fade.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

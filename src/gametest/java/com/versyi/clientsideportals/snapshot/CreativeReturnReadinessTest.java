@@ -49,6 +49,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             long firstCommit = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
             long firstFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             long firstBreak = context.computeOnClient(client -> PortalTransitions.revealFrameCount());
+            long firstTimedPixels = context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount());
             long coldSurvival = context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount());
             if (!creative) {
                 server.runCommand("gamerule minecraft:players_nether_portal_default_delay " + (timedReturn ? 20 : 0));
@@ -63,7 +64,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             if (context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != firstCommit + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != firstFallback + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount()) != coldSurvival + (timedReturn ? 1 : 0)
-                    || context.computeOnClient(client -> PortalTransitions.revealFrameCount()) != firstBreak) {
+                    || context.computeOnClient(client -> PortalTransitions.revealFrameCount()) != firstBreak
+                    || context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels) {
                 throw new AssertionError("Uncached crossing did not use the unanimated native fallback");
             }
             game.getConnection().waitForChunksRender();
@@ -127,8 +129,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                         && PortalTransitions.deferredHudCoverFrameCount() > hudHold
                         && (timedReturn ? PortalTransitions.snapshotFrameCount() > snapshotFrames
                                 : PortalTransitions.instantPreviewFrameCount() > previewFrames), 50);
-                if (context.computeOnClient(c -> PortalTransitions.instantPreviewBlendCount()) != blendFrames)
-                    throw new AssertionError("Instant preview faded while terrain was held unready");
+                if (context.computeOnClient(c -> PortalTransitions.instantPreviewBlendCount()) != blendFrames
+                        || context.computeOnClient(c -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels)
+                    throw new AssertionError("Arrival started fading while terrain was held unready");
                 var arrival = context.computeOnClient(client -> client.player.position());
                 long movingFrames = context.computeOnClient(client -> PortalTransitions.movingSnapshotFrameCount());
                 context.getInput().holdKeyFor(options -> options.keyDown, 4);
@@ -168,6 +171,12 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             context.waitFor(client -> !(client.gui.screen() instanceof LevelLoadingScreen)
                     && PortalTransitions.completedCount() == completed + 1
                     && (timedReturn || PortalTransitions.instantPreviewBlendCount() > blendFrames), 120);
+            long timedFrames = context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount())
+                    - firstTimedPixels;
+            if (timedReturn ? timedFrames < 2 : timedFrames != 0) {
+                throw new AssertionError("Only a timed crossing should reveal across staggered pixel phases; counted "
+                        + timedFrames + " timed frames");
+            }
             if (timedReturn) {
                 var timing = context.computeOnClient(client -> PortalTransitions.lastSurvivalArrivalTiming());
                 if (timing == null || timing.poseMs() > timing.inputMs()
