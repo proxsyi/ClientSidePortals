@@ -49,6 +49,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
              var replay = prepareFixture(context, game, creative && snapshotEnabled
                      && Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly"))) {
             var server = game.getServer();
+            context.runOnClient(client -> IrisRouteFixture.verify());
             long firstCommit = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
             long firstFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             long firstBreak = context.computeOnClient(client -> PortalTransitions.revealFrameCount());
