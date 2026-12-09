@@ -23,10 +23,9 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                 () -> new AssertionError("The isolated Iris test profile is missing Sodium"));
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();
-            boolean shaderActive = context.computeOnClient(client -> irisShaderActive());
-            if (!shaderActive) throw new AssertionError("Iris fell back to vanilla rendering; check shader compile logs");
-            LoggerFactory.getLogger("client_side_portals_test").info("Shader test active: Iris {} with Sodium {}",
-                    iris.getMetadata().getVersion(), sodium.getMetadata().getVersion());
+            String selected = context.computeOnClient(client -> verifyActivePack());
+            LoggerFactory.getLogger("client_side_portals_test").info("Shader test active: {} on Iris {} with Sodium {}",
+                    selected, iris.getMetadata().getVersion(), sodium.getMetadata().getVersion());
         }
     }
 
@@ -43,12 +42,12 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         try {
             context.waitTicks(4);
             context.runOnClient(client -> {
-                if (!irisShaderActive()) throw new AssertionError("No active Iris shader for " + route);
+                verifyActivePack();
                 var host = client.gameRenderer.mainRenderTarget();
                 var target = PreviewSession.activeTarget().target();
                 if (target.width != host.width || target.height != host.height)
                     throw new AssertionError("Iris isolation requires matching full-size framebuffers");
-                captureCenter(host, hostPixels, true);
+                captureCenter(host, hostPixels, usesSyntheticPack());
                 captureCenter(target, portalPixels, false);
             });
             context.waitFor(client -> hostPixels.isDone() && portalPixels.isDone(), 100);
@@ -100,6 +99,29 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                 result.completeExceptionally(failure);
             }
         });
+    }
+
+    static boolean usesSyntheticPack() {
+        return "csp-iris-fixture".equals(expectedPack());
+    }
+
+    private static String expectedPack() {
+        return System.getProperty("clientSidePortals.expectedIrisPack", "csp-iris-fixture");
+    }
+
+    private static String verifyActivePack() {
+        if (!irisShaderActive())
+            throw new AssertionError("Iris fell back to vanilla rendering; check shader compile logs");
+        try {
+            // Test-only Iris implementation inspection. The production bridge still uses API v0.
+            var iris = Class.forName("net.irisshaders.iris.Iris");
+            var pack = (String) iris.getMethod("getCurrentPackName").invoke(null);
+            if (!expectedPack().equals(pack))
+                throw new AssertionError("Expected Iris pack " + expectedPack() + " but found " + pack);
+            return pack;
+        } catch (ReflectiveOperationException | LinkageError failure) {
+            throw new AssertionError("Could not read the tested Iris pack name", failure);
+        }
     }
 
     private static boolean irisShaderActive() {

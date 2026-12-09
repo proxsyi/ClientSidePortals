@@ -87,7 +87,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             verifyAperture(context, LARGE, "beta-large-to-small");
             if (Boolean.getBoolean("clientSidePortals.requireIrisShader")) {
                 IrisShaderActivationTest.verifyIsolatedSurface(context, "Nether-bound");
-                verifyIrisHostTerrain(context, server, game.getConnection()::waitForChunksRender);
+                if (IrisShaderActivationTest.usesSyntheticPack())
+                    verifyIrisHostTerrain(context, server, game.getConnection()::waitForChunksRender);
             }
             verifyOutlineSuppression(context);
             verifyCapturedRoots(folder);

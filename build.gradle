@@ -142,7 +142,10 @@ loom.runs.named('clientGameTest') {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
-    if (irisSmoke) systemProperty 'clientSidePortals.requireIrisShader', 'true'
+    if (irisSmoke) {
+        systemProperty 'clientSidePortals.requireIrisShader', 'true'
+        systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
+    }
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')
