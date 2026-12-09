@@ -81,6 +81,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             verifyOutlineSuppression(context);
             verifyCapturedRoots(folder);
             verifyObservedProjectile(context, server);
+            verifyThrownProjectiles(context, server);
             verifyPropsThroughPortal(context, server);
             recordRootsWhileWalking(context, server);
             verifyWarmBeforeTurn(context, server);
@@ -409,6 +410,47 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Locally observed vanilla arrow produced one bounded render-only cue through the unequal frame, then expired ({} draw samples)",
                 finalDraws - drawn);
+    }
+
+    private static void verifyThrownProjectiles(ClientGameTestContext context, TestServerContext server) {
+        verifyThrownCue(context, server, "snowball", PortalProjectiles.Kind.SNOWBALL);
+        verifyThrownCue(context, server, "egg", PortalProjectiles.Kind.EGG);
+        verifyThrownCue(context, server, "ender_pearl", PortalProjectiles.Kind.PEARL);
+
+        long started = context.computeOnClient(client -> PortalProjectiles.startedCount(PortalProjectiles.Kind.SNOWBALL));
+        server.runCommand("setblock 6 84 1 minecraft:stone");
+        try {
+            // Both travel toward the plane: the first hits a solid block before reaching it,
+            // and the second is just outside the real opening.
+            server.runCommand("summon minecraft:snowball 6.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+            server.runCommand("summon minecraft:snowball 8.35 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+            context.waitTicks(20);
+            if (context.computeOnClient(client -> PortalProjectiles.startedCount(PortalProjectiles.Kind.SNOWBALL)) != started)
+                throw new AssertionError("Thrown preview admitted an obstructed or outside-aperture trajectory");
+        } finally {
+            server.runCommand("setblock 6 84 1 minecraft:air");
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Local throwable cues used item sprites, expired, and rejected obstructed and outside trajectories");
+    }
+
+    private static void verifyThrownCue(ClientGameTestContext context, TestServerContext server,
+            String entityId, PortalProjectiles.Kind kind) {
+        long started = context.computeOnClient(client -> PortalProjectiles.startedCount(kind));
+        long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount(kind));
+        server.runCommand("summon minecraft:" + entityId
+                + " 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+        if (PortalShowcaseCapture.enabled() && kind == PortalProjectiles.Kind.SNOWBALL)
+            PortalShowcaseCapture.clip(context, "beta-thrown-snowball", 22, 1);
+        context.waitFor(client -> PortalProjectiles.startedCount(kind) == started + 1
+                && PortalProjectiles.drawCount(kind) > drawn, 100);
+        if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
+            throw new AssertionError("Render-only " + entityId + " cue moved the observer");
+        context.waitTicks(12);
+        long finalDraws = context.computeOnClient(client -> PortalProjectiles.drawCount(kind));
+        context.waitTicks(6);
+        if (context.computeOnClient(client -> PortalProjectiles.drawCount(kind)) != finalDraws)
+            throw new AssertionError("Render-only " + entityId + " cue did not expire");
     }
 
     private static void assertRigidMask(PortalOpening here, PortalOpening there) {
