@@ -19,14 +19,16 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     private final ClientGameTestContext context;
     private final int oldDistance;
     private final double oldFade;
+    private final boolean oldBob;
     private final Frame baseline;
     private final Frame stale;
 
-    private ArrivalReplayIsolationCheck(ClientGameTestContext context, int oldDistance, double oldFade,
+    private ArrivalReplayIsolationCheck(ClientGameTestContext context, int oldDistance, double oldFade, boolean oldBob,
                                         Frame baseline, Frame stale) {
         this.context = context;
         this.oldDistance = oldDistance;
         this.oldFade = oldFade;
+        this.oldBob = oldBob;
         this.baseline = baseline;
         this.stale = stale;
     }
@@ -34,7 +36,9 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     static ArrivalReplayIsolationCheck prepare(ClientGameTestContext context, TestServerContext server) {
         int oldDistance = context.computeOnClient(client -> client.options.renderDistance().get());
         double oldFade = context.computeOnClient(client -> client.options.chunkSectionFadeInTime().get());
+        boolean oldBob = context.computeOnClient(client -> client.options.bobView().get());
         context.runOnClient(client -> {
+            client.options.bobView().set(true);
             client.options.renderDistance().set(8);
             client.options.chunkSectionFadeInTime().set(0.0);
         });
@@ -57,9 +61,9 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
             Frame stale = settledFrame(context);
             if (context.computeOnClient(client -> PortalTransitions.snapshotFrameCount()) != snapshotBefore)
                 throw new AssertionError("Feature-off control unexpectedly drew an arrival snapshot");
-            return new ArrivalReplayIsolationCheck(context, oldDistance, oldFade, baseline, stale);
+            return new ArrivalReplayIsolationCheck(context, oldDistance, oldFade, oldBob, baseline, stale);
         } catch (RuntimeException | Error failure) {
-            restoreOptions(context, oldDistance, oldFade);
+            restoreOptions(context, oldDistance, oldFade, oldBob);
             throw failure;
         } finally {
             if (prior == null) System.clearProperty(SNAPSHOT_ARRIVAL);
@@ -104,13 +108,14 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     }
 
     @Override public void close() {
-        restoreOptions(context, oldDistance, oldFade);
+        restoreOptions(context, oldDistance, oldFade, oldBob);
     }
 
-    private static void restoreOptions(ClientGameTestContext context, int distance, double fade) {
+    private static void restoreOptions(ClientGameTestContext context, int distance, double fade, boolean bob) {
         context.runOnClient(client -> {
             client.options.renderDistance().set(distance);
             client.options.chunkSectionFadeInTime().set(fade);
+            client.options.bobView().set(bob);
         });
     }
 
