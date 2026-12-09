@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Reuse unchanged section draw lists and animated-sprite sets after exact portal culling, while moving views still render at their current camera pose.
+- Rebuild cached portal meshes against the current resource pack after a reload, without requiring another crossing.
+- Preview nearby snowballs, eggs, and ender pearls with native item sprites, without predicting paths through solid blocks.
+
 
 
 - Set up the Minecraft 26.3 Fabric client and Rust library scaffolds.
