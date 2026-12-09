@@ -1,6 +1,8 @@
 package com.versyi.clientsideportals.snapshot;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 
 import java.io.IOException;
@@ -9,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /** Optional, read-only capture of actual game frames in the isolated client fixture. */
 @SuppressWarnings("UnstableApiUsage")
@@ -21,7 +24,11 @@ final class PortalShowcaseCapture {
     }
 
     static void still(ClientGameTestContext context, String name) {
-        if (enabled()) capture(context, Path.of(DIRECTORY).resolve(name + ".png"));
+        still(context, name, client -> client.gameRenderer.mainRenderTarget());
+    }
+
+    static void still(ClientGameTestContext context, String name, Function<Minecraft, RenderTarget> frame) {
+        if (enabled()) capture(context, Path.of(DIRECTORY).resolve(name + ".png"), frame);
     }
 
     static void clip(ClientGameTestContext context, String name, int frames, int ticksPerFrame) {
@@ -36,26 +43,34 @@ final class PortalShowcaseCapture {
             throw new UncheckedIOException(ex);
         }
         for (int index = 0; index < frames; index++) {
-            capture(context, dir.resolve(String.format(Locale.ROOT, "%03d.png", index)));
+            capture(context, dir.resolve(String.format(Locale.ROOT, "%03d.png", index)),
+                    client -> client.gameRenderer.mainRenderTarget());
             context.waitTicks(ticksPerFrame);
         }
     }
 
-    private static void capture(ClientGameTestContext context, Path output) {
+    private static void capture(ClientGameTestContext context, Path output, Function<Minecraft, RenderTarget> frame) {
         try {
             Files.createDirectories(output.getParent());
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
         var saved = new CompletableFuture<Void>();
-        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
-            try (image) {
-                image.writeToFile(output);
-                saved.complete(null);
-            } catch (IOException | RuntimeException ex) {
-                saved.completeExceptionally(ex);
+        context.runOnClient(client -> {
+            RenderTarget target = frame.apply(client);
+            if (target == null) {
+                saved.completeExceptionally(new IllegalStateException("No render target for " + output.getFileName()));
+                return;
             }
-        }));
+            Screenshot.takeScreenshot(target, image -> {
+                try (image) {
+                    image.writeToFile(output);
+                    saved.complete(null);
+                } catch (IOException | RuntimeException ex) {
+                    saved.completeExceptionally(ex);
+                }
+            });
+        });
         context.waitFor(client -> saved.isDone(), 100);
         saved.join();
     }

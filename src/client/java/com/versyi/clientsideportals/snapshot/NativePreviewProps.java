@@ -99,6 +99,12 @@ final class NativePreviewProps {
 
     static int draw(Minecraft client, CommandEncoder encoder, RenderTarget target, LocalPreviewProps.View props,
                     Vec3 origin, Vec3 eye, Matrix4f clip, Vector4f plane, boolean netherLighting) {
+        return draw(client, encoder, target, props, origin, eye, clip, plane, netherLighting,
+                client.gameRenderer.levelLightmap());
+    }
+
+    static int draw(Minecraft client, CommandEncoder encoder, RenderTarget target, LocalPreviewProps.View props,
+                    Vec3 origin, Vec3 eye, Matrix4f clip, Vector4f plane, boolean netherLighting, GpuTextureView lightmap) {
         if (props == null || props.items().isEmpty() && props.boats().isEmpty()) return 0;
         var output = new Geometry(client);
         var pose = new PoseStack();
@@ -150,7 +156,7 @@ final class NativePreviewProps {
             if (output.quads > before) rendered++;
         }
         output.draw(encoder, target, clip, plane);
-        output.drawBoats(encoder, target, clip, plane, netherLighting);
+        output.drawBoats(encoder, target, clip, plane, netherLighting, lightmap);
         return rendered;
     }
 
@@ -282,7 +288,7 @@ final class NativePreviewProps {
             }
         }
         void drawBoats(CommandEncoder encoder, RenderTarget target, Matrix4f clip, Vector4f plane,
-                       boolean netherLighting) {
+                       boolean netherLighting, GpuTextureView lightmap) {
             if (boats.isEmpty()) return;
             var heap = encoder.transientMemory();
             int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
@@ -333,9 +339,8 @@ final class NativePreviewProps {
                     Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
                 pass.setPipeline(RenderSystem.getCompiledPipeline(BOAT_PIPELINE));
                 pass.setUniform("Lighting", lighting);
-                // The terrain and boats share the current Minecraft lightmap texture; the per-boat
-                // UVs are the two independent block & sky levels sampled in the destination.
-                pass.setUniform("BoatLightmap", client.gameRenderer.levelLightmap(), nearest);
+                // Per-boat UVs address the independent destination block and sky levels.
+                pass.setUniform("BoatLightmap", lightmap, nearest);
                 for (var draw : draws) {
                     pass.setUniform("BoatView", draw.view);
                     pass.setUniform("BoatTexture", draw.texture, draw.sampler);

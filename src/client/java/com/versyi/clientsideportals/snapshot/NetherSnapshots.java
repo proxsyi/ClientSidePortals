@@ -191,7 +191,7 @@ public final class NetherSnapshots {
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
         return new Capture(columns, sections, blockEntities, items, boats, level.getMinSectionY(),
                 level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec(),
-                SnapshotAtmosphere.capture(level, atmospherePosition));
+                SnapshotAtmosphere.capture(level, atmospherePosition), SnapshotLighting.capture(level, atmospherePosition));
     }
 
     private static CompoundTag visualPosition(ClientLevel level, Entity entity) {
@@ -242,6 +242,7 @@ public final class NetherSnapshots {
         root.put("items", data.items);
         if (!data.boats.isEmpty()) root.put("boats", data.boats);
         root.put("atmosphere", data.atmosphere.toTag());
+        root.put("lighting", data.lighting.toTag());
         ListTag sections = new ListTag();
         for (Section section : data.sections) {
             CompoundTag tag = coordinates(section.x, section.y, section.z);
@@ -279,7 +280,7 @@ public final class NetherSnapshots {
 
     record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items, ListTag boats,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec,
-                           SnapshotAtmosphere atmosphere) {}
+                           SnapshotAtmosphere atmosphere, SnapshotLighting lighting) {}
 
     private static final class Pending {
         final PortalCacheScope scope;

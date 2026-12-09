@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.ItemStack;
@@ -33,6 +34,13 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
         var skyOnly = new CompletableFuture<Sample>();
         var turned = new CompletableFuture<Sample>();
         var netherLight = new CompletableFuture<Sample>();
+        var netherZero = new CompletableFuture<Sample>();
+        var netherSky = new CompletableFuture<Sample>();
+        var netherBlock = new CompletableFuture<Sample>();
+        var legacy = SnapshotLighting.read(new CompoundTag(), "minecraft:the_nether");
+        var roundTrip = SnapshotLighting.read(legacy.toTag(), "minecraft:the_nether");
+        if (!legacy.equals(roundTrip) || roundTrip.skyFactor() != 0 || roundTrip.ambientColor().x() <= 0)
+            throw new AssertionError("Nether light profile did not preserve its destination inputs");
         try (var world = context.worldBuilder().create()) {
             world.getConnection().waitForChunksRender();
             context.runOnClient(client -> {
@@ -45,9 +53,13 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
                 capture(client, 1, visible, LightCoordsUtil.pack(0, 12), 35, skyOnly);
                 capture(client, 1, visible, LightCoordsUtil.FULL_BRIGHT, 110, turned);
                 capture(client, 1, visible, LightCoordsUtil.FULL_BRIGHT, 35, true, netherLight);
+                capture(client, 1, visible, LightCoordsUtil.pack(0, 0), 35, true, roundTrip, netherZero);
+                capture(client, 1, visible, LightCoordsUtil.pack(0, 12), 35, true, roundTrip, netherSky);
+                capture(client, 1, visible, LightCoordsUtil.pack(12, 0), 35, true, roundTrip, netherBlock);
             });
             context.waitFor(client -> baseline.isDone() && aged.isDone() && excluded.isDone()
-                    && dark.isDone() && blockOnly.isDone() && skyOnly.isDone() && turned.isDone() && netherLight.isDone(), 100);
+                    && dark.isDone() && blockOnly.isDone() && skyOnly.isDone() && turned.isDone() && netherLight.isDone()
+                    && netherZero.isDone() && netherSky.isDone() && netherBlock.isDone(), 100);
         }
         var first = baseline.join();
         var next = aged.join();
@@ -70,6 +82,19 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
             throw new AssertionError("Boat lightmap collapsed independent block/sky channels: " + torch + " vs " + daylight);
         if (nether.boatPixels != first.boatPixels || nether.boatHash == first.boatHash)
             throw new AssertionError("Nether face lighting did not differ from the host direction: " + nether);
+        var destinationDark = netherZero.join();
+        var destinationSky = netherSky.join();
+        var destinationBlock = netherBlock.join();
+        if (destinationDark.boatPixels != first.boatPixels || destinationSky.boatHash != destinationDark.boatHash
+                || destinationSky.boatHash == daylight.boatHash || destinationBlock.boatRgb <= destinationDark.boatRgb)
+            throw new AssertionError("Destination lightmap did not suppress sky and retain block light: "
+                    + destinationDark + " vs " + destinationSky + " vs " + destinationBlock);
+        if (destinationDark.itemHash != first.itemHash || destinationSky.itemHash != first.itemHash
+                || destinationBlock.itemHash != first.itemHash)
+            throw new AssertionError("Destination boat lightmap changed native item pixels");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Destination lightmap isolated from host: oak boat RGB sum dark={} sky={} block={}; item unchanged",
+                destinationDark.boatRgb, destinationSky.boatRgb, destinationBlock.boatRgb);
         if (yawChanged.boatShapeHash == first.boatShapeHash)
             throw new AssertionError("Boat silhouette did not reflect native yaw: " + first + " vs " + yawChanged);
         LoggerFactory.getLogger("client_side_portals_test").info(
@@ -86,7 +111,12 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
 
     private static void capture(Minecraft client, float age, Vector4f plane, int boatLight, float boatYaw,
                                 boolean netherLighting, CompletableFuture<Sample> result) {
-        var target = new PreviewTarget(WIDTH, HEIGHT);
+        capture(client, age, plane, boatLight, boatYaw, netherLighting, null, result);
+    }
+
+    private static void capture(Minecraft client, float age, Vector4f plane, int boatLight, float boatYaw,
+                                boolean netherLighting, SnapshotLighting lighting, CompletableFuture<Sample> result) {
+        var target = new PreviewTarget(WIDTH, HEIGHT, lighting);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         encoder.clearColorAndDepthTextures(target.target().getColorTexture(), new Vector4f(0.04f, 0.06f, 0.08f, 1),
                 target.target().getDepthTexture(), RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
@@ -98,7 +128,8 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
                         age, 0.17f, 1, LightCoordsUtil.FULL_BRIGHT)),
                 List.of(new LocalPreviewProps.Boat(new Vec3(1.4, 0, 0), EntityTypes.OAK_BOAT, boatYaw,
                         0, age, 2, 0, 0, 0, 0, 0, 0, false, boatLight)));
-        final int rendered = NativePreviewProps.draw(client, encoder, target.target(), props, Vec3.ZERO, eye, clip, plane, netherLighting);
+        final int rendered = NativePreviewProps.draw(client, encoder, target.target(), props, Vec3.ZERO, eye, clip, plane,
+                netherLighting, target.lightmap(client));
         encoder.submit();
         Screenshot.takeScreenshot(target.target(), image -> {
             try (image) {

@@ -2,6 +2,7 @@ package com.versyi.clientsideportals.snapshot;
 
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.attribute.EnvironmentAttributeProbe;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.phys.Vec3;
@@ -19,11 +20,15 @@ record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor,
     }
 
     static SnapshotAtmosphere capture(ClientLevel level, Vec3 position) {
-        var attributes = level.environmentAttributes();
-        var fog = attributes.getValue(EnvironmentAttributes.FOG_COLOR, position);
-        var sky = attributes.getValue(EnvironmentAttributes.SKY_COLOR, position);
-        float start = attributes.getValue(EnvironmentAttributes.FOG_START_DISTANCE, position);
-        float end = attributes.getValue(EnvironmentAttributes.FOG_END_DISTANCE, position);
+        // The vanilla camera blends nearby biomes for atmospheric values. A direct
+        // attribute lookup picks only one biome, which makes the portal haze differ
+        // especially at Nether biome boundaries.
+        var probe = new EnvironmentAttributeProbe();
+        probe.tick(level, position);
+        var fog = probe.getValue(EnvironmentAttributes.FOG_COLOR, 1);
+        var sky = probe.getValue(EnvironmentAttributes.SKY_COLOR, 1);
+        float start = probe.getValue(EnvironmentAttributes.FOG_START_DISTANCE, 1);
+        float end = probe.getValue(EnvironmentAttributes.FOG_END_DISTANCE, 1);
         return new SnapshotAtmosphere(level.dimensionType().skybox(), sky, fog,
                 distance(start, 4096), distance(end, 4097));
     }
@@ -32,7 +37,8 @@ record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor,
         return switch (dimension) {
             case "minecraft:overworld" -> new SnapshotAtmosphere(Skybox.OVERWORLD, rgb(0x78a7ff), rgb(0xc0d8ff), 4096, 4097);
             case "minecraft:the_nether" -> new SnapshotAtmosphere(Skybox.NONE, rgb(0x330808), rgb(0x330808), 10, 96);
-            case "minecraft:the_end" -> new SnapshotAtmosphere(Skybox.END, rgb(0x181318), rgb(0x181318), 0, 4096);
+            case "minecraft:the_end" -> new SnapshotAtmosphere(Skybox.END, rgb(0), rgb(0x181318),
+                    EnvironmentAttributes.FOG_START_DISTANCE.defaultValue(), EnvironmentAttributes.FOG_END_DISTANCE.defaultValue());
             default -> NEUTRAL;
         };
     }

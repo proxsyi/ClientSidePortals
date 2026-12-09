@@ -84,7 +84,25 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             recordRootsWhileWalking(context, server);
             verifyWarmBeforeTurn(context, server);
             verifyMovingNearFrame(context, server);
+            recordMatchedNetherViews(context, server, game.getConnection()::waitForChunksRender);
         }
+    }
+
+    private static void recordMatchedNetherViews(ClientGameTestContext context, TestServerContext server,
+            Runnable waitForChunks) {
+        if (!PortalShowcaseCapture.enabled()) return;
+        server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, LARGE), 220);
+        context.waitTicks(20);
+        var pose = new NetherLanding(new Vec3(5.0, 49, 5.7), 0, -6);
+        PortalShowcaseCapture.still(context, "nether-matched-detached",
+                client -> PreviewMeshProbe.preparedNetherFrame(client, pose));
+        server.runCommand("execute in minecraft:the_nether run tp @a 5.0 49 5.7 0 -6");
+        context.waitFor(client -> client.level != null && client.level.dimension() == Level.NETHER
+                && client.player != null && pose.matches(client.player) && client.gui.screen() == null, 240);
+        waitForChunks.run();
+        context.waitTicks(40);
+        PortalShowcaseCapture.still(context, "nether-matched-live");
     }
 
     private static void verifyThinNativeFace() {

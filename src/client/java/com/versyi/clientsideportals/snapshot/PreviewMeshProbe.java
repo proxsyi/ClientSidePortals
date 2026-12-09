@@ -144,11 +144,16 @@ public final class PreviewMeshProbe {
         return compileWithSprites(client, level, region, light, compiled -> consumer.accept(compiled.mesh()));
     }
 
+    static SectionCompiler terrainCompiler(Minecraft client) {
+        var models = client.getModelManager();
+        return new SectionCompiler(client.options.ambientOcclusion().get(), client.options.cutoutLeaves().get(),
+                models.getBlockStateModelSet(), models.getFluidStateModelSet(), client.getBlockColors());
+    }
+
     static MeshStats compileWithSprites(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light,
                                         java.util.function.Consumer<PreviewAnimatedSprites.Compiled> consumer) {
         var models = client.getModelManager();
-        var compiler = new SectionCompiler(false, false, models.getBlockStateModelSet(),
-                models.getFluidStateModelSet(), client.getBlockColors());
+        var compiler = terrainCompiler(client);
         var input = new DetachedSectionRegion(level, region, light);
         SectionPos section = SectionPos.of(region.destinationAnchor());
         try (var buffers = new SectionBufferBuilderPack()) {

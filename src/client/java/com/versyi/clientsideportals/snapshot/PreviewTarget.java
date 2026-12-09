@@ -58,12 +58,31 @@ final class PreviewTarget implements AutoCloseable {
 
     private static final int VIEW_BYTES = 128;
     private final TextureTarget target;
+    private final SnapshotLighting lighting;
+    private net.minecraft.client.renderer.Lightmap lightmap;
+    private float lastGamma = Float.NaN;
 
     // Explicit initialization before the game prepares shader pipelines.
     static void register() { DetachedSky.register(); }
 
     PreviewTarget(int width, int height) {
+        this(width, height, null);
+    }
+
+    PreviewTarget(int width, int height, SnapshotLighting lighting) {
+        this.lighting = lighting;
         target = new TextureTarget("Detached portal preview", width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+    }
+
+    com.mojang.renderpearl.api.textures.GpuTextureView lightmap(Minecraft client) {
+        if (lighting == null) return client.gameRenderer.levelLightmap();
+        if (lightmap == null) lightmap = new net.minecraft.client.renderer.Lightmap();
+        float gamma = client.options.gamma().get().floatValue();
+        if (gamma != lastGamma) {
+            lightmap.render(lighting.renderState(gamma));
+            lastGamma = gamma;
+        }
+        return lightmap.getTextureView();
     }
 
     TextureTarget target() {
@@ -108,9 +127,10 @@ final class PreviewTarget implements AutoCloseable {
         var heap = encoder.transientMemory();
         var shader = RenderSystem.getCompiledPipeline(TERRAIN);
         var atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
-        var sample = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-        // Preserve pixel edges up close, but use the block atlas mip chain for distant plants.
-        var terrainSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST, true);
+        var sample = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
+        // The native nearest-style shader helper computes coverage before sampling
+        // with a linear, mipmapped sampler, just like the normal terrain pass.
+        var terrainSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true);
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var order = new java.util.ArrayList<>(layers);
         order.sort(java.util.Comparator.comparing((Layer layer) -> layer.sort != null)
@@ -161,6 +181,7 @@ final class PreviewTarget implements AutoCloseable {
                 }
             }
         }
+        var destinationLightmap = lightmap(client);
         boolean hasSky = DetachedSky.draw(client, encoder, target, clip, eye, window, atmosphere);
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
                 target.getColorTextureView(), hasSky ? Optional.empty() : Optional.of(atmosphere.clearColor()),
@@ -169,7 +190,7 @@ final class PreviewTarget implements AutoCloseable {
             boolean transparent = false;
             pass.setPipeline(shader);
             pass.setUniform("Sampler0", atlas, terrainSampler);
-            pass.setUniform("Sampler2", client.gameRenderer.levelLightmap(), sample);
+            pass.setUniform("Sampler2", destinationLightmap, sample);
             if (opaqueIndices != 0) pass.setIndexBuffer(sequential.getBuffer(), sequential.type());
             for (Draw draw : draws) {
                 Layer layer = draw.layer;
@@ -178,7 +199,7 @@ final class PreviewTarget implements AutoCloseable {
                         transparent = true;
                         pass.setPipeline(RenderSystem.getCompiledPipeline(TRANSLUCENT));
                         pass.setUniform("Sampler0", atlas, terrainSampler);
-                        pass.setUniform("Sampler2", client.gameRenderer.levelLightmap(), sample);
+                        pass.setUniform("Sampler2", destinationLightmap, sample);
                     }
                     pass.setIndexBuffer(draw.indices.buffer(), layer.sort.indexType());
                 }
@@ -199,6 +220,7 @@ final class PreviewTarget implements AutoCloseable {
     private record Draw(Layer layer, GpuBufferSlice uniforms, GpuBufferSlice indices) {}
 
     @Override public void close() {
+        if (lightmap != null) lightmap.close();
         target.destroyBuffers();
     }
 }

@@ -19,16 +19,17 @@ void main() {
         vec2 face;
         float scale;
         if (magnitude.x >= max(magnitude.y, magnitude.z)) {
-            face = vec2(ray.z * sign(ray.x), ray.y);
+            face = vec2(ray.y * sign(ray.x), ray.z);
             scale = magnitude.x;
         } else if (magnitude.y >= magnitude.z) {
-            face = vec2(ray.x, ray.z * sign(ray.y));
+            face = vec2(ray.x, -ray.z * sign(ray.y));
             scale = magnitude.y;
         } else {
-            face = vec2(-ray.x * sign(ray.z), ray.y);
+            face = vec2(ray.x, ray.y * sign(ray.z));
             scale = magnitude.z;
         }
-        // The native End sky tiles the same texture sixteen times per cube face.
+        // Each face uses the native bottom quad's X/Z UVs after Minecraft's cube-face rotation.
+        // The End sky tiles the same texture sixteen times per face.
         vec2 endUv = fract((face / max(scale, 0.001) + 1.0) * 8.0);
         fragColor = vec4(texture(EndSky, endUv).rgb * (40.0 / 255.0), 1.0);
     } else {

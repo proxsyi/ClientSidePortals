@@ -63,6 +63,8 @@ final class PreviewSession {
             Active session = active;
             if (session == null) return;
             if (client.level != session.level || !stillLit(session)
+                    || session.ambientOcclusion != client.options.ambientOcclusion().get()
+                    || session.cutoutLeaves != client.options.cutoutLeaves().get()
                     || session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
                 stop();
                 return;
@@ -117,6 +119,8 @@ final class PreviewSession {
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
         session.atmosphere = region.atmosphere();
+        session.netherFog = SnapshotNetherFog.create(session.level, region);
+        session.lighting = region.lighting();
         session.decor = region.decor();
         session.historicalProps = session.decor.historical();
         session.chests = PreviewChests.capture(region);
@@ -130,8 +134,7 @@ final class PreviewSession {
         session.models = modelManager.getBlockStateModelSet();
         session.finishPlan();
         session.plan = new Plan(candidates,
-                new SectionCompiler(false, false, session.models, modelManager.getFluidStateModelSet(),
-                        client.getBlockColors()),
+                PreviewMeshProbe.terrainCompiler(client),
                 new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
     }
 
@@ -183,7 +186,7 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
-            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, current.atmosphere);
+            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, current.terrainAtmosphere(client, eye));
             current.drawProps(client, encoder, eye, clip, plane, current.propsForRender());
             PreviewChests.draw(client, encoder, current.target.target(), current.chests, sectionOrigin(current.anchor),
                     eye, clip, plane);
@@ -480,6 +483,8 @@ final class PreviewSession {
         Set<Identifier> visibleSprites = Set.of();
         int warmed;
         boolean geometryChanged;
+        final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
+        final boolean cutoutLeaves = Minecraft.getInstance().options.cutoutLeaves().get();
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
@@ -488,6 +493,9 @@ final class PreviewSession {
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
+        SnapshotNetherFog netherFog;
+        int lastTerrainRenderDistance = -1;
+        SnapshotLighting lighting;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
         List<PreviewChests.Chest> chests = List.of();
         List<BlockPos> frameCaps = List.of();
@@ -684,7 +692,7 @@ final class PreviewSession {
             }
             try {
                 dropDraws += NativePreviewProps.draw(client, encoder, target.target(), props, origin, eye, clip, plane,
-                        atmosphere.skybox() == net.minecraft.world.level.dimension.DimensionType.Skybox.NONE);
+                        atmosphere.skybox() == net.minecraft.world.level.dimension.DimensionType.Skybox.NONE, target.lightmap(client));
             } catch (RuntimeException failure) {
                 // A broken or unsupported prop must never turn off the aperture.
                 if (!propFailureLogged) {
@@ -692,6 +700,11 @@ final class PreviewSession {
                     propFailureLogged = true;
                 }
             }
+        }
+
+        private SnapshotAtmosphere terrainAtmosphere(Minecraft client, Vec3 localEye) {
+            if (netherFog == null) return atmosphere;
+            return netherFog.at(localEye.add(sectionOrigin(anchor)), client.options.getEffectiveRenderDistance());
         }
 
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
@@ -707,13 +720,16 @@ final class PreviewSession {
             // On a stationary camera, refresh animated props at up to 30 Hz. Movement
             // always reprojects at full frame rate, and appearance/removal is immediate.
             boolean propsFrameDue = present && now - lastPropsDrawNanos >= 33_333_333L;
+            int renderDistance = client.options.getEffectiveRenderDistance();
             if (!movingProjectile && !lastTargetHadProjectile && !propsFrameDue && !propsChanged
+                    && renderDistance == lastTerrainRenderDistance
                     && terrainCache.usable(clip, plane, layers, window, now)) {
                 reusedTerrainFrames++;
                 return;
             }
             long record = PreviewTiming.start();
-            target.drawUploaded(client, encoder, layers, clip, plane, eye, window, atmosphere);
+            target.drawUploaded(client, encoder, layers, clip, plane, eye, window, terrainAtmosphere(client, eye));
+            lastTerrainRenderDistance = renderDistance;
             PreviewTiming.terrain(record);
             long decorations = PreviewTiming.start();
             drawProps(client, encoder, eye, clip, plane, props);
@@ -750,7 +766,7 @@ final class PreviewSession {
                 PreviewTarget old = target;
                 RenderSystem.queueFencedTask(old::close);
             }
-            target = new PreviewTarget(w, h);
+            target = new PreviewTarget(w, h, lighting);
             terrainCache.invalidate();
         }
 

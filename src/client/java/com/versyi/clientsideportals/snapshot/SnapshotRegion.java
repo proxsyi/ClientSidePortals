@@ -41,10 +41,11 @@ final class SnapshotRegion {
     private final Map<SectionKey, SnapshotBiomes> biomes;
     private final SnapshotDecor decor;
     private final SnapshotAtmosphere atmosphere;
+    private final SnapshotLighting lighting;
 
     private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
                            Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes, SnapshotDecor decor,
-                           SnapshotAtmosphere atmosphere) {
+                           SnapshotAtmosphere atmosphere, SnapshotLighting lighting) {
         this.destination = destination;
         this.destinationDimension = dimension;
         this.destinationAnchor = anchor;
@@ -55,6 +56,7 @@ final class SnapshotRegion {
         this.biomes = Map.copyOf(biomes);
         this.decor = decor;
         this.atmosphere = atmosphere;
+        this.lighting = lighting;
     }
 
     static SnapshotRegion read(Path file, PortalOpening expectedViewer,
@@ -155,11 +157,16 @@ final class SnapshotRegion {
         }
         return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes,
                 SnapshotDecor.read(root, min, max, columns),
-                SnapshotAtmosphere.read(root.getCompoundOrEmpty("atmosphere"), dimension));
+                SnapshotAtmosphere.read(root.getCompoundOrEmpty("atmosphere"), dimension),
+                SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension));
     }
 
     SnapshotAtmosphere atmosphere() {
         return atmosphere;
+    }
+
+    SnapshotLighting lighting() {
+        return lighting;
     }
 
     String destinationDimension() {

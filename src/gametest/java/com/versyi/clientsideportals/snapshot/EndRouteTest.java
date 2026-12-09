@@ -6,6 +6,8 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.WinScreen;
 import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
@@ -47,7 +49,27 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("tp @a 4.5 80 4.5");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
             context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
-            assertRoute(dir, entrance, "minecraft:the_end", 9);
+            var endRoute = assertRoute(dir, entrance, "minecraft:the_end", 9);
+            context.runOnClient(client -> {
+                var eye = endRoute.position().add(0, client.player.getEyeHeight(), 0);
+                var liveAtmosphere = SnapshotAtmosphere.capture(client.level, eye);
+                var liveLighting = SnapshotLighting.capture(client.level, eye);
+                var savedAtmosphere = endRoute.region().atmosphere();
+                var savedLighting = endRoute.region().lighting();
+                var legacyAtmosphere = SnapshotAtmosphere.legacy("minecraft:the_end");
+                var legacyLighting = SnapshotLighting.read(new CompoundTag(), "minecraft:the_end");
+                if (savedAtmosphere.skybox() != Skybox.END || !sameAtmosphere(savedAtmosphere, liveAtmosphere)
+                        || !sameAtmosphere(legacyAtmosphere, liveAtmosphere)) {
+                    throw new AssertionError("End destination sky and fog differ from the live vanilla End: saved="
+                            + savedAtmosphere + ", legacy=" + legacyAtmosphere + ", live=" + liveAtmosphere);
+                }
+                if (!sameLighting(liveLighting, savedLighting) || !sameLighting(liveLighting, legacyLighting)) {
+                    throw new AssertionError("End destination lightmap differs from the live vanilla End: saved="
+                            + savedLighting + ", legacy=" + legacyLighting + ", live=" + liveLighting);
+                }
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "End route native sky, world fog and lighting inputs match live Minecraft (fresh and legacy)");
+            });
             server.runCommand("gamemode creative @a");
             server.runCommand("execute in minecraft:the_end run forceload add 96 0 111 15");
             server.runCommand("execute in minecraft:the_end run tp @a 107.5 91 6.5");
@@ -198,6 +220,20 @@ public final class EndRouteTest implements FabricClientGameTest {
         }));
         context.waitFor(client -> result.isDone(), 100);
         return result.join();
+    }
+
+    private static boolean sameAtmosphere(SnapshotAtmosphere left, SnapshotAtmosphere right) {
+        return left.skybox() == right.skybox() && left.skyColor().equals(right.skyColor(), 0.0001f)
+                && left.fogColor().equals(right.fogColor(), 0.0001f)
+                && Math.abs(left.fogStart() - right.fogStart()) < 0.001f
+                && Math.abs(left.fogEnd() - right.fogEnd()) < 0.001f;
+    }
+
+    private static boolean sameLighting(SnapshotLighting left, SnapshotLighting right) {
+        return right != null && Math.abs(left.skyFactor() - right.skyFactor()) < 0.0001f
+                && left.blockTint().equals(right.blockTint(), 0.0001f)
+                && left.skyColor().equals(right.skyColor(), 0.0001f)
+                && left.ambientColor().equals(right.ambientColor(), 0.0001f);
     }
 
     private static SnapshotRegion.EndArrival assertRoute(Path dir, EndPortalPatch viewer, String target, int tileCount) {

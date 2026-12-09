@@ -11,6 +11,9 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.attribute.EnvironmentAttributeMap;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.attribute.SpatialAttributeInterpolator;
 import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -34,6 +37,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
             var nether = new CompletableFuture<int[]>();
             var end = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
+                verifyBiomeTransition();
                 SnapshotAtmosphere captured = SnapshotAtmosphere.capture(client.level, client.player.getEyePosition());
                 if (captured.skybox() != Skybox.OVERWORLD
                         || !captured.equals(SnapshotAtmosphere.read(captured.toTag(), "minecraft:overworld")))
@@ -50,6 +54,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                 try (var storage = new ByteBufferBuilder(4096)) {
                     var buffer = new BufferBuilder(storage, PrimitiveTopology.QUADS, ChunkSectionLayer.SOLID.vertexFormat());
                     quad(buffer, -1.0f, -4, 0.45f, u, v);
+                    quad(buffer, 0, -16, 1.35f, u, v);
                     quad(buffer, 8, -32, 3.6f, u, v);
                     try (var mesh = buffer.buildOrThrow()) {
                         var layer = new PreviewTarget.Layer(encoder.transientMemory().uploadGpu(mesh.vertexBuffer(), 16,
@@ -71,10 +76,19 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
             context.waitFor(client -> overworld.isDone() && nether.isDone() && end.isDone(), 120);
             int[] world = overworld.join(), netherPixels = nether.join(), endPixels = end.join();
             // Identical stone texels at two distances: near stays a lit stone color, far takes destination red fog.
-            int near = world[48 * 96 + 27], far = world[48 * 96 + 69], zenith = world[8 * 96 + 48];
+            int near = world[48 * 96 + 27], mid = world[48 * 96 + 48];
+            int far = world[48 * 96 + 69], zenith = world[8 * 96 + 48];
             if (red(far) < 195 || green(far) > 24 || red(near) >= 195 || blue(zenith) < 180)
                 throw new AssertionError("Destination sky/fog pixels did not separate: near=%x far=%x top=%x"
                         .formatted(near, far, zenith));
+            // Sixteen blocks is half-way through this fixture's 8–24 block atmospheric ramp.
+            // All three quads use identical texels and light coordinates, so a harsh cutoff
+            // or a non-linear fog ramp cannot pass just by matching its end points.
+            if (!nearMidpoint(red(near), red(mid), red(far))
+                    || !nearMidpoint(green(near), green(mid), green(far))) {
+                throw new AssertionError("Destination fog gradient did not interpolate: near=%x mid=%x far=%x"
+                        .formatted(near, mid, far));
+            }
             if (red(netherPixels[0]) <= blue(netherPixels[0]) * 3)
                 throw new AssertionError("Nether empty background did not use destination fog");
             var colors = new HashSet<Integer>();
@@ -84,6 +98,26 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     "Detached GPU atmosphere passed: near={} far={} sky={} End texture={} colors",
                     "%x".formatted(near), "%x".formatted(far), "%x".formatted(zenith), colors.size());
         }
+    }
+
+    private static void verifyBiomeTransition() {
+        var attribute = EnvironmentAttributes.FOG_COLOR;
+        var crimson = EnvironmentAttributeMap.builder().set(attribute, new Vector3f(0.6f, 0.04f, 0.04f)).build();
+        var warped = EnvironmentAttributeMap.builder().set(attribute, new Vector3f(0.05f, 0.4f, 0.2f)).build();
+        var probe = new SpatialAttributeInterpolator();
+        SnapshotNetherFog.blendBiomes(new Vec3(-32, 64, 0), (x, y, z) -> x < 0 ? crimson : warped, probe);
+        float left = probe.applyAttributeLayer(attribute, attribute.defaultValue()).x();
+        SnapshotNetherFog.blendBiomes(new Vec3(0, 64, 0), (x, y, z) -> x < 0 ? crimson : warped, probe);
+        float boundary = probe.applyAttributeLayer(attribute, attribute.defaultValue()).x();
+        SnapshotNetherFog.blendBiomes(new Vec3(32, 64, 0), (x, y, z) -> x < 0 ? crimson : warped, probe);
+        float right = probe.applyAttributeLayer(attribute, attribute.defaultValue()).x();
+        if (left < 0.59f || right > 0.06f || boundary >= left - 0.03f || boundary <= right + 0.03f) {
+            throw new AssertionError("Detached fog did not blend saved Nether biome boundaries");
+        }
+    }
+
+    private static boolean nearMidpoint(int near, int mid, int far) {
+        return Math.abs(2 * mid - near - far) <= 10;
     }
 
     private static int red(int color) { return (color >>> 16) & 255; }
