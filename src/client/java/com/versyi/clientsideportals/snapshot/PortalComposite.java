@@ -1,0 +1,79 @@
+package com.versyi.clientsideportals.snapshot;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.UniformType;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
+import org.joml.Vector3fc;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
+
+/** Samples a camera-aligned preview only on the aperture, using the host scene's depth. */
+final class PortalComposite {
+    private static final Identifier SHADER = Identifier.fromNamespaceAndPath("client_side_portals", "core/portal_aperture");
+    private static final RenderPipeline PIPELINE = RenderPipelines.register(RenderPipeline.builder()
+            .withLocation(Identifier.fromNamespaceAndPath("client_side_portals", "pipeline/portal_aperture"))
+            .withVertexShader(SHADER).withFragmentShader(SHADER)
+            .withBindGroupLayout(BindGroupLayout.builder()
+                    .withUniform("ApertureView", UniformType.UNIFORM_BUFFER)
+                    .withUniform("PortalColor", UniformType.COMBINED_IMAGE_SAMPLER)
+                    .build())
+            .withVertexBinding(0, DefaultVertexFormat.POSITION)
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+            .withColorTargetState(ColorTargetState.DEFAULT)
+            .withDepthStencilState(DepthStencilState.DEFAULT)
+            .withCull(false)
+            .build());
+
+    private PortalComposite() {}
+
+    static void register() {}
+
+    static void draw(RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal, List<Vector3fc> clockwise) {
+        if (preview == host || !host.hasDepth() || clockwise.size() != 4) {
+            throw new IllegalArgumentException("Compositing requires separate targets, host depth and a rectangular aperture");
+        }
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        var heap = encoder.transientMemory();
+        GpuBufferSlice vertices;
+        GpuBufferSlice view;
+        try (var mapped = heap.allocateGpuMapped(6 * 3 * 4, 16, GpuBuffer.USAGE_VERTEX)) {
+            int i = 0;
+            for (int index : new int[]{0, 1, 2, 0, 2, 3}) {
+                var p = clockwise.get(index);
+                mapped.data().putFloat(i, p.x()).putFloat(i + 4, p.y()).putFloat(i + 8, p.z());
+                i += 12;
+            }
+            vertices = mapped.slice();
+        }
+        try (var mapped = heap.allocateGpuMapped(80, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
+            clipFromLocal.get(0, mapped.data());
+            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, 0).putFloat(76, 0);
+            view = mapped.slice();
+        }
+        var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);
+        try (var pass = encoder.createRenderPass(() -> "Portal aperture composite", host.getColorTextureView(),
+                Optional.empty(), host.getDepthTextureView(), OptionalDouble.empty())) {
+            pass.setPipeline(pipeline);
+            pass.setUniform("ApertureView", view);
+            pass.setUniform("PortalColor", preview.getColorTextureView(),
+                    RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
+            pass.setVertexBuffer(0, vertices);
+            pass.draw(6, 1, 0, 0);
+        }
+        encoder.submit();
+    }
+}

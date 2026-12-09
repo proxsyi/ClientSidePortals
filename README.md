@@ -2,7 +2,7 @@
 
 A Fabric mod in development for Minecraft Java Edition. The goal is to make Nether and End portals see-through using cached views, without requiring a server-side mod for those previews.
 
-**Status:** In development. Singleplayer Nether snapshot capture is working in the test fixture. See-through previews, crossing effects, and multiplayer sync are not implemented. No releases are available.
+**Status:** In development. Singleplayer Nether snapshot capture is working in the test fixture. A developer-only single-section preview is being tested. Full previews, crossing effects, and multiplayer sync are not ready. No releases are available.
 
 ## Development
 

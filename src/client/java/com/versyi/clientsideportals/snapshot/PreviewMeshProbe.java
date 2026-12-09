@@ -1,0 +1,132 @@
+package com.versyi.clientsideportals.snapshot;
+
+import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.SectionBufferBuilderPack;
+import net.minecraft.client.renderer.chunk.SectionCompiler;
+import net.minecraft.core.SectionPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.Strategy;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
+/** Generates and verifies one real Minecraft terrain mesh without drawing into the scene. */
+public final class PreviewMeshProbe {
+    private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
+    private static boolean pending;
+
+    private PreviewMeshProbe() {}
+
+    public static void register() {
+        if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
+        PreviewTarget.register();
+        PortalComposite.register();
+        PreviewSession.register();
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
+                dispatcher.register(LiteralArgumentBuilder.<FabricClientCommandSource>literal("cspmesh")
+                        .executes(context -> run(context.getSource(), false))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("preview")
+                                .executes(context -> run(context.getSource(), true)))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("stop")
+                                .executes(context -> { PreviewSession.stop(); return 1; }))));
+    }
+
+    private static int run(FabricClientCommandSource source, boolean preview) {
+        Minecraft client = source.getClient();
+        ClientLevel level = client.level;
+        var server = client.getSingleplayerServer();
+        if (pending || server == null || level == null) {
+            source.sendError(Component.literal("Mesh probe needs an idle local singleplayer client."));
+            return 0;
+        }
+        var opening = PortalOpening.nearPlayer(level, source.getPlayer().getBoundingBox(), 8);
+        if (opening.isEmpty()) {
+            source.sendError(Component.literal("Move within eight blocks of a lit Nether portal."));
+            return 0;
+        }
+        Path folder = server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals");
+        Path file = NetherSnapshots.fileFor(folder, opening.get());
+        if (!Files.isRegularFile(file)) {
+            source.sendError(Component.literal("No saved destination for this opening. Cross in both directions first."));
+            return 0;
+        }
+        var codec = PalettedContainer.codecRW(BlockState.CODEC,
+                Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+        pending = true;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                SnapshotRegion region = SnapshotRegion.read(file, opening.get(), codec);
+                return new Prepared(region, SnapshotBlockLight.rebuild(region));
+            } catch (IOException ex) {
+                throw new CompletionException(ex);
+            }
+        }).whenComplete((prepared, failure) -> client.execute(() -> {
+            pending = false;
+            if (client.level != level) return;
+            if (failure != null) {
+                LOGGER.warn("Could not prepare detached terrain", failure);
+                source.sendError(Component.literal("Could not prepare the portal snapshot."));
+                return;
+            }
+
+            try {
+                MeshStats stats = compile(client, level, prepared.snapshot(), prepared.light(), mesh -> {
+                    if (preview) PreviewSession.start(level, opening.get(), prepared.snapshot().destination(), mesh);
+                });
+                String message = "Detached portal mesh: " + stats.vertices() + " vertices in "
+                        + stats.layers() + " layers (" + stats.elapsedMs() + " ms)";
+                LOGGER.info(message);
+                source.sendFeedback(Component.literal(message));
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Detached section mesh failed", ex);
+                source.sendError(Component.literal("Detached section mesh failed. Vanilla portal remains active."));
+            }
+        }));
+        return 1;
+    }
+
+    static MeshStats compile(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light) {
+        return compile(client, level, region, light, ignored -> {});
+    }
+
+    static MeshStats compile(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light,
+                             java.util.function.Consumer<SectionCompiler.Results> consumer) {
+        var models = client.getModelManager();
+        var compiler = new SectionCompiler(false, false, models.getBlockStateModelSet(),
+                models.getFluidStateModelSet(), client.getBlockColors());
+        var input = new DetachedSectionRegion(level, region, light);
+        SectionPos section = SectionPos.of(region.destination().corner());
+        try (var buffers = new SectionBufferBuilderPack()) {
+            long start = System.nanoTime();
+            var compiled = compiler.compile(section, input, VertexSorting.DISTANCE_TO_ORIGIN, buffers);
+            try {
+                consumer.accept(compiled);
+                int vertices = compiled.renderedLayers.values().stream()
+                        .mapToInt(mesh -> mesh.drawState().vertexCount()).sum();
+                return new MeshStats(vertices, compiled.renderedLayers.size(), (System.nanoTime() - start) / 1_000_000L);
+            } finally {
+                compiled.release();
+            }
+        }
+    }
+
+    record MeshStats(int vertices, int layers, long elapsedMs) {}
+
+    private record Prepared(SnapshotRegion snapshot, SnapshotBlockLight light) {}
+}

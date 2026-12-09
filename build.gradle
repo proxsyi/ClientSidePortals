@@ -109,3 +109,17 @@ def snapshotCheck = tasks.register('checkPortalSnapshots', JavaExec) {
 tasks.named('check') {
     dependsOn snapshotCheck
 }
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'client_side_portals_test'
+        enableGameTests = false
+        enableClientGameTests = true
+        clearRunDirectory = false
+    }
+}
+
+loom.runs.named('clientGameTest') {
+    runDir 'build/portal-client-test'
+}

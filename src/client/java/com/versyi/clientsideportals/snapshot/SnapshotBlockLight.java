@@ -51,6 +51,10 @@ final class SnapshotBlockLight {
         return new SnapshotBlockLight(region, engine);
     }
 
+    LevelLightEngine engine() {
+        return engine;
+    }
+
     OptionalInt at(BlockPos pos) {
         if (region.blockState(pos).isEmpty()) return OptionalInt.empty();
         return OptionalInt.of(engine.getLayerListener(LightLayer.BLOCK).getLightValue(pos));

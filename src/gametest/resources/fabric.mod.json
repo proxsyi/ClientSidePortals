@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "client_side_portals_test",
+  "version": "0.0.0-dev",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.DetachedMeshTest"]
+  }
+}

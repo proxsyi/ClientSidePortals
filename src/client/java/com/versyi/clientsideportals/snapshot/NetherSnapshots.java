@@ -168,7 +168,7 @@ public final class NetherSnapshots {
         return tag;
     }
 
-    private static Path fileFor(Path directory, PortalOpening opening) {
+    static Path fileFor(Path directory, PortalOpening opening) {
         try {
             byte[] data = opening.storageKey().getBytes(StandardCharsets.UTF_8);
             return directory.resolve(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data)) + ".nbt");

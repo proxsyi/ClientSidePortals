@@ -1,0 +1,266 @@
+package com.versyi.clientsideportals.snapshot;
+
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.NetherPortalBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.Strategy;
+import org.slf4j.LoggerFactory;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.joml.Vector3f;
+import com.mojang.blaze3d.systems.RenderSystem;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+
+@SuppressWarnings("UnstableApiUsage")
+public final class DetachedMeshTest implements FabricClientGameTest {
+    @Override
+    public void runTest(ClientGameTestContext context) {
+        try (var singleplayer = context.worldBuilder().create()) {
+            singleplayer.getConnection().waitForChunksRender();
+            var snapshot = fixture();
+            var light = SnapshotBlockLight.rebuild(snapshot);
+            // Use the same native compiled layers for both the mesh check and the isolated GPU pass.
+            var visible = new CompletableFuture<Long>();
+            var clipped = new CompletableFuture<Long>();
+            var aperture = new CompletableFuture<PixelBounds>();
+            var blocked = new CompletableFuture<PixelBounds>();
+            context.runOnClient(client -> {
+                var level = client.level;
+                var player = client.player;
+                if (level == null || player == null) throw new AssertionError("Missing local test world");
+                var before = level.getBlockState(snapshot.destination().corner());
+                var originalTarget = client.gameRenderer.mainRenderTarget();
+                var projection = new Matrix4f().perspective((float) Math.toRadians(60), 160f / 90f, 40f, 0.1f, true)
+                        .lookAt(4.5f, 2.5f, 11f, 4.5f, 2.0f, 4f, 0f, 1f, 0f);
+                var result = PreviewMeshProbe.compile(client, level, snapshot, light, compiled -> {
+                    var meshes = List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT).stream()
+                            .map(compiled.renderedLayers::get).filter(Objects::nonNull).toList();
+                    if (meshes.isEmpty()) throw new AssertionError("No drawable opaque mesh in fixture");
+                    var shown = new PreviewTarget(160, 90);
+                    var hidden = new PreviewTarget(160, 90);
+                    shown.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
+                    hidden.draw(client, meshes, projection, new Vector4f(0, 0, 0, -1));
+                    var host = new PreviewTarget(160, 90);
+                    var foreground = new PreviewTarget(160, 90);
+                    clearHost(host, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+                    clearHost(foreground, 1.0);
+                    var mask = List.<org.joml.Vector3fc>of(
+                            new Vector3f(-0.5f, -0.5f, 0.5f), new Vector3f(0.5f, -0.5f, 0.5f),
+                            new Vector3f(0.5f, 0.5f, 0.5f), new Vector3f(-0.5f, 0.5f, 0.5f));
+                    PortalComposite.draw(shown.target(), host.target(), new Matrix4f(), mask);
+                    PortalComposite.draw(shown.target(), foreground.target(), new Matrix4f(), mask);
+                    boundsBack(host, aperture);
+                    boundsBack(foreground, blocked);
+                    readBack(shown, visible);
+                    readBack(hidden, clipped);
+                });
+                if (client.gameRenderer.mainRenderTarget() != originalTarget) {
+                    throw new AssertionError("Offscreen GPU test replaced the main render target");
+                }
+                if (result.vertices() == 0 || result.layers() == 0) {
+                    throw new AssertionError("Vanilla terrain compiler emitted no detached geometry");
+                }
+                if (client.level != level || client.player != player ||
+                        level.getBlockState(snapshot.destination().corner()) != before) {
+                    throw new AssertionError("Preview meshing changed the live world");
+                }
+                LoggerFactory.getLogger("client_side_portals_test")
+                        .info("Detached mesh generated {} vertices over {} layers without changing the live world",
+                                result.vertices(), result.layers());
+            });
+            context.waitFor(client -> visible.isDone() && clipped.isDone()
+                    && aperture.isDone() && blocked.isDone(), 300);
+            long pixels = visible.join();
+            if (pixels < 30 || clipped.join() != 0) {
+                throw new AssertionError("Offscreen portal pixel check: drawn=" + pixels + " clipped=" + clipped.join());
+            }
+            var rect = aperture.join();
+            if (rect.count() < 2000 || rect.minX() < 39 || rect.maxX() >= 121
+                    || rect.minY() < 21 || rect.maxY() >= 69 || blocked.join().count() != 0) {
+                throw new AssertionError("Aperture projection/depth check: " + rect + "; blocked=" + blocked.join());
+            }
+            LoggerFactory.getLogger("client_side_portals_test")
+                    .info("GPU snapshot test drew {} terrain pixels; aperture and foreground clipping passed", pixels);
+            assertWorldPreview(context, singleplayer.getServer(), snapshot, light);
+        }
+    }
+
+    private static void assertWorldPreview(ClientGameTestContext context,
+                                           net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
+                                           SnapshotRegion snapshot, SnapshotBlockLight light) {
+        var portal = viewerOpening();
+        server.runCommand("fill -4 79 -6 5 79 5 minecraft:stone");
+        server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
+        server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
+        server.runCommand("setblock 0 81 2 minecraft:fire");
+        server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+        context.waitFor(client -> client.player != null && client.level != null &&
+                client.player.getY() >= 79 && client.level.getBlockState(portal.corner()).is(Blocks.NETHER_PORTAL), 300);
+        context.waitTicks(3);
+        var disabled = new CompletableFuture<int[]>();
+        context.runOnClient(client -> readPortalCenter(client, disabled));
+        context.waitFor(client -> disabled.isDone(), 100);
+        var shown = new CompletableFuture<int[]>();
+        long previousFrameCount = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.runOnClient(client -> PreviewMeshProbe.compile(client, client.level, snapshot, light,
+                mesh -> PreviewSession.start(client.level, portal, snapshot.destination(), mesh)));
+        try {
+            context.waitFor(client -> PreviewSession.frameCount() > previousFrameCount + 2, 120);
+            context.runOnClient(client -> readPortalCenter(client, shown));
+            context.waitFor(client -> shown.isDone(), 100);
+            int changed = 0;
+            int[] before = disabled.join(), after = shown.join();
+            for (int i = 0; i < before.length; i++) {
+                if (before[i] != after[i]) changed++;
+            }
+            if (changed < before.length * 0.45) throw new AssertionError("Preview did not change the in-world portal");
+            LoggerFactory.getLogger("client_side_portals_test")
+                    .info("In-world portal preview changed {} of {} sampled pixels", changed, before.length);
+            // Breaking one portal block invalidates the developer preview on the next tick.
+            server.runCommand("setblock 0 81 2 minecraft:air");
+            context.waitFor(client -> client.level.getBlockState(portal.corner()).isAir(), 120);
+            context.waitTicks(4);
+            long stopped = context.computeOnClient(client -> PreviewSession.frameCount());
+            context.waitTicks(3);
+            if (context.computeOnClient(client -> PreviewSession.frameCount()) != stopped) {
+                throw new AssertionError("Preview continued after invalidating the local opening");
+            }
+        } finally {
+            context.runOnClient(client -> PreviewSession.stop());
+        }
+    }
+
+    private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {
+        Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                int cx = image.getWidth() / 2, cy = image.getHeight() / 2;
+                int[] center = new int[25 * 25];
+                int n = 0;
+                for (int y = cy - 12; y <= cy + 12; y++) {
+                    for (int x = cx - 12; x <= cx + 12; x++) center[n++] = image.getPixel(x, y);
+                }
+                result.complete(center);
+            } catch (RuntimeException ex) {
+                result.completeExceptionally(ex);
+            }
+        });
+    }
+
+    private static PortalOpening viewerOpening() {
+        return new PortalOpening("minecraft:overworld", new BlockPos(0, 81, 2), Direction.Axis.X, 2, 3);
+    }
+
+    private static void clearHost(PreviewTarget view, double depth) {
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        var host = view.target();
+        encoder.clearColorAndDepthTextures(host.getColorTexture(), new Vector4f(0.2f, 0.8f, 0.1f, 1),
+                host.getDepthTexture(), depth);
+        encoder.submit();
+    }
+
+    private static void boundsBack(PreviewTarget view, CompletableFuture<PixelBounds> done) {
+        Screenshot.takeScreenshot(view.target(), image -> {
+            try (image) {
+                int bg = image.getPixel(0, 0), count = 0;
+                int x0 = image.getWidth(), x1 = -1, y0 = image.getHeight(), y1 = -1;
+                for (int y = 0; y < image.getHeight(); y++) {
+                    for (int x = 0; x < image.getWidth(); x++) {
+                        if (image.getPixel(x, y) == bg) continue;
+                        count++;
+                        x0 = Math.min(x0, x);
+                        y0 = Math.min(y0, y);
+                        x1 = Math.max(x1, x);
+                        y1 = Math.max(y1, y);
+                    }
+                }
+                done.complete(new PixelBounds(count, x0, y0, x1, y1));
+            } catch (RuntimeException ex) {
+                done.completeExceptionally(ex);
+            } finally {
+                view.close();
+            }
+        });
+    }
+
+    private record PixelBounds(int count, int minX, int minY, int maxX, int maxY) {}
+
+    private static void readBack(PreviewTarget target, CompletableFuture<Long> result) {
+        Screenshot.takeScreenshot(target.target(), image -> {
+            try (image) {
+                int background = image.getPixel(0, 0);
+                long changed = java.util.Arrays.stream(image.getPixels()).filter(p -> p != background).count();
+                result.complete(changed);
+            } catch (RuntimeException ex) {
+                result.completeExceptionally(ex);
+            } finally {
+                target.close();
+            }
+        });
+    }
+
+    private static SnapshotRegion fixture() {
+        var source = viewerOpening();
+        var dest = new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), Direction.Axis.X, 2, 3);
+        var strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
+        var air = Blocks.AIR.defaultBlockState();
+        var states = new PalettedContainer<>(air, strategy);
+        var codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);
+        var portal = Blocks.NETHER_PORTAL.defaultBlockState().setValue(NetherPortalBlock.AXIS, Direction.Axis.X);
+        for (int y = 0; y < 5; y++) {
+            for (int x = 3; x < 7; x++) {
+                states.set(x, y, 4, x == 3 || x == 6 || y == 0 || y == 4
+                        ? Blocks.OBSIDIAN.defaultBlockState() : portal);
+            }
+        }
+        states.set(6, 1, 6, Blocks.GLOWSTONE.defaultBlockState());
+        states.set(3, 0, 6, Blocks.NETHERRACK.defaultBlockState());
+
+        var section = new CompoundTag();
+        section.putInt("x", 0);
+        section.putInt("y", 3);
+        section.putInt("z", 0);
+        section.put("states", codec.encodeStart(NbtOps.INSTANCE, states).getOrThrow());
+        var sections = new ListTag();
+        sections.add(section);
+        var tag = new CompoundTag();
+        tag.putInt("schema", SnapshotRegion.SCHEMA);
+        tag.putInt("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+        tag.put("viewer", source.toTag());
+        tag.put("destination", dest.toTag());
+        tag.putInt("minSectionY", 0);
+        tag.putInt("maxSectionY", 16);
+        tag.putLongArray("loadedColumns", new long[]{ChunkPos.pack(0, 0)});
+        tag.put("sections", sections);
+        try {
+            var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");
+            try {
+                NbtIo.writeCompressed(tag, file);
+                return SnapshotRegion.read(file, source, codec);
+            } finally {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+}

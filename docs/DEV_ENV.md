@@ -35,3 +35,9 @@ Run `./gradlew checkPortalSnapshots` for a headless Minecraft palette and block-
 Use a disposable Creative world with an ordinary lit Nether portal. Cross, spend long enough outside the exit to clear vanilla's cooldown, then cross back. The dev log should report an opening confirmed in each direction; the save holds one compressed cache entry for viewing from each observed opening. These caches are local test artifacts, not source files. Do not use accelerated tick sprint as the baseline for observing crossings.
 
 The viewer key is the world save directory plus dimension, aperture corner, axis, and size. Snapshots distinguish absent columns from loaded empty sections. Vanilla timing and rendering remain unchanged. The light adapter computes block light from detached state; sky light, biome tint, render integration, and live parity are not yet verified.
+
+## Detached preview prototype
+
+Run `./gradlew runClientGameTest` to test real Minecraft section meshing and offscreen composition in an isolated test world under `build/portal-client-test/`. For the Sodium compatibility pass, place the pinned Sodium JAR from `dev-mods.lock.json` in that test directory's `mods/` before launch. Do not copy personal saves or account data. The test checks native mesh output, isolated color/depth targets, aperture clipping, foreground occlusion, actual in-world pixel changes, and immediate invalidation when the source opening is broken.
+
+In a regular dev run, cross a linked Nether portal in both directions to record the snapshots, then stand within eight blocks and use `/cspmesh preview`. Use `/cspmesh stop` to disable it. This proof only draws one section for same-axis, equal-size openings; it retains vanilla portal behavior, runs in development only, and is not a release feature. Full-region rendering, automatic activation, accurate skylight and tint, transparent terrain, and transitions are pending.
