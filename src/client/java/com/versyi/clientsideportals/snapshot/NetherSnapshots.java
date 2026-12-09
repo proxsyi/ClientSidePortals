@@ -1,0 +1,236 @@
+package com.versyi.clientsideportals.snapshot;
+
+import com.mojang.serialization.Codec;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class NetherSnapshots {
+    private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
+    private static final int MAX_VISUAL_RECORDS = 2_048;
+    private static final ExecutorService DISK = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "Client Side Portals cache");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final AtomicBoolean WRITE_PENDING = new AtomicBoolean();
+    private static Pending pending;
+
+    private NetherSnapshots() {}
+
+    // Invoked after packet dispatch reaches the client thread, before the old level is detached.
+    public static void beforeRespawn(Minecraft minecraft, ClientLevel next) {
+        pending = null;
+        ClientLevel old = minecraft.level;
+        LocalPlayer player = minecraft.player;
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (old == null || player == null || server == null || WRITE_PENDING.get() ||
+                !isNetherPair(old, next)) return;
+        Optional<PortalOpening> origin = PortalOpening.nearPlayer(old, player.getBoundingBox(), 0.35);
+        if (origin.isEmpty()) return;
+        try {
+            long start = System.nanoTime();
+            Capture snapshot = capture(old, player.chunkPosition(), minecraft.options.getEffectiveRenderDistance());
+            pending = new Pending(server, next, origin.get(), snapshot, 80);
+            LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
+                    snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
+        } catch (RuntimeException ex) {
+            LOGGER.warn("Could not capture the departing level; keeping vanilla portal rendering", ex);
+        }
+    }
+
+    public static void tick(Minecraft minecraft) {
+        Pending current = pending;
+        if (current == null) return;
+        LocalPlayer player = minecraft.player;
+        if (minecraft.getSingleplayerServer() != current.server || minecraft.level != current.next ||
+                player == null || current.remaining-- <= 0) {
+            pending = null;
+            return;
+        }
+        Optional<PortalOpening> target = PortalOpening.nearPlayer(current.next, player.getBoundingBox(), 1.6);
+        if (target.isEmpty()) return;
+        pending = null;
+        Path directory = current.server.getWorldPath(LevelResource.ROOT).resolve("client-side-portals");
+        if (!WRITE_PENDING.compareAndSet(false, true)) return;
+        DISK.execute(() -> {
+            try {
+                Path saved = write(directory, current.origin, target.get(), current.capture);
+                LOGGER.info("Stored confirmed Nether crossing snapshot {} ({} -> {})",
+                        saved.getFileName(), current.origin.dimension(), target.get().dimension());
+            } catch (IOException | RuntimeException ex) {
+                LOGGER.warn("Could not write the portal snapshot; keeping vanilla portal rendering", ex);
+            } finally {
+                WRITE_PENDING.set(false);
+            }
+        });
+    }
+
+    private static boolean isNetherPair(ClientLevel old, ClientLevel next) {
+        return (old.dimension().equals(Level.OVERWORLD) && next.dimension().equals(Level.NETHER))
+                || (old.dimension().equals(Level.NETHER) && next.dimension().equals(Level.OVERWORLD));
+    }
+
+    private static Capture capture(ClientLevel level, ChunkPos center, int renderDistance) {
+        int radius = Math.min(32, Math.max(0, renderDistance));
+        var columns = new ArrayList<ChunkPos>();
+        var sections = new ArrayList<Section>();
+        var included = new java.util.HashSet<ChunkPos>();
+        var blockEntities = new ListTag();
+        var items = new ListTag();
+        var itemOps = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        for (int z = center.z() - radius; z <= center.z() + radius; z++) {
+            for (int x = center.x() - radius; x <= center.x() + radius; x++) {
+                LevelChunk chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
+                if (chunk == null) continue; // Never request/generate a chunk for a snapshot.
+                columns.add(chunk.getPos());
+                included.add(chunk.getPos());
+                LevelChunkSection[] data = chunk.getSections();
+                for (int index = 0; index < data.length; index++) {
+                    if (data[index].hasOnlyAir()) continue;
+                    if (sections.size() >= SnapshotRegion.MAX_SECTIONS) throw new IllegalStateException("Snapshot exceeds section cap");
+                    sections.add(new Section(x, level.getSectionYFromSectionIndex(index), z, data[index].getStates().copy()));
+                }
+                for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
+                    if (blockEntities.size() >= MAX_VISUAL_RECORDS) break;
+                    BlockPos p = e.getKey();
+                    // Do not save inventories, sign text, commands, or full block-entity NBT.
+                    CompoundTag visual = coordinates(p.getX(), p.getY(), p.getZ());
+                    visual.putString("type", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(e.getValue().getType()).toString());
+                    blockEntities.add(visual);
+                }
+            }
+        }
+        for (Entity entity : level.entitiesForRendering()) {
+            if (items.size() >= MAX_VISUAL_RECORDS) break;
+            if (entity instanceof ItemEntity drop && included.contains(entity.chunkPosition())) {
+                CompoundTag visual = new CompoundTag();
+                visual.putDouble("x", drop.getX());
+                visual.putDouble("y", drop.getY());
+                visual.putDouble("z", drop.getZ());
+                // Save only item identity and count; no books, container items, or arbitrary components.
+                ItemStack stack = drop.getItem();
+                if (stack.isEmpty()) continue;
+                visual.store("stack", ItemStack.CODEC, itemOps, new ItemStack(stack.getItem(), stack.getCount()));
+                items.add(visual);
+            }
+        }
+        if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
+        return new Capture(columns, sections, blockEntities, items, level.getMinSectionY(),
+                level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec());
+    }
+
+    private static CompoundTag coordinates(int x, int y, int z) {
+        CompoundTag tag = new CompoundTag();
+        tag.putInt("x", x);
+        tag.putInt("y", y);
+        tag.putInt("z", z);
+        return tag;
+    }
+
+    private static Path fileFor(Path directory, PortalOpening opening) {
+        try {
+            byte[] data = opening.storageKey().getBytes(StandardCharsets.UTF_8);
+            return directory.resolve(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data)) + ".nbt");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private static Path write(Path dir, PortalOpening source, PortalOpening viewer, Capture data) throws IOException {
+        Files.createDirectories(dir);
+        CompoundTag root = new CompoundTag();
+        root.putInt("schema", SnapshotRegion.SCHEMA);
+        root.putInt("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+        root.put("destination", source.toTag());
+        root.put("viewer", viewer.toTag());
+        root.putInt("minSectionY", data.minSectionY);
+        root.putInt("maxSectionY", data.maxSectionY);
+        root.putLongArray("loadedColumns", data.columns.stream().mapToLong(ChunkPos::pack).toArray());
+        root.put("blockEntities", data.blockEntities);
+        root.put("items", data.items);
+        ListTag sections = new ListTag();
+        for (Section section : data.sections) {
+            CompoundTag tag = coordinates(section.x, section.y, section.z);
+            Tag states = data.codec.encodeStart(NbtOps.INSTANCE, section.states).getOrThrow();
+            tag.put("states", states);
+            sections.add(tag);
+        }
+        root.put("sections", sections);
+        Path file = fileFor(dir, viewer);
+        Path stage = Files.createTempFile(dir, "snapshot-", ".tmp");
+        try {
+            NbtIo.writeCompressed(root, stage);
+            // Read back with a byte budget before replacing the previous usable snapshot.
+            SnapshotRegion verified = SnapshotRegion.read(stage, viewer, data.codec);
+            if (!verified.destination().equals(source) || verified.sectionCount() != sections.size()) {
+                throw new IOException("Snapshot verification failed");
+            }
+            Files.move(stage, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return file;
+        } finally {
+            Files.deleteIfExists(stage);
+        }
+    }
+
+    private record Section(int x, int y, int z, PalettedContainer<BlockState> states) {}
+
+    private record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items,
+                           int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec) {}
+
+    private static final class Pending {
+        final IntegratedServer server;
+        final ClientLevel next;
+        final PortalOpening origin;
+        final Capture capture;
+        int remaining;
+
+        Pending(IntegratedServer server, ClientLevel next, PortalOpening origin, Capture capture, int remaining) {
+            this.server = server;
+            this.next = next;
+            this.origin = origin;
+            this.capture = capture;
+            this.remaining = remaining;
+        }
+    }
+}

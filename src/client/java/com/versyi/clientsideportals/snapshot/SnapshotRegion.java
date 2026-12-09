@@ -1,0 +1,182 @@
+package com.versyi.clientsideportals.snapshot;
+
+import com.mojang.serialization.Codec;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.portal.PortalShape;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/** Read-only source for a preview; never attaches snapshots to the active client level. */
+final class SnapshotRegion {
+    static final int SCHEMA = 1;
+    static final int MAX_SECTIONS = 32_768;
+    private static final int MAX_COLUMNS = 65 * 65;
+    private static final int MAX_VERTICAL_SECTIONS = 256;
+    private static final long MAX_BYTES = 96L * 1024 * 1024;
+    private final PortalOpening destination;
+    private final int minY;
+    private final int maxY;
+    private final Set<Long> columns;
+    private final Map<SectionKey, PalettedContainer<BlockState>> blocks;
+
+    private SnapshotRegion(PortalOpening destination, int minY, int maxY, Set<Long> columns,
+                           Map<SectionKey, PalettedContainer<BlockState>> blocks) {
+        this.destination = destination;
+        this.minY = minY;
+        this.maxY = maxY;
+        this.columns = Set.copyOf(columns);
+        this.blocks = Map.copyOf(blocks);
+    }
+
+    static SnapshotRegion read(Path file, PortalOpening expectedViewer,
+                               Codec<PalettedContainer<BlockState>> codec) throws IOException {
+        if (Files.size(file) > MAX_BYTES) throw new IOException("Compressed portal snapshot exceeds limit");
+        CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.create(MAX_BYTES));
+        if (requireInt(root, "schema") != SCHEMA
+                || requireInt(root, "dataVersion") != SharedConstants.getCurrentVersion().dataVersion().version()) {
+            throw new IOException("Unsupported portal snapshot version");
+        }
+        PortalOpening viewer = readOpening(root.getCompoundOrEmpty("viewer"));
+        PortalOpening destination = readOpening(root.getCompoundOrEmpty("destination"));
+        if (!viewer.equals(expectedViewer) || viewer.dimension().equals(destination.dimension())) {
+            throw new IOException("Portal snapshot belongs to a different opening");
+        }
+
+        int min = requireInt(root, "minSectionY");
+        int max = requireInt(root, "maxSectionY");
+        if (min < -MAX_VERTICAL_SECTIONS || max > MAX_VERTICAL_SECTIONS
+                || max <= min || max - min > MAX_VERTICAL_SECTIONS) {
+            throw new IOException("Invalid portal snapshot height");
+        }
+        long[] columnArray = root.getLongArray("loadedColumns").orElseThrow(() -> new IOException("Missing chunk coverage"));
+        if (columnArray.length == 0 || columnArray.length > MAX_COLUMNS) throw new IOException("Invalid chunk count");
+        Set<Long> columns = new HashSet<>(columnArray.length);
+        for (long column : columnArray) {
+            if (!columns.add(column)) throw new IOException("Duplicate chunk column");
+        }
+
+        ListTag sections = root.getList("sections").orElseThrow(() -> new IOException("Missing portal snapshot sections"));
+        if (sections.size() > MAX_SECTIONS) throw new IOException("Invalid section count");
+        Map<SectionKey, PalettedContainer<BlockState>> states = new HashMap<>(sections.size());
+        for (int i = 0; i < sections.size(); i++) {
+            CompoundTag tag = sections.getCompound(i).orElseThrow(() -> new IOException("Invalid section"));
+            int x = requireInt(tag, "x");
+            int y = requireInt(tag, "y");
+            int z = requireInt(tag, "z");
+            SectionKey key = new SectionKey(x, y, z);
+            if (y < min || y >= max || !columns.contains(ChunkPos.pack(x, z)) || states.containsKey(key)) {
+                throw new IOException("Invalid or repeated portal snapshot section position");
+            }
+            PalettedContainer<BlockState> palette = tag.read("states", codec, NbtOps.INSTANCE)
+                    .orElseThrow(() -> new IOException("Cannot decode a block-state palette"));
+            states.put(key, palette);
+        }
+        SnapshotRegion result = new SnapshotRegion(destination, min, max, columns, states);
+        // Detect a missing/invalid destination portal rather than reading an unlinked scene.
+        BlockPos p = destination.corner();
+        for (int row = 0; row < destination.height(); row++) {
+            for (int col = 0; col < destination.width(); col++) {
+                BlockPos block = p.offset(destination.axis() == Direction.Axis.X ? col : 0,
+                        row, destination.axis() == Direction.Axis.Z ? col : 0);
+                if (result.blockState(block).filter(s -> s.is(Blocks.NETHER_PORTAL)
+                        && s.getValue(net.minecraft.world.level.block.NetherPortalBlock.AXIS) == destination.axis()).isEmpty()) {
+                    throw new IOException("Destination opening is incomplete in the saved snapshot");
+                }
+            }
+        }
+        return result;
+    }
+
+    Optional<BlockState> blockState(BlockPos pos) {
+        int x = pos.getX() >> 4, y = pos.getY() >> 4, z = pos.getZ() >> 4;
+        if (y < minY || y >= maxY || !columns.contains(ChunkPos.pack(x, z))) return Optional.empty();
+        PalettedContainer<BlockState> palette = blocks.get(new SectionKey(x, y, z));
+        return Optional.of(palette == null ? Blocks.AIR.defaultBlockState()
+                : palette.get(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15));
+    }
+
+    int minBlockY() {
+        return minY * 16;
+    }
+
+    int height() {
+        return (maxY - minY) * 16;
+    }
+
+    Set<Long> columns() {
+        return columns;
+    }
+
+    boolean hasSection(int x, int y, int z) {
+        return blocks.containsKey(new SectionKey(x, y, z));
+    }
+
+    void findBlockLightSources(int x, int z, java.util.function.BiConsumer<BlockPos, BlockState> sink) {
+        for (int y = minY; y < maxY; y++) {
+            PalettedContainer<BlockState> palette = blocks.get(new SectionKey(x, y, z));
+            if (palette == null || !palette.maybeHas(state -> state.getLightEmission() > 0)) continue;
+            for (int ly = 0; ly < 16; ly++) {
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        BlockState state = palette.get(lx, ly, lz);
+                        if (state.getLightEmission() > 0) {
+                            sink.accept(new BlockPos(x * 16 + lx, y * 16 + ly, z * 16 + lz), state);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    PortalOpening destination() {
+        return destination;
+    }
+
+    int sectionCount() {
+        return blocks.size();
+    }
+
+    private static PortalOpening readOpening(CompoundTag tag) throws IOException {
+        String dimension = tag.getStringOr("dimension", "");
+        int[] p = tag.getIntArray("corner").orElseThrow(() -> new IOException("Missing portal corner"));
+        String plane = tag.getStringOr("axis", "");
+        int width = requireInt(tag, "width");
+        int height = requireInt(tag, "height");
+        if (!dimension.equals("minecraft:overworld") && !dimension.equals("minecraft:the_nether")
+                || p.length != 3 || Math.abs((long) p[0]) > 30_000_000 || Math.abs((long) p[2]) > 30_000_000
+                || Math.abs((long) p[1]) > 4096 || width < 2 || height < 3
+                || width > PortalShape.MAX_WIDTH || height > PortalShape.MAX_HEIGHT) {
+            throw new IOException("Invalid portal opening");
+        }
+        Direction.Axis axis = switch (plane) {
+            case "x" -> Direction.Axis.X;
+            case "z" -> Direction.Axis.Z;
+            default -> throw new IOException("Invalid portal axis");
+        };
+        return new PortalOpening(dimension, new BlockPos(p[0], p[1], p[2]), axis, width, height);
+    }
+
+    private static int requireInt(CompoundTag tag, String name) throws IOException {
+        return tag.getInt(name).orElseThrow(() -> new IOException("Missing snapshot field: " + name));
+    }
+
+    private record SectionKey(int x, int y, int z) {}
+}

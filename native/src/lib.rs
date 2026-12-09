@@ -1,1 +1,3 @@
-//! Native core workspace for the portal cache and visibility logic.
+//! Geometry shared by portal preview renderers.
+
+pub mod visibility;

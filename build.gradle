@@ -85,3 +85,26 @@ tasks.named('runClient', JavaExec) {
         jvmArgs '-XX:+AllowEnhancedClassRedefinition'
     }
 }
+
+// Verify the cache with the real Minecraft block palette, without booting the graphical client.
+sourceSets {
+    snapshotCheck {
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
+}
+
+def snapshotCheck = tasks.register('checkPortalSnapshots', JavaExec) {
+    dependsOn tasks.named('snapshotCheckClasses')
+    classpath = sourceSets.snapshotCheck.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+    mainClass = 'com.versyi.clientsideportals.snapshot.SnapshotCheck'
+    if (providers.gradleProperty('portalSnapshotDir').isPresent()) {
+        args providers.gradleProperty('portalSnapshotDir').get()
+    }
+}
+tasks.named('check') {
+    dependsOn snapshotCheck
+}

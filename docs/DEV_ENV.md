@@ -27,3 +27,11 @@ Read the project’s development rules, inspect the working tree, and reuse the 
 First meaningful check: launch an isolated world, confirm the scaffold appears in the client log, and verify a benign code change reloads in place. The baseline is not proof of portal behavior.
 
 Verified locally: Gradle build passed; Fabric 26.3 launched with the scaffold, Sodium, and Hotwire; the loopback MCP returned its tool list and reported the new client build active without a restart. The Rust scaffold compiled (no tests implemented). No portal-world validation or native bridge has been performed.
+
+## Nether snapshot checks
+
+Run `./gradlew checkPortalSnapshots` for a headless Minecraft palette and block-light check. It tests negative coordinates, known empty sections vs. missing chunks, bad portal keys, duplicate/out-of-range sections, old schemas, and light across a captured chunk boundary. For a live fixture, add `-PportalSnapshotDir=/path/to/save/client-side-portals` to validate the queried save's captures without changing them.
+
+Use a disposable Creative world with an ordinary lit Nether portal. Cross, spend long enough outside the exit to clear vanilla's cooldown, then cross back. The dev log should report an opening confirmed in each direction; the save holds one compressed cache entry for viewing from each observed opening. These caches are local test artifacts, not source files. Do not use accelerated tick sprint as the baseline for observing crossings.
+
+The viewer key is the world save directory plus dimension, aperture corner, axis, and size. Snapshots distinguish absent columns from loaded empty sections. Vanilla timing and rendering remain unchanged. The light adapter computes block light from detached state; sky light, biome tint, render integration, and live parity are not yet verified.
