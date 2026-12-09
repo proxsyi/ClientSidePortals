@@ -89,7 +89,7 @@ final class PreviewSession {
             }
             if (!refreshLeafSetting(client, session)) return;
             if (session.viewer != null && session.view != null && System.nanoTime() - session.lastVisibleNs < 160_000_000L)
-                session.projectiles.tick(session.level, session.viewer, session.destination);
+                session.projectiles.tick(client, session.level, session.viewer, session.destination);
             if (session.view != null && System.nanoTime() - session.lastVisibleNs < 250_000_000L)
                 session.tickProps(client);
             if (session.plan != null) {
@@ -1555,7 +1555,9 @@ final class PreviewSession {
                         edgeOffset - (plane.x + plane.z) * 0.002, 0, true);
             }
             if (movingProjectile) projectiles.draw(client, encoder, target.target(), sectionOrigin(anchor), eye,
-                    clip, plane, now);
+                    clip, plane, now, snapshotLight,
+                    snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                    target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);

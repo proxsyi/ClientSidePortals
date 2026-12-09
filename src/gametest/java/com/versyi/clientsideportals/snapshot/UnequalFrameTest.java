@@ -395,29 +395,30 @@ public final class UnequalFrameTest implements FabricClientGameTest {
 
     private static void verifyObservedProjectile(ClientGameTestContext context, TestServerContext server) {
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
-        long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
+        long drawn = context.computeOnClient(client -> PortalProjectiles.modelDrawCount());
         server.runCommand("summon minecraft:arrow 4.3 84 0 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
         if (PortalShowcaseCapture.enabled()) PortalShowcaseCapture.clip(context, "beta-projectile", 26, 1);
         context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
-                && PortalProjectiles.drawCount() > drawn, 120);
+                && PortalProjectiles.modelDrawCount() > drawn, 120);
         if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
             throw new AssertionError("Render-only projectile preview moved the observer");
         context.waitTicks(12);
-        long finalDraws = context.computeOnClient(client -> PortalProjectiles.drawCount());
+        long finalDraws = context.computeOnClient(client -> PortalProjectiles.modelDrawCount());
         context.waitTicks(6);
-        if (context.computeOnClient(client -> PortalProjectiles.drawCount()) != finalDraws)
+        if (context.computeOnClient(client -> PortalProjectiles.modelDrawCount()) != finalDraws)
             throw new AssertionError("Render-only arrow cue outlived its short preview");
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Locally observed vanilla arrow produced one bounded render-only cue through the unequal frame, then expired ({} draw samples)",
+                "Locally observed vanilla arrow produced one bounded native-model render-only cue through the unequal frame, then expired ({} draw samples)",
                 finalDraws - drawn);
     }
 
     private static void verifyThrownProjectiles(ClientGameTestContext context, TestServerContext server) {
-        verifyProjectileCue(context, server, "snowball", false);
-        verifyProjectileCue(context, server, "egg", false);
-        verifyProjectileCue(context, server, "ender_pearl", false);
+        verifyProjectileCue(context, server, "snowball", ProjectileGeometry.ITEM);
+        verifyProjectileCue(context, server, "egg", ProjectileGeometry.ITEM);
+        verifyProjectileCue(context, server, "ender_pearl", ProjectileGeometry.ITEM);
 
-        verifyProjectileCue(context, server, "wither_skull", true);
+        verifyProjectileCue(context, server, "wither_skull", ProjectileGeometry.MODEL);
+        verifyProjectileCue(context, server, "dragon_fireball", ProjectileGeometry.CUSTOM_QUAD);
 
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         server.runCommand("setblock 6 84 1 minecraft:stone");
@@ -433,37 +434,41 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             server.runCommand("setblock 6 84 1 minecraft:air");
         }
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Generic projectile previews used native item sprites or a neutral trace, expired, and rejected obstructed and outside trajectories");
+                "Local projectile previews submitted native vanilla items and textured models, expired, and rejected obstructed and outside trajectories");
+    }
+
+    private enum ProjectileGeometry {
+        ITEM(PortalProjectiles::itemDrawCount), MODEL(PortalProjectiles::modelDrawCount),
+        CUSTOM_QUAD(PortalProjectiles::customDrawCount);
+
+        private final java.util.function.LongSupplier draws;
+
+        ProjectileGeometry(java.util.function.LongSupplier draws) { this.draws = draws; }
     }
 
     private static void verifyProjectileCue(ClientGameTestContext context, TestServerContext server,
-            String entityId, boolean needsTrace) {
+            String entityId, ProjectileGeometry expectedGeometry) {
+        boolean observedMotion = expectedGeometry != ProjectileGeometry.ITEM;
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
-        long fallback = context.computeOnClient(client -> PortalProjectiles.fallbackDrawCount());
-        if (needsTrace) context.runOnClient(client -> {
-            var atlas = (net.minecraft.client.renderer.texture.TextureAtlas) client.getTextureManager()
-                    .getTexture(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_ITEMS);
-            var sprite = atlas.getSprite(net.minecraft.resources.Identifier
-                    .fromNamespaceAndPath("client_side_portals", "item/projectile_trace"));
-            if (sprite == atlas.missingSprite()) throw new AssertionError("Neutral projectile trace missing from item atlas");
-        });
-        if (needsTrace) {
-            // Use an actual inert projectile with no matching item, then have
-            // the server move it across the plane between client observations.
-            // This tests observed movement without relying on summon-time inertia.
+        long expectedDraw = context.computeOnClient(client -> expectedGeometry.draws.getAsLong());
+        if (observedMotion) {
+            // Use an actual inert projectile with no matching item; move it across the plane
+            // between client observations rather than relying on summon-time inertia.
             server.runCommand("summon minecraft:" + entityId
-                    + " 4.3 84 1.7 {Tags:[csp_trace_fixture],NoGravity:1b,acceleration_power:0.0d}");
+                    + " 4.3 84 1.7 {Tags:[csp_native_projectile_fixture],NoGravity:1b,acceleration_power:0.0d}");
             context.waitFor(client -> !client.level.getEntitiesOfClass(
-                    net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull.class,
-                    new net.minecraft.world.phys.AABB(4, 83, 1, 5, 85, 2)).isEmpty(), 50);
+                    net.minecraft.world.entity.projectile.Projectile.class,
+                    new net.minecraft.world.phys.AABB(4, 83, 1, 5, 85, 2),
+                    projectile -> net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType())
+                            .getPath().equals(entityId)).isEmpty(), 50);
             context.waitTicks(3);
-            server.runCommand("tp @e[tag=csp_trace_fixture,limit=1] 4.3 84 3.3");
+            server.runCommand("tp @e[tag=csp_native_projectile_fixture,limit=1] 4.3 84 3.3");
         } else {
             server.runCommand("summon minecraft:" + entityId
                     + " 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
         }
-        if (PortalShowcaseCapture.enabled() && (needsTrace || entityId.equals("snowball")))
+        if (PortalShowcaseCapture.enabled() && (observedMotion || entityId.equals("snowball")))
             PortalShowcaseCapture.clip(context, "beta-projectile-" + entityId, 22, 1);
         try {
             context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
@@ -473,8 +478,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             long draws = context.computeOnClient(client -> PortalProjectiles.drawCount()) - drawn;
             throw new AssertionError("Projectile fixture missed " + entityId + " (starts " + starts + ", draws " + draws + ")", failure);
         }
-        if (context.computeOnClient(client -> PortalProjectiles.fallbackDrawCount() > fallback) != needsTrace)
-            throw new AssertionError("Unexpected projectile sprite policy for " + entityId);
+        if (context.computeOnClient(client -> expectedGeometry.draws.getAsLong()) <= expectedDraw)
+            throw new AssertionError("Expected native render geometry not submitted for " + entityId);
         if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
             throw new AssertionError("Render-only " + entityId + " cue moved the observer");
         context.waitTicks(12);
@@ -482,7 +487,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         context.waitTicks(6);
         if (context.computeOnClient(client -> PortalProjectiles.drawCount()) != finalDraws)
             throw new AssertionError("Render-only " + entityId + " cue did not expire");
-        if (needsTrace) server.runCommand("kill @e[tag=csp_trace_fixture]");
+        if (observedMotion) server.runCommand("kill @e[tag=csp_native_projectile_fixture]");
     }
 
     private static void assertRigidMask(PortalOpening here, PortalOpening there) {

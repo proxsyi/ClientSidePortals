@@ -44,6 +44,7 @@ import org.joml.Vector3f;
 import org.joml.Vector4f;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
@@ -160,7 +161,7 @@ final class NativePreviewProps {
         return rendered;
     }
 
-    private static boolean visible(Vec3 pos, Vec3 eye, Matrix4f clip, Vector4f plane, float margin) {
+    static boolean visible(Vec3 pos, Vec3 eye, Matrix4f clip, Vector4f plane, float margin) {
         if (pos.distanceToSqr(eye) > 40 * 40) return false;
         var point = new Vector4f((float) pos.x, (float) pos.y, (float) pos.z, 1);
         if (point.dot(plane) < -margin) return false;
@@ -178,17 +179,30 @@ final class NativePreviewProps {
 
     private record Vertex(float x, float y, float z, float u, float v, int argb) {}
     private record BoatVertex(float x, float y, float z, float u, float v, float nx, float ny, float nz) {}
-    private record BoatMaterial(Identifier texture, int packedLight) {}
+    private record RenderTexture(GpuTextureView view, GpuSampler sampler) {}
+    private record BoatMaterial(Identifier texture, RenderTexture resolved, int packedLight) {
+        BoatMaterial(Identifier texture, int packedLight) { this(texture, null, packedLight); }
+        BoatMaterial(RenderTexture texture, int packedLight) { this(null, texture, packedLight); }
+    }
     private record BoatDraw(GpuTextureView texture, GpuSampler sampler, GpuBufferSlice vertices,
                             GpuBufferSlice view, int count) {}
 
-    private static final class Geometry extends SubmitNodeStorage {
+    static final class Geometry extends SubmitNodeStorage {
         final Minecraft client;
         final LinkedHashMap<Identifier, List<Vertex>> byTexture = new LinkedHashMap<>();
         final LinkedHashMap<BoatMaterial, List<BoatVertex>> boats = new LinkedHashMap<>();
+        final IdentityHashMap<RenderType, Optional<RenderTexture>> typedTextures = new IdentityHashMap<>();
         int quads;
+        int modelQuads;
+        int customQuads;
+        private final boolean anyTexturedModel;
 
-        Geometry(Minecraft client) { this.client = client; }
+        Geometry(Minecraft client) { this(client, false); }
+
+        Geometry(Minecraft client, boolean anyTexturedModel) {
+            this.client = client;
+            this.anyTexturedModel = anyTexturedModel;
+        }
 
         @Override
         public void submitItem(PoseStack pose, ItemDisplayContext context, int light, int overlay, int outline,
@@ -219,24 +233,67 @@ final class NativePreviewProps {
         @Override
         public <S> void submitModel(Model<? super S> model, S state, PoseStack pose, Identifier texture,
                                     int light, int overlay, int outline) {
-            if (quads >= MAX_QUADS || !(state instanceof BoatRenderState)) return;
-            var sampler = new BoatVertices();
-            model.setupAnim(state);
-            try {
-                model.renderToBuffer(pose, sampler, light, overlay, -1);
-            } finally {
-                model.resetPose();
-            }
-            var vertices = boats.computeIfAbsent(new BoatMaterial(texture, light), ignored -> new ArrayList<>());
-            int accepted = Math.min(MAX_QUADS - quads, sampler.data.size() / 4);
-            vertices.addAll(sampler.data.subList(0, accepted * 4));
-            quads += accepted;
+            if (quads >= MAX_QUADS || !anyTexturedModel && !(state instanceof BoatRenderState)) return;
+            addModel(model, state, pose, new BoatMaterial(texture, light), light, overlay, -1, null);
         }
 
         @Override
         public <S> void submitModel(Model<? super S> model, S state, PoseStack pose, RenderType type,
                                     int light, int overlay, int color, UvMapping mapping, int outline) {
-            // No water-mask, shadow, or host-frame rendering. Only texture-backed geometry belongs here.
+            if (!anyTexturedModel || color != -1 || quads >= MAX_QUADS) return;
+            material(type).ifPresent(texture -> addModel(model, state, pose, new BoatMaterial(texture, light),
+                    light, overlay, color, mapping));
+        }
+
+        private <S> void addModel(Model<? super S> model, S state, PoseStack pose, BoatMaterial material,
+                                  int light, int overlay, int color, UvMapping mapping) {
+            var sampler = new BoatVertices((MAX_QUADS - quads) * 4);
+            model.setupAnim(state);
+            try {
+                model.renderToBuffer(pose, mapping == null ? sampler : mapping.wrap(sampler), light, overlay, color);
+            } finally {
+                model.resetPose();
+            }
+            modelQuads += appendGeometry(material, sampler);
+        }
+
+        @Override
+        public void submitCustomGeometry(PoseStack pose, RenderType type, CustomGeometryRenderer renderer) {
+            if (!anyTexturedModel || quads >= MAX_QUADS) return;
+            material(type).ifPresent(texture -> {
+                var sampler = new BoatVertices((MAX_QUADS - quads) * 4);
+                renderer.render(pose.last(), sampler);
+                if (sampler.uniformWhite && sampler.light >= 0) {
+                    int added = appendGeometry(new BoatMaterial(texture, sampler.light), sampler);
+                    customQuads += added;
+                    modelQuads += added;
+                }
+            });
+        }
+
+        private Optional<RenderTexture> material(RenderType type) {
+            if (type.hasBlending() || type.isOutline() || type.format() != DefaultVertexFormat.ENTITY
+                    || type.primitiveTopology() != PrimitiveTopology.QUADS) return Optional.empty();
+            // Ask Minecraft for the native base texture, but never submit the host render pass.
+            // Additional geometry modes/texture units are not compatible with this detached pipeline.
+            return typedTextures.computeIfAbsent(type, value -> {
+                var textures = value.prepare().textures();
+                var base = textures.stream().filter(texture -> texture.name().equals("Sampler0")).findFirst();
+                if (textures.stream().anyMatch(texture -> !(texture.name().equals("Sampler0")
+                        || texture.name().equals("Sampler1") || texture.name().equals("Sampler2"))))
+                    return Optional.empty();
+                return base.filter(texture -> texture.textureView() != null && texture.sampler() != null)
+                        .map(texture -> new RenderTexture(texture.textureView(), texture.sampler()));
+            });
+        }
+
+        private int appendGeometry(BoatMaterial material, BoatVertices sampler) {
+            if (sampler.data.size() % 4 != 0) return 0;
+            int accepted = Math.min(MAX_QUADS - quads, sampler.data.size() / 4);
+            if (accepted <= 0) return 0;
+            boats.computeIfAbsent(material, ignored -> new ArrayList<>()).addAll(sampler.data.subList(0, accepted * 4));
+            quads += accepted;
+            return accepted;
         }
 
         void draw(CommandEncoder encoder, RenderTarget target, Matrix4f clip, Vector4f plane) {
@@ -305,8 +362,12 @@ final class NativePreviewProps {
             for (var entry : boats.entrySet()) {
                 var vertices = entry.getValue();
                 if (vertices.isEmpty()) continue;
-                var texture = client.getTextureManager().getTexture(entry.getKey().texture());
-                if (texture.getTextureView() == null || texture.getSampler() == null) continue;
+                var texture = entry.getKey().resolved();
+                if (texture == null) {
+                    var nativeTexture = client.getTextureManager().getTexture(entry.getKey().texture());
+                    texture = new RenderTexture(nativeTexture.getTextureView(), nativeTexture.getSampler());
+                }
+                if (texture.view() == null || texture.sampler() == null) continue;
                 int count = vertices.size() / 4 * 6;
                 GpuBufferSlice slice, view;
                 try (var mapped = heap.allocateGpuMapped(count * 32, 16, GpuBuffer.USAGE_VERTEX)) {
@@ -331,11 +392,11 @@ final class NativePreviewProps {
                             .putInt(84, LightCoordsUtil.sky(light) << 4).putInt(88, 0).putInt(92, 0);
                     view = mapped.slice();
                 }
-                draws.add(new BoatDraw(texture.getTextureView(), texture.getSampler(), slice, view, count));
+                draws.add(new BoatDraw(texture.view(), texture.sampler(), slice, view, count));
             }
             if (draws.isEmpty()) return;
             var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-            try (var pass = encoder.createRenderPass(() -> "Native detached lit boats", target.getColorTextureView(),
+            try (var pass = encoder.createRenderPass(() -> "Native detached lit entity models", target.getColorTextureView(),
                     Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
                 pass.setPipeline(RenderSystem.getCompiledPipeline(BOAT_PIPELINE));
                 pass.setUniform("Lighting", lighting);
@@ -355,25 +416,42 @@ final class NativePreviewProps {
 
     private static final class BoatVertices implements VertexConsumer {
         final List<BoatVertex> data = new ArrayList<>();
+        private final int limit;
         private float x, y, z, u, v;
+        private int vertexColor = -1;
+        private int vertexLight = -1;
+        private int light = -1;
+        private boolean uniformWhite = true;
+
+        BoatVertices(int limit) { this.limit = limit; }
+
+        private void record(float x, float y, float z, float u, float v, float nx, float ny, float nz,
+                            int color, int packedLight) {
+            if (data.size() >= limit) return;
+            uniformWhite &= color == -1 && (light < 0 || light == packedLight);
+            light = packedLight;
+            data.add(new BoatVertex(x, y, z, u, v, nx, ny, nz));
+        }
 
         // ModelPart.Cube passes transformed normals with each submitted vertex.
         @Override public void addVertex(float x, float y, float z, int color, float u, float v, int overlay,
                                         int light, float nx, float ny, float nz) {
-            data.add(new BoatVertex(x, y, z, u, v, nx, ny, nz));
+            record(x, y, z, u, v, nx, ny, nz, color, light);
         }
         @Override public VertexConsumer addVertex(float x, float y, float z) {
             this.x = x; this.y = y; this.z = z;
             return this;
         }
         @Override public VertexConsumer setUv(float u, float v) { this.u = u; this.v = v; return this; }
-        @Override public VertexConsumer setColor(int r, int g, int b, int a) { return this; }
-        @Override public VertexConsumer setColor(int argb) { return this; }
+        @Override public VertexConsumer setColor(int r, int g, int b, int a) {
+            return setColor(a << 24 | r << 16 | g << 8 | b);
+        }
+        @Override public VertexConsumer setColor(int argb) { this.vertexColor = argb; return this; }
         @Override public VertexConsumer setUv1(int u, int v) { return this; }
-        @Override public VertexConsumer setUv2(int u, int v) { return this; }
+        @Override public VertexConsumer setUv2(int u, int v) { this.vertexLight = u | v << 16; return this; }
         @Override public VertexConsumer setUv3(float u, float v) { return this; }
         @Override public VertexConsumer setNormal(float nx, float ny, float nz) {
-            data.add(new BoatVertex(x, y, z, u, v, nx, ny, nz));
+            record(x, y, z, u, v, nx, ny, nz, vertexColor, vertexLight);
             return this;
         }
         @Override public VertexConsumer setLineWidth(float width) { return this; }
