@@ -11,6 +11,9 @@ final class PreviewTiming {
     private final Samples decoratedDraw = new Samples();
     private final Samples compile = new Samples();
     private final Samples effect = new Samples();
+    private final Samples terrain = new Samples();
+    private final Samples decor = new Samples();
+    private final Samples submit = new Samples();
     private boolean enabled;
 
     private PreviewTiming() {}
@@ -22,6 +25,9 @@ final class PreviewTiming {
     static void draw(long start, boolean decorated) { (decorated ? TIMER.decoratedDraw : TIMER.draw).add(start); }
     static void section(long start) { TIMER.compile.add(start); }
     static void effect(long start) { TIMER.effect.add(start); }
+    static void terrain(long start) { TIMER.terrain.add(start); }
+    static void decor(long start) { TIMER.decor.add(start); }
+    static void submit(long start) { TIMER.submit.add(start); }
 
     static String startOrRead() {
         if (!TIMER.enabled) {
@@ -29,12 +35,17 @@ final class PreviewTiming {
             TIMER.decoratedDraw.clear();
             TIMER.compile.clear();
             TIMER.effect.clear();
+            TIMER.terrain.clear();
+            TIMER.decor.clear();
+            TIMER.submit.clear();
             TIMER.enabled = true;
             return "Collecting portal CPU timings. Run the command again to read and stop.";
         }
         TIMER.enabled = false;
         return "Portal CPU only — plain draw " + TIMER.draw.report() + ", draw with overlay " + TIMER.decoratedDraw.report()
-                + ", section " + TIMER.compile.report() + ", overlay recording " + TIMER.effect.report();
+                + ", section " + TIMER.compile.report() + ", overlay recording " + TIMER.effect.report()
+                + ", terrain recording " + TIMER.terrain.report() + ", decoration recording " + TIMER.decor.report()
+                + ", encoder submit " + TIMER.submit.report();
     }
 
     private static final class Samples {

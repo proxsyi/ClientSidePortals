@@ -519,7 +519,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             context.waitTicks(45);
             int settled = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
             var enabled = FramePacing.measure(context);
+            context.runOnClient(client -> PreviewTiming.startOrRead());
             var movingEnabled = FramePacing.measure(context, () -> strafeFixture(context));
+            var movingSections = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            LoggerFactory.getLogger("client_side_portals_test").info("Broad fixture moving stages: {}", movingSections);
             server.runCommand("tp @a 1.0 80 -3.5 180 0");
             context.waitFor(client -> Math.abs(Math.abs(client.player.getYRot()) - 180) < 1, 50);
             context.waitTicks(8);

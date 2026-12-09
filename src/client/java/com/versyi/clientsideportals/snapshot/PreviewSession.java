@@ -285,7 +285,9 @@ final class PreviewSession {
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
             boolean decorated = PortalPixelSwirl.draw(Minecraft.getInstance(), encoder, host, common, local, position,
                     surfaceBias, sign, crossing.reveal());
+            long submit = PreviewTiming.start();
             encoder.submit();
+            PreviewTiming.submit(submit);
             PreviewTiming.draw(start, decorated);
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             session.lastProjection.set(camera.projectionMatrix);
@@ -326,7 +328,9 @@ final class PreviewSession {
             var plane = new Vector4f(0, 0, 0, 1);
             session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points);
             PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
+            long submit = PreviewTiming.start();
             encoder.submit();
+            PreviewTiming.submit(submit);
             frames++;
             endFrames++;
             PreviewTiming.draw(start, false);
@@ -528,9 +532,13 @@ final class PreviewSession {
                 reusedTerrainFrames++;
                 return;
             }
+            long record = PreviewTiming.start();
             target.drawUploaded(client, encoder, layers, clip, plane, eye, window);
+            PreviewTiming.terrain(record);
+            long decorations = PreviewTiming.start();
             dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
             PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
+            PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }
 
