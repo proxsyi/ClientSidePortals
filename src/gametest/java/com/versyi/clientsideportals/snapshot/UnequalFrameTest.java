@@ -453,6 +453,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
     private static void verifyProjectileCue(ClientGameTestContext context, TestServerContext server,
             String entityId, ProjectileGeometry expectedGeometry) {
         boolean observedMotion = expectedGeometry != ProjectileGeometry.ITEM;
+        var trajectory = new java.util.ArrayList<String>();
+        int watchedEntity = -1;
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
         long expectedDraw = context.computeOnClient(client -> expectedGeometry.draws.getAsLong());
@@ -490,20 +492,47 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                         + serverPose + ", client " + clientPose + ")", failure);
             }
             context.waitTicks(3);
-            server.runCommand("tp @e[tag=csp_native_projectile_fixture,limit=1] 4.3 84 3.3");
+            watchedEntity = observed;
+            if (expectedGeometry == ProjectileGeometry.CUSTOM_QUAD) {
+                // Use an actual native flight for wide projectiles. Teleporting them only 0.8
+                // blocks beyond the center puts their trailing side in the original portal cell,
+                // allowing vanilla to relocate them before the local observer receives motion.
+                server.computeOnServer(instance -> {
+                    if (!(instance.overworld().getEntity(observed) instanceof AbstractHurtingProjectile projectile))
+                        throw new AssertionError("Lost the staged " + entityId + " before launch");
+                    projectile.setDeltaMovement(0.0, 0.0, 0.98);
+                    projectile.needsSync = true;
+                    return true;
+                });
+            } else {
+                server.runCommand("tp @e[tag=csp_native_projectile_fixture,limit=1] 4.3 84 3.3");
+            }
         } else {
             server.runCommand("summon minecraft:" + entityId
                     + " 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
         }
-        if (PortalShowcaseCapture.enabled() && (observedMotion || entityId.equals("snowball")))
-            PortalShowcaseCapture.clip(context, "beta-projectile-" + entityId, 22, 1);
+        boolean record = PortalShowcaseCapture.enabled() && (observedMotion || entityId.equals("snowball"));
+        int watched = watchedEntity;
         try {
-            context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
-                    && PortalProjectiles.drawCount() > drawn, 100);
+            if (record && watched >= 0) {
+                for (int frame = 0; frame < 22; frame++) {
+                    trajectory.add(context.computeOnClient(client -> projectilePose(client, watched)));
+                    PortalShowcaseCapture.motionSample(context, "beta-projectile-" + entityId, frame);
+                    context.waitTicks(1);
+                }
+            } else if (record) {
+                PortalShowcaseCapture.clip(context, "beta-projectile-" + entityId, 22, 1);
+            }
+            context.waitFor(client -> {
+                if (watched >= 0 && trajectory.size() < 40)
+                    trajectory.add(projectilePose(client, watched));
+                return PortalProjectiles.startedCount() == started + 1 && PortalProjectiles.drawCount() > drawn;
+            }, 100);
         } catch (AssertionError failure) {
             long starts = context.computeOnClient(client -> PortalProjectiles.startedCount()) - started;
             long draws = context.computeOnClient(client -> PortalProjectiles.drawCount()) - drawn;
-            throw new AssertionError("Projectile fixture missed " + entityId + " (starts " + starts + ", draws " + draws + ")", failure);
+            throw new AssertionError("Projectile fixture missed " + entityId + " (starts " + starts + ", draws " + draws
+                    + ", client poses " + trajectory + ")", failure);
         }
         long geometryDraws = context.computeOnClient(client -> expectedGeometry.draws.getAsLong()) - expectedDraw;
         if (geometryDraws <= 0)
@@ -518,6 +547,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         if (context.computeOnClient(client -> PortalProjectiles.drawCount()) != finalDraws)
             throw new AssertionError("Render-only " + entityId + " cue did not expire");
         if (observedMotion) server.runCommand("kill @e[tag=csp_native_projectile_fixture]");
+    }
+
+    private static String projectilePose(Minecraft client, int id) {
+        var entity = client.level.getEntity(id);
+        return entity == null ? "removed" : entity.position() + " at velocity " + entity.getDeltaMovement();
     }
 
     private static void assertRigidMask(PortalOpening here, PortalOpening there) {
