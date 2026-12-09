@@ -44,6 +44,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         verifyDestinationCull();
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader")) {
+                server.runCommand("gamerule minecraft:advance_time false");
+                server.runCommand("time set noon");
+                server.runCommand("weather clear");
+            }
             game.getConnection().waitForChunksRender();
             verifySeamPixels(context);
             verifyMatchingFrameBridge(context);
@@ -78,6 +83,9 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader")) {
+                verifyIrisHostTerrain(context, server, game.getConnection()::waitForChunksRender);
+            }
             verifyOutlineSuppression(context);
             verifyCapturedRoots(folder);
             verifyObservedProjectile(context, server);
@@ -528,6 +536,76 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Actual {} unequal portal changed {} center pixels in its own {}x{} opening",
                 name, changed, viewer.width(), viewer.height());
+    }
+
+    // Check the actual host framebuffer, not the portal render target. A bright ground tile
+    // must survive outside the pane, and an opaque foreground strip must stay in front of it.
+    private static void verifyIrisHostTerrain(ClientGameTestContext context, TestServerContext server,
+            Runnable waitForChunks) {
+        var baseline = new CompletableFuture<int[]>();
+        var active = new CompletableFuture<int[]>();
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        try {
+            server.runCommand("fill 0 80 -5 7 80 0 minecraft:cyan_concrete");
+            server.runCommand("fill 5 81 -2 5 86 -2 minecraft:yellow_concrete");
+            waitForChunks.run();
+            context.waitTicks(12);
+            context.runOnClient(client -> readHostFramebuffer(client, baseline));
+            context.waitFor(client -> baseline.isDone(), 100);
+            PortalShowcaseCapture.still(context, "beta-iris-host-terrain-baseline");
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitFor(client -> PreviewSession.isPreparedFor(client.level, LARGE), 220);
+            context.waitTicks(10);
+            context.runOnClient(client -> readHostFramebuffer(client, active));
+            context.waitFor(client -> active.isDone(), 100);
+            int[] original = baseline.join();
+            int[] composed = active.join();
+            if (original.length != composed.length) throw new AssertionError("Iris fixture framebuffer resized");
+            int pillar = 0, ground = 0, stablePillar = 0, stableGround = 0, changed = 0;
+            for (int i = 0; i < original.length; i++) {
+                int color = original[i];
+                int r = (color >>> 16) & 255, g = (color >>> 8) & 255, b = color & 255;
+                boolean same = original[i] == composed[i];
+                if (!same) changed++;
+                if (r > 83 && g > 65 && r > b + 42 && g > b + 38) {
+                    pillar++;
+                    if (same) stablePillar++;
+                }
+                if (g > 45 && b > 45 && g > r + 22 && b > r + 22 && b < g + 40 && g < b + 24) {
+                    ground++;
+                    if (same) stableGround++;
+                }
+            }
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Iris terrain check: ground {}/{} stable, foreground {}/{} stable, changed {}",
+                    stableGround, ground, stablePillar, pillar, changed);
+            PortalShowcaseCapture.still(context, "beta-iris-host-terrain-and-occlusion");
+            if (ground < 300 || pillar < 300 || stableGround < 0.97 * ground
+                    || stablePillar < 0.97 * pillar || changed < 400) {
+                throw new AssertionError("Iris terrain or foreground depth was lost during portal composition");
+            }
+        } finally {
+            server.runCommand("fill 5 81 -2 5 86 -2 minecraft:air");
+            server.runCommand("fill 0 80 -5 7 80 0 minecraft:stone");
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+        }
+    }
+
+    private static void readHostFramebuffer(Minecraft client, CompletableFuture<int[]> result) {
+        Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                int[] colors = new int[image.getWidth() * image.getHeight()];
+                int index = 0;
+                for (int y = 0; y < image.getHeight(); y++)
+                    for (int x = 0; x < image.getWidth(); x++) colors[index++] = image.getPixel(x, y);
+                result.complete(colors);
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        });
     }
 
     private static void verifyMatchingFrameBridge(ClientGameTestContext context) {
