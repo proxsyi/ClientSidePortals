@@ -60,11 +60,12 @@ record SnapshotLighting(float skyFactor, Vector3fc blockTint, Vector3fc skyColor
         return tag;
     }
 
-    LightmapRenderState renderState(float gamma) {
+    LightmapRenderState renderState(float gamma, float blockFactor) {
         var state = new LightmapRenderState();
         state.needsUpdate = true;
-        // A detached snapshot has no destination tick clock; use vanilla's base before random flicker.
-        state.blockFactor = 1.4f;
+        // This pulse is client-local renderer state, not a source biome, clock,
+        // weather attribute, or sky. Keep it continuous across dimensions.
+        state.blockFactor = blockFactor;
         state.skyFactor = skyFactor;
         state.blockLightTint = blockTint;
         state.skyLightColor = skyColor;

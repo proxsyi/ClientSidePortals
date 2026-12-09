@@ -83,6 +83,7 @@ final class PreviewSession {
             if (session == null) return;
             if (client.level != session.level || !stillLit(session)
                     || session.ambientOcclusion != client.options.ambientOcclusion().get()
+                    || session.biomeBlendRadius != client.options.biomeBlendRadius().get()
                     || session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
                 stop();
                 return;
@@ -821,6 +822,7 @@ final class PreviewSession {
         int warmed;
         boolean geometryChanged;
         final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
+        final int biomeBlendRadius = Minecraft.getInstance().options.biomeBlendRadius().get();
         boolean cutoutLeaves = Minecraft.getInstance().options.cutoutLeaves().get();
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
