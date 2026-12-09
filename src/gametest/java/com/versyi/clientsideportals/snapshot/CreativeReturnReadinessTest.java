@@ -141,9 +141,15 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     throw new AssertionError("Snapshot terrain faded before the live scene was ready");
                 var arrival = context.computeOnClient(client -> client.player.position());
                 long movingFrames = context.computeOnClient(client -> PortalTransitions.movingSnapshotFrameCount());
+                long movingWithEffects = context.computeOnClient(client -> PortalTransitions.movingTransformedSnapshotFrameCount());
                 context.getInput().holdKeyFor(options -> options.keyDown, 4);
                 context.waitFor(client -> client.player.position().distanceToSqr(arrival) > 0.0075, 15);
                 context.waitFor(client -> PortalTransitions.movingSnapshotFrameCount() > movingFrames, 10);
+                if (replay != null) {
+                    context.waitFor(client -> PortalTransitions.movingTransformedSnapshotFrameCount() > movingWithEffects, 10);
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Moving snapshot drew using the live projection with camera effects, not the raw camera projection");
+                }
                 if (context.computeOnClient(client -> PortalTransitions.snapshotFrameCount()) <= snapshotFrames
                         || context.computeOnClient(client -> PortalTransitions.earlySnapshotInputCount()) <= earlyInput
                         || context.computeOnClient(client -> PortalTransitions.instantPreviewBlendCount()) != blendFrames) {
