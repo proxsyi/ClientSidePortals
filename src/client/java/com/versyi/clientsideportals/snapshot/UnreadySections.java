@@ -96,7 +96,7 @@ final class UnreadySections {
         try (var pass = encoder.createRenderPass(() -> "Portal unresolved terrain mask",
                 target.getColorTextureView(), Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
             if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
-            pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
+            pass.setPipeline(NativeArrivalPipelines.compiled(PIPELINE));
             pass.setUniform("UnreadyView", view);
             pass.setVertexBuffer(0, vertices);
             pass.draw(count, 1, 0, 0);

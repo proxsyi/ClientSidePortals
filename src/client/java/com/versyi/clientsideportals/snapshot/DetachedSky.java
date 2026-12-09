@@ -85,7 +85,7 @@ final class DetachedSky {
         try (var pass = encoder.createRenderPass(() -> "Portal destination sky",
                 target.getColorTextureView(), Optional.of(atmosphere.clearColor()), null, OptionalDouble.empty())) {
             if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
-            pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
+            pass.setPipeline(NativeArrivalPipelines.compiled(PIPELINE));
             pass.setUniform("SkyView", view);
             pass.setUniform("EndSky", client.getTextureManager().getTexture(END_SKY).getTextureView(),
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
