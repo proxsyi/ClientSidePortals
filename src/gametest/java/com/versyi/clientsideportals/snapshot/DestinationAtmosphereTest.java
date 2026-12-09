@@ -34,6 +34,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();
             var overworld = new CompletableFuture<int[]>();
+            var viewDistance = new CompletableFuture<int[]>();
             var nether = new CompletableFuture<int[]>();
             var end = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
@@ -64,6 +65,27 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     }
                 }
                 read(target, overworld);
+                // Even when atmospheric fog is out of range, Minecraft's separate
+                // user/server view-distance fog must still apply.
+                var distanceTarget = new PreviewTarget(96, 96);
+                var distanceEncoder = RenderSystem.getDevice().createCommandEncoder();
+                float cap = client.options.getEffectiveRenderDistance() * 16f;
+                var distanceProjection = new Matrix4f().perspective((float) Math.toRadians(60), 1, 4096, 0.1f, true);
+                try (var storage = new ByteBufferBuilder(4096)) {
+                    var buffer = new BufferBuilder(storage, PrimitiveTopology.QUADS, ChunkSectionLayer.SOLID.vertexFormat());
+                    quad(buffer, -1.0f, -4, 0.45f, u, v);
+                    quad(buffer, cap * 0.29f, -cap * 1.05f, cap * 0.12f, u, v);
+                    try (var mesh = buffer.buildOrThrow()) {
+                        var layer = new PreviewTarget.Layer(distanceEncoder.transientMemory().uploadGpu(mesh.vertexBuffer(), 16,
+                                GpuBuffer.USAGE_VERTEX), mesh.drawState().indexCount());
+                        var distanceAtmosphere = new SnapshotAtmosphere(Skybox.OVERWORLD, atmosphere.skyColor(),
+                                atmosphere.fogColor(), 4096, 8192);
+                        distanceTarget.drawUploaded(client, distanceEncoder, List.of(layer), distanceProjection, plane,
+                                Vec3.ZERO, null, distanceAtmosphere);
+                        distanceEncoder.submit();
+                    }
+                }
+                read(distanceTarget, viewDistance);
                 for (var pair : List.of(SnapshotAtmosphere.legacy("minecraft:the_nether"),
                         SnapshotAtmosphere.legacy("minecraft:the_end"))) {
                     var back = new PreviewTarget(96, 96);
@@ -73,7 +95,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     read(back, pair.skybox() == Skybox.END ? end : nether);
                 }
             });
-            context.waitFor(client -> overworld.isDone() && nether.isDone() && end.isDone(), 120);
+            context.waitFor(client -> overworld.isDone() && viewDistance.isDone() && nether.isDone() && end.isDone(), 120);
             int[] world = overworld.join(), netherPixels = nether.join(), endPixels = end.join();
             // Identical stone texels at two distances: near stays a lit stone color, far takes destination red fog.
             int near = world[48 * 96 + 27], mid = world[48 * 96 + 48];
@@ -88,6 +110,12 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     || !nearMidpoint(green(near), green(mid), green(far))) {
                 throw new AssertionError("Destination fog gradient did not interpolate: near=%x mid=%x far=%x"
                         .formatted(near, mid, far));
+            }
+            int[] cap = viewDistance.join();
+            int nearCap = cap[48 * 96 + 27], beyondCap = cap[48 * 96 + 71];
+            if (red(nearCap) >= 195 || red(beyondCap) < 195 || green(beyondCap) > 24) {
+                throw new AssertionError("Native render-distance fog did not remain separate from atmosphere: near=%x far=%x"
+                        .formatted(nearCap, beyondCap));
             }
             if (red(netherPixels[0]) <= blue(netherPixels[0]) * 3)
                 throw new AssertionError("Nether empty background did not use destination fog");

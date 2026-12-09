@@ -158,6 +158,10 @@ final class PreviewSession {
                 && (current.lastTraversal == null || current.lastTraversal.reveal() < 1);
     }
 
+    static SnapshotAtmosphere renderedAtmosphere() {
+        return active == null ? null : active.lastDrawnAtmosphere;
+    }
+
     static LocalOverworldEnvironment.Reading renderedOverworld() {
         return active == null ? null : active.renderedOverworld;
     }
@@ -196,8 +200,14 @@ final class PreviewSession {
                 .lookAt((float) eye.x, (float) eye.y, (float) eye.z, (float) look.x, (float) look.y, (float) look.z,
                         (float) up.x, (float) up.y, (float) up.z);
         var plane = new Vector4f(0, 0, 0, 1);
-        var layers = current.select(clip, ApertureSectionCull.fromMask(clip, List.of()),
-                eye, client.options.getEffectiveRenderDistance(), plane);
+        var bounds = ApertureSectionCull.fromMask(clip, List.of());
+        int distance = client.options.getEffectiveRenderDistance();
+        // The landing camera can see uncached sides of the opening, particularly
+        // when facing back out of the Nether. Do not freeze a partially populated
+        // Overworld frame; the existing transition veil remains safe without it.
+        if (current.destination.dimension().equals("minecraft:overworld")
+                && !current.hasLandingForeground(clip, bounds, eye, distance, plane)) return null;
+        var layers = current.select(clip, bounds, eye, distance, plane);
         if (layers.isEmpty()) return null;
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -500,9 +510,6 @@ final class PreviewSession {
         final AABB endBounds;
         final LinkedHashMap<SectionPos, Resident> resident = new LinkedHashMap<>();
         long residentBytes;
-        long residentRevision;
-        Selection frontierView;
-        long frontierRevision;
         Selection view;
         int ticksWithoutView;
         long lastVisibleNs;
@@ -518,12 +525,7 @@ final class PreviewSession {
         boolean predictiveMargin;
         SectionPos blockingSection;
         boolean firstViewShown;
-        boolean denseFirstView;
         boolean coverageLimited;
-        float targetFogEnd = Float.POSITIVE_INFINITY;
-        float currentFogEnd = Float.POSITIVE_INFINITY;
-        long lastFrontierScan;
-        long lastFogFrame;
         List<PreviewTarget.Layer> visible = List.of();
         Set<Identifier> visibleSprites = Set.of();
         int warmed;
@@ -603,7 +605,6 @@ final class PreviewSession {
                 }
                 resident.put(section, new Resident(buffers, layers, compiled.sprites(), bytes));
                 residentBytes += bytes;
-                residentRevision++;
                 geometryChanged = true;
             } catch (RuntimeException e) {
                 buffers.forEach(GpuBuffer::close);
@@ -690,6 +691,28 @@ final class PreviewSession {
             warmExhausted = false;
         }
 
+        private boolean hasLandingForeground(Matrix4f clip, ApertureSectionCull.Bounds bounds, Vec3 eye,
+                                             int distance, Vector4f exit) {
+            if (plan == null) return true;
+            var planes = ApertureSectionCull.compile(clip, bounds);
+            var landingView = new Selection(clip, bounds,
+                    anchor.x() + SectionPos.posToSectionCoord(eye.x),
+                    anchor.z() + SectionPos.posToSectionCoord(eye.z), distance, exit, planes, planes);
+            // Only known saved sections in the immediate landing frustum can
+            // veto the freeze. Never look up or force-load distant world chunks.
+            for (SectionPos section : plan.candidates) {
+                if (resident.containsKey(section)) continue;
+                Vec3 offset = sectionOrigin(section).subtract(sectionOrigin(anchor)).subtract(eye);
+                double dx = Math.max(0, Math.max(offset.x, -offset.x - 16));
+                double dy = Math.max(0, Math.max(offset.y, -offset.y - 16));
+                double dz = Math.max(0, Math.max(offset.z, -offset.z - 16));
+                if (dx * dx + dy * dy + dz * dz <= 24 * 24 && landingView.includes(anchor, section, false)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         boolean readyToComposite() {
             if (firstViewShown || plan == null) return true;
             if (coverageLimited) {
@@ -718,7 +741,7 @@ final class PreviewSession {
                     firstMissing = considered;
                 }
             }
-            denseFirstView = considered > FULL_FIRST_VIEW_SECTIONS;
+            boolean denseFirstView = considered > FULL_FIRST_VIEW_SECTIONS;
             if (missing != null && (!denseFirstView || firstMissing <= DENSE_FIRST_VIEW_CORE)) {
                 blockingSection = missing;
                 pendingCoverageFrames++;
@@ -778,7 +801,6 @@ final class PreviewSession {
                     }
                     Resident old = resident.remove(evict);
                     residentBytes -= old.bytes;
-                    residentRevision++;
                     geometryChanged = true;
                     RenderSystem.queueFencedTask(old::close);
                 }
@@ -882,45 +904,6 @@ final class PreviewSession {
             return netherFog.at(localEye.add(sectionOrigin(anchor)), client.options.getEffectiveRenderDistance());
         }
 
-        private SnapshotAtmosphere streamingAtmosphere(SnapshotAtmosphere normal, Vec3 eye, long now) {
-            // The Nether has no bright sky pass: its empty background is already
-            // this same fog color, so unsent geometry beyond the frontier cannot
-            // appear as disconnected sky holes. Do not hide another dimension's sky.
-            if (!denseFirstView || normal.skybox() != net.minecraft.world.level.dimension.DimensionType.Skybox.NONE
-                    || destination == null || !destination.dimension().equals("minecraft:the_nether") || plan == null) {
-                return normal;
-            }
-            if (lastFrontierScan == 0 || (frontierView != scanView || frontierRevision != residentRevision)
-                    && now - lastFrontierScan >= 35_000_000L) {
-                float nearest = Float.POSITIVE_INFINITY;
-                for (SectionPos section : plan.candidates) {
-                    if (resident.containsKey(section)) continue;
-                    float x = (section.x() - anchor.x()) * 16f;
-                    float y = (section.y() - anchor.y()) * 16f;
-                    float z = (section.z() - anchor.z()) * 16f;
-                    double dx = Math.max(0, Math.max(x - eye.x, eye.x - x - 16));
-                    double dy = Math.max(0, Math.max(y - eye.y, eye.y - y - 16));
-                    double dz = Math.max(0, Math.max(z - eye.z, eye.z - z - 16));
-                    double distance = dx * dx + dy * dy + dz * dz;
-                    if (distance < nearest * nearest && view.includes(anchor, section, false)) {
-                        nearest = (float) Math.sqrt(distance);
-                    }
-                }
-                targetFogEnd = nearest;
-                frontierView = scanView;
-                frontierRevision = residentRevision;
-                lastFrontierScan = now;
-            }
-            float target = coverageLimited ? normal.fogEnd() : Math.min(targetFogEnd, normal.fogEnd());
-            if (lastFogFrame == 0 || target < currentFogEnd) currentFogEnd = target;
-            else currentFogEnd = Math.min(target, currentFogEnd + (now - lastFogFrame) * 120f / 1_000_000_000f);
-            lastFogFrame = now;
-            if (currentFogEnd >= normal.fogEnd()) return normal;
-            float end = Math.max(0.2f, currentFogEnd);
-            return new SnapshotAtmosphere(normal.skybox(), normal.skyColor(), normal.fogColor(),
-                    Math.min(normal.fogStart(), end - 12), end);
-        }
-
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask) {
@@ -936,7 +919,8 @@ final class PreviewSession {
             boolean propsFrameDue = present && now - lastPropsDrawNanos >= 33_333_333L;
             int renderDistance = client.options.getEffectiveRenderDistance();
             var clock = observeOverworld(client, eye, now);
-            var drawAtmosphere = streamingAtmosphere(terrainAtmosphere(client, eye, clock), eye, now);
+            // Snapshot coverage controls when terrain is shown, never the destination fog.
+            var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
             if (!movingProjectile && !lastTargetHadProjectile && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance

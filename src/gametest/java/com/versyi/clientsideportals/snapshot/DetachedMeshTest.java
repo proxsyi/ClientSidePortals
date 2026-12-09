@@ -637,6 +637,9 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             context.waitFor(client -> PreviewSession.frameCount() > offscreenDraws, 160);
             if (!context.computeOnClient(client -> PreviewSession.isSectionResident(far)))
                 throw new AssertionError("The first broad portal frame dropped known visible far terrain");
+            var fog = context.computeOnClient(client -> PreviewSession.renderedAtmosphere());
+            if (fog == null || Math.abs(fog.fogStart() - 10) > 0.01f || Math.abs(fog.fogEnd() - 96) > 0.01f)
+                throw new AssertionError("Snapshot coverage altered the first frame's native Nether fog: " + fog);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Rapid look into broad cached view kept vanilla film until visible saved terrain was resident");
             context.runOnClient(client -> {

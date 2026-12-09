@@ -59,7 +59,7 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
         var nether = new PortalOpening("minecraft:the_nether", new BlockPos(netherX, 49, 0), Direction.Axis.X, 2, 3);
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
-            server.runCommand("forceload add " + (x - 16) + " -16 " + (x + 16) + " 16");
+            server.runCommand("forceload add " + (x - 16) + " -32 " + (x + 16) + " 16");
             server.runCommand("execute in minecraft:the_nether run forceload add " + (netherX - 16) + " -16 "
                     + (netherX + 16) + " 16");
             context.waitTicks(32);
@@ -68,6 +68,7 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             server.runCommand("weather clear");
             server.runCommand("fill " + (x - 5) + " 81 -5 " + (x + 6) + " 88 12 minecraft:air");
             server.runCommand("fill " + (x - 5) + " 80 -5 " + (x + 6) + " 80 12 minecraft:stone");
+            if (biome.equals("jungle")) server.runCommand("setblock " + (x + 1) + " 80 -18 minecraft:stone");
             server.runCommand("fillbiome " + (x - 15) + " 76 -15 " + (x + 16) + " 92 16 minecraft:" + biome);
             server.runCommand("fill " + (x - 3) + " 81 8 " + (x + 4) + " 86 9 minecraft:oak_leaves[persistent=true]");
             server.runCommand("execute in minecraft:the_nether run fill " + (netherX - 4) + " 49 -8 "
@@ -107,9 +108,66 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             PortalShowcaseCapture.still(context, "overworld-" + biome + "-detached-target",
                     client -> PreviewSession.activeTarget().target());
             var preview = sampleFoliage(context);
-            if (biome.equals("jungle")) verifyStationaryDayNight(context, server);
+            if (biome.equals("jungle")) {
+                verifyStationaryDayNight(context, server);
+                verifyMovingOverworldAperture(context, server, nether);
+                verifyIncompleteLandingFallback(context, data, nether, overworld);
+            }
             return new Result(live, preview);
         }
+    }
+
+    private static void verifyMovingOverworldAperture(ClientGameTestContext context, TestServerContext server,
+                                                       PortalOpening nether) {
+        // Approach the same saved Overworld wall from both lateral edges. All of
+        // these rays hit known captured leaves; a sky hole here is not uncaptured terrain.
+        double center = nether.corner().getX() + 1.0;
+        double[][] poses = {
+                {center - 0.6, -2.45, -10},
+                {center + 0.6, -1.75, 14},
+                {center - 0.4, -0.65, -19},
+                {center + 0.4, -0.40, 23}
+        };
+        int samples = 0;
+        for (double[] pose : poses) {
+            long before = context.computeOnClient(client -> PreviewSession.frameCount());
+            server.runCommand("execute in minecraft:the_nether run tp @a " + pose[0] + " 49 "
+                    + pose[1] + " " + pose[2] + " 0");
+            context.waitFor(client -> client.player != null && client.level.dimension() == Level.NETHER
+                    && Math.abs(client.player.getX() - pose[0]) < 0.05 && Math.abs(client.player.getZ() - pose[1]) < 0.05
+                    && PreviewSession.frameCount() > before + 2, 45);
+            samples += sampleFoliage(context).samples;
+        }
+        PortalShowcaseCapture.still(context, "overworld-jungle-close-grazing-movement");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Nearby moving Nether-to-Overworld aperture retained captured foliage across {} lateral poses: {} pixels",
+                poses.length, samples);
+    }
+
+    private static void verifyIncompleteLandingFallback(ClientGameTestContext context, Path data,
+                                                         PortalOpening viewer, PortalOpening destination) {
+        // The live preview has looked south throughout. The same arrival turned
+        // north can see saved terrain behind the exit aperture that never meshed.
+        Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC,
+                Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+        var unseenGround = new BlockPos(destination.corner().getX() + 1, 80, -18);
+        try {
+            if (SnapshotRegion.read(data, viewer, codec).blockState(unseenGround).filter(s -> s.is(Blocks.STONE)).isEmpty()) {
+                throw new AssertionError("Expected northern landing terrain was absent from the snapshot");
+            }
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        var hidden = net.minecraft.core.SectionPos.of(unseenGround);
+        var arrival = new net.minecraft.world.phys.Vec3(destination.corner().getX() + 1, 81, 2.5);
+        context.runOnClient(client -> {
+            if (PreviewSession.isSectionResident(hidden))
+                throw new AssertionError("Fixture unexpectedly meshed the north section behind the aperture");
+            if (PreviewSession.preparedNetherFrame(client, new NetherLanding(arrival, 180, 0)) != null)
+                throw new AssertionError("Full-screen arrival sampled a known incomplete Overworld view");
+        });
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Incomplete Overworld landing kept the native transition instead of freezing a missing terrain section");
     }
 
     private static void verifyStationaryDayNight(ClientGameTestContext context, TestServerContext server) {
