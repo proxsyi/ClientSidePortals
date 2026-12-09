@@ -36,8 +36,7 @@ public final class IrisRenderBridge {
 
     private record Api(Object receiver, Method shaderPackInUse, Method renderingShadows) {
         static Api find() {
-            if (!FabricLoader.getInstance().isDevelopmentEnvironment()
-                    || !FabricLoader.getInstance().isModLoaded("iris")) return null;
+            if (!FabricLoader.getInstance().isModLoaded("iris")) return null;
             try {
                 Class<?> type = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
                 return new Api(type.getMethod("getInstance").invoke(null), type.getMethod("isShaderPackInUse"),

@@ -28,7 +28,8 @@ import java.util.concurrent.CompletableFuture;
 public final class EndRouteTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
-        if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
+        if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
+                && !Boolean.getBoolean("clientSidePortals.requireIrisShader")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();
@@ -122,6 +123,10 @@ public final class EndRouteTest implements FabricClientGameTest {
             if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Automatic End preview changed {} of {} pixel samples in the horizontal aperture", changed, vanilla.length);
+            if (Boolean.getBoolean("clientSidePortals.requireIrisShader")) {
+                IrisShaderActivationTest.verifyIsolatedSurface(context, "End-bound");
+                verifyIrisEndForeground(context, server, entrance);
+            }
             PortalShowcaseCapture.still(context, "end-preview");
             long beforeBreak = context.computeOnClient(client -> PreviewSession.endFrameCount());
             server.runCommand("fill 3 80 3 5 80 5 minecraft:air");
@@ -158,6 +163,42 @@ public final class EndRouteTest implements FabricClientGameTest {
                     returnChanged, returnPixels.length);
             PortalShowcaseCapture.still(context, "end-return-preview");
         }
+    }
+
+    private static void verifyIrisEndForeground(ClientGameTestContext context,
+                                                 net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
+                                                 EndPortalPatch entrance) {
+        var blocker = new BlockPos(4, 81, 4);
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        server.runCommand("setblock 4 81 4 minecraft:white_concrete");
+        try {
+            context.waitFor(client -> client.level.getBlockState(blocker).is(Blocks.CONCRETE.white()), 100);
+            context.waitTicks(10);
+            int[] foreground = sampleCenter(context);
+            long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitFor(client -> PreviewSession.isActiveFor(client.level, entrance)
+                    && PreviewSession.endFrameCount() > frames + 3, 200);
+            int[] withPreview = sampleCenter(context);
+            int stable = 0;
+            for (int i = 0; i < foreground.length; i++)
+                if (foreground[i] == withPreview[i]) stable++;
+            if (stable < foreground.length * 0.97)
+                throw new AssertionError("Iris End preview painted over its opaque foreground block: "
+                        + stable + "/" + foreground.length);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Iris End foreground remained in front of the composed portal: {}/{} pixels preserved",
+                    stable, foreground.length);
+            PortalShowcaseCapture.still(context, "iris-end-foreground");
+        } finally {
+            server.runCommand("setblock 4 81 4 minecraft:air");
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+        }
+        context.waitFor(client -> client.level.getBlockState(blocker).isAir(), 100);
+        context.waitTicks(10);
     }
 
     private static void assertTint(ClientGameTestContext context, SnapshotRegion saved) {

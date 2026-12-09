@@ -1,5 +1,10 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.minecraft.client.Screenshot;
+
+import java.util.concurrent.CompletableFuture;
+
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.loader.api.FabricLoader;
@@ -23,6 +28,67 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info("Shader test active: Iris {} with Sodium {}",
                     iris.getMetadata().getVersion(), sodium.getMetadata().getVersion());
         }
+    }
+
+    /** Compare the resolved host aperture with the portal-only framebuffer. */
+    static void verifyIsolatedSurface(ClientGameTestContext context, String route) {
+        var hostPixels = new CompletableFuture<int[]>();
+        var portalPixels = new CompletableFuture<int[]>();
+        context.runOnClient(client -> {
+            if (!irisShaderActive()) throw new AssertionError("No active Iris shader for " + route);
+            var host = client.gameRenderer.mainRenderTarget();
+            var target = PreviewSession.activeTarget().target();
+            if (target.width != host.width || target.height != host.height)
+                throw new AssertionError("Iris isolation requires matching full-size framebuffers");
+            captureCenter(host, hostPixels, true);
+            captureCenter(target, portalPixels, false);
+        });
+        context.waitFor(client -> hostPixels.isDone() && portalPixels.isDone(), 100);
+        int[] host = hostPixels.join(), portal = portalPixels.join();
+        int sensitive = 0, preserved = 0;
+        for (int i = 0; i < portal.length; i++) {
+            int value = portal[i];
+            int red = (value >>> 16) & 255, green = (value >>> 8) & 255;
+            // The fixture applies a 12% red and 6% green reduction. Ignore
+            // near-black pixels on which the effect could not be distinguished.
+            if (red < 42 && green < 84) continue;
+            sensitive++;
+            if (closeRgb(host[i], value)) preserved++;
+        }
+        if (sensitive < 100 || preserved < sensitive * 0.95)
+            throw new AssertionError("Iris final tint changed the " + route
+                    + " pane, or no valid isolation sample: " + preserved + "/" + sensitive);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Iris final tint isolated from {} aperture: {}/{} sensitive destination pixels preserved",
+                route, preserved, sensitive);
+    }
+
+    private static boolean closeRgb(int left, int right) {
+        for (int shift = 0; shift <= 16; shift += 8) {
+            if (Math.abs(((left >>> shift) & 255) - ((right >>> shift) & 255)) > 2) return false;
+        }
+        return true;
+    }
+
+    private static void captureCenter(RenderTarget target, CompletableFuture<int[]> result, boolean verifyFinalPass) {
+        Screenshot.takeScreenshot(target, image -> {
+            try (image) {
+                int[] colors = new int[25 * 25];
+                int cx = image.getWidth() / 2, cy = image.getHeight() / 2, i = 0;
+                if (verifyFinalPass) {
+                    int marker = image.getPixel(2, cy);
+                    int red = (marker >>> 16) & 255, green = (marker >>> 8) & 255, blue = marker & 255;
+                    if (red < 175 || blue < 175 || green > 100 || Math.abs(red - blue) > 8)
+                        throw new IllegalStateException("Iris final-pass marker missing: " + Integer.toHexString(marker));
+                }
+                for (int y = cy - 12; y <= cy + 12; y++) {
+                    for (int x = cx - 12; x <= cx + 12; x++) colors[i++] = image.getPixel(x, y);
+                }
+                result.complete(colors);
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        });
     }
 
     private static boolean irisShaderActive() {
