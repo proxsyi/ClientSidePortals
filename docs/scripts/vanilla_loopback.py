@@ -68,6 +68,7 @@ def main():
     parser.add_argument("--eula", type=pathlib.Path, default=ROOT / "run/vanilla-server-consent/eula.txt")
     parser.add_argument("--java", default=shutil.which("java") or "java")
     parser.add_argument("--media-dir", type=pathlib.Path)
+    parser.add_argument("--test-isolation", action="store_true", help="Run a second, same-seed server on another loopback port.")
     args = parser.parse_args()
     if not args.server_jar.is_file():
         parser.error("Supply the unmodified 26.3 server JAR.")
@@ -78,41 +79,59 @@ def main():
     test_dir.mkdir(exist_ok=True)
     log = pathlib.Path(tempfile.mkdtemp(prefix="portal-vanilla-", dir=test_dir))
     print(f"Loopback fixture logs: {log}", flush=True)
-    shutil.copyfile(args.eula, log / "eula.txt")
     port = choose_port()
-    (log / "server.properties").write_text(
-        f"server-ip=127.0.0.1\nserver-port={port}\nonline-mode=false\nenable-rcon=false\n"
-        "white-list=true\nenforce-whitelist=true\nenforce-secure-profile=false\n"
-        'generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:plains","features":false,"lakes":false}\n'
-        f"level-type=minecraft:flat\nlevel-seed={secrets.randbelow(2**62)}\nview-distance=6\nsimulation-distance=5\n",
-        encoding="utf-8")
-    # Use the synthetic client’s offline UUID rather than resolving the name on a public service.
+    other_port = choose_port() if args.test_isolation else None
+    while other_port == port:
+        other_port = choose_port()
+    seed = secrets.randbelow(2**62)
+    # Use the synthetic client's offline UUID, not a public name lookup.
     digest = hashlib.md5(b"OfflinePlayer:Player0", usedforsecurity=False).digest()
     test_player = {"uuid": str(uuid.UUID(bytes=digest, version=3)), "name": "Player0"}
-    (log / "whitelist.json").write_text(json.dumps([test_player]), encoding="utf-8")
     output = queue.Queue()
-    server = start([args.java, "-Xmx1G", "-jar", str(args.server_jar.resolve()), "--nogui"], log, "server", output, log)
+
+    def prepare_process(cwd, listen_port, label):
+        cwd.mkdir(exist_ok=True)
+        shutil.copyfile(args.eula, cwd / "eula.txt")
+        (cwd / "server.properties").write_text(
+            f"server-ip=127.0.0.1\nserver-port={listen_port}\nonline-mode=false\nenable-rcon=false\n"
+            "white-list=true\nenforce-whitelist=true\nenforce-secure-profile=false\n"
+            'generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:plains","features":false,"lakes":false}\n'
+            f"level-type=minecraft:flat\nlevel-seed={seed}\nview-distance=6\nsimulation-distance=5\n",
+            encoding="utf-8")
+        (cwd / "whitelist.json").write_text(json.dumps([test_player]), encoding="utf-8")
+        return start([args.java, "-Xmx1G", "-jar", str(args.server_jar.resolve()), "--nogui"], cwd, label, output, log)
+
+    server = prepare_process(log, port, "server")
+    other = None
+    ready = set()
     client = None
     passed = False
     deadline = time.monotonic() + 420
     try:
+        if other_port is not None:
+            other = prepare_process(log / "other-world", other_port, "other")
         while time.monotonic() < deadline:
             label, line = output.get(timeout=max(0.1, deadline - time.monotonic()))
             if line is None:
-                if label == "server":
-                    raise RuntimeError(f"Vanilla server exited early; see {log / 'server.log'}")
+                if label in {"server", "other"}:
+                    raise RuntimeError(f"Vanilla server exited early; see {log / (label + '.log')}")
                 if not passed or client.wait(timeout=10):
                     raise RuntimeError(f"Loopback game test failed; see {log / 'client.log'}")
                 print("Vanilla loopback fixture passed.", flush=True)
                 return
-            if label == "server" and "Done (" in line and client is None:
-                server_commands(server, "execute in minecraft:overworld run forceload add -16 -16 15 15",
+            if label in {"server", "other"} and "Done (" in line and client is None:
+                ready.add(label)
+                server_commands(server if label == "server" else other,
+                                "execute in minecraft:overworld run forceload add -16 -16 15 15",
                                 "execute in minecraft:the_nether run forceload add 0 0")
-                options = [str(ROOT / "gradlew"), "--no-daemon", "--console=plain", "runClientGameTest",
-                           f"-PportalVanillaPort={port}"]
-                if args.media_dir:
-                    options.append(f"-PportalMediaDir={args.media_dir.resolve()}")
-                client = start(options, ROOT, "client", output, log)
+                if len(ready) == (2 if other is not None else 1):
+                    options = [str(ROOT / "gradlew"), "--no-daemon", "--console=plain", "runClientGameTest",
+                               f"-PportalVanillaPort={port}"]
+                    if other_port is not None:
+                        options.append(f"-PportalVanillaOtherPort={other_port}")
+                    if args.media_dir:
+                        options.append(f"-PportalMediaDir={args.media_dir.resolve()}")
+                    client = start(options, ROOT, "client", output, log)
             if label != "client":
                 continue
             if "CSP_LOOPBACK_CONNECT_OK" in line:
@@ -125,6 +144,8 @@ def main():
                 server_commands(server, "execute in minecraft:the_nether run tp @a 4.5 49 4.5 -90 0")
             elif "CSP_LOOPBACK_RECONNECT_READY" in line:
                 server_commands(server, "execute in minecraft:overworld run tp @a 1 80 -3.5 0 -9")
+            elif "CSP_LOOPBACK_OTHER_READY" in line and other is not None:
+                prepare(other)
             elif "CSP_LOOPBACK_PASS" in line:
                 passed = True
         raise RuntimeError(f"Loopback game test timed out; see {log}")
@@ -135,12 +156,13 @@ def main():
                 client.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 client.kill()
-        if server.poll() is None:
-            server_commands(server, "stop")
-            try:
-                server.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                server.kill()
+        for proc in (server, other):
+            if proc is not None and proc.poll() is None:
+                try:
+                    server_commands(proc, "stop")
+                    proc.wait(timeout=15)
+                except (BrokenPipeError, subprocess.TimeoutExpired):
+                    proc.kill()
 
 
 if __name__ == "__main__":

@@ -90,10 +90,35 @@ public final class LoopbackServerTest implements FabricClientGameTest {
             } catch (java.io.IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
             }
+            int otherPort = Integer.getInteger("clientSidePortals.loopbackOtherPort", 0);
+            if (otherPort != 0) assertIsolatedCache(context, port, otherPort, scope, overworld, nether);
             LOG.info("CSP_LOOPBACK_PASS: real vanilla transfers saved both routes; rejoin reused the saved portal without peer sharing");
         } finally {
             context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
         }
+    }
+
+    private static void assertIsolatedCache(ClientGameTestContext context, int port, int otherPort,
+                                            PortalCacheScope first, PortalOpening overworld, PortalOpening nether) {
+        if (otherPort < 1024 || otherPort > 65535 || otherPort == port)
+            throw new IllegalArgumentException("Invalid second loopback port");
+        context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
+        context.waitFor(client -> client.level == null && client.getConnection() == null, 160);
+        connect(context, "127.0.0.1:" + otherPort);
+        context.waitFor(client -> client.player != null && client.level != null
+                && client.level.dimension() == Level.OVERWORLD && PortalCacheScope.current(client) != null, 600);
+        var second = context.computeOnClient(PortalCacheScope::current);
+        if (first.directory().equals(second.directory())
+                || Files.exists(NetherSnapshots.fileFor(second.directory(), overworld))
+                || Files.exists(NetherSnapshots.fileFor(second.directory(), nether)))
+            throw new AssertionError("Another endpoint inherited a saved route");
+        LOG.info("CSP_LOOPBACK_OTHER_READY");
+        context.waitFor(client -> client.player.getZ() < 0 && client.player.getY() >= 79
+                && client.level.getBlockState(overworld.corner()).is(Blocks.NETHER_PORTAL), 450);
+        context.waitTicks(30);
+        if (context.computeOnClient(client -> PreviewSession.isActiveFor(client.level, overworld)))
+            throw new AssertionError("Another endpoint rendered the first server's saved portal");
+        LOG.info("CSP_LOOPBACK_ISOLATION_PASS: same coordinates and seed on a distinct server kept normal portal fallback");
     }
 
     private static void connect(ClientGameTestContext context, String endpoint) {

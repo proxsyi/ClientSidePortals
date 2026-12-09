@@ -151,5 +151,8 @@ tasks.named('runClientGameTest', JavaExec) {
     if (loopbackPort.isPresent()) {
         systemProperty 'clientSidePortals.loopbackFixture', 'true'
         systemProperty 'clientSidePortals.loopbackPort', loopbackPort.get()
+        def otherPort = providers.gradleProperty('portalVanillaOtherPort')
+        if (otherPort.isPresent())
+            systemProperty 'clientSidePortals.loopbackOtherPort', otherPort.get()
     }
 }
