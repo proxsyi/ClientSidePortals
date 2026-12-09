@@ -75,3 +75,5 @@ Use `-PportalMediaDir=run/showcase` with the isolated client gametest to record 
 ### Snapshot decorations
 
 Cached drops with available item-atlas sprites render as bounded, depth-tested billboards. The preview does not instantiate or tick any entity. Captured block entities currently retain only type and position; they do not render their native dynamic models, inventory data, or text. Unknown item models fall back to omission rather than invented geometry. The Survival return fixture verifies live apple/chest capture and an offscreen draw verifies the apple sprite pixels.
+
+Stationary previews reuse their detached terrain texture for up to 48 ms, while composing the aperture and optional animated swirl every frame. Camera, clipping, target-size, or loaded-mesh changes bypass reuse. The bounded refresh allows native atlas textures to keep updating. The two-visible-portal regression compares full wall-clock render intervals with one preview and with no previews; those intervals include display pacing and GPU waits, not isolated GPU timing.

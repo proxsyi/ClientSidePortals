@@ -40,6 +40,7 @@ final class PreviewSession {
     private static long endFrames;
     private static long landingFrames;
     private static long dropDraws;
+    private static long reusedTerrainFrames;
 
     static void register() {
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
@@ -152,6 +153,7 @@ final class PreviewSession {
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             var plane = new Vector4f(0, 0, 0, 1);
+            current.terrainCache.invalidate();
             current.target.drawUploaded(client, encoder, layers, clip, plane, eye);
             PreviewDrops.draw(client, encoder, current.target.target(), current.decor, sectionOrigin(current.anchor),
                     eye, clip, plane);
@@ -166,6 +168,7 @@ final class PreviewSession {
 
     static long landingFrameCount() { return landingFrames; }
     static long dropDrawCount() { return dropDraws; }
+    static long reusedTerrainFrameCount() { return reusedTerrainFrames; }
 
     private static Vec3 sectionOrigin(SectionPos section) {
         return new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
@@ -253,9 +256,7 @@ final class PreviewSession {
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            session.target.drawUploaded(Minecraft.getInstance(), encoder, layers, clip, plane, localEye);
-            dropDraws += PreviewDrops.draw(Minecraft.getInstance(), encoder, session.target.target(), session.decor,
-                    sectionOrigin(session.anchor), localEye, clip, plane);
+            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye);
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
             boolean decorated = PortalPixelSwirl.draw(Minecraft.getInstance(), encoder, host, common, local, position,
                     surfaceBias, sign, crossing.reveal());
@@ -297,9 +298,7 @@ final class PreviewSession {
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             var plane = new Vector4f(0, 0, 0, 1);
-            session.target.drawUploaded(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye);
-            dropDraws += PreviewDrops.draw(Minecraft.getInstance(), encoder, session.target.target(), session.decor,
-                    sectionOrigin(session.anchor), destinationEye, target, plane);
+            session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye);
             PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
             encoder.submit();
             frames++;
@@ -364,6 +363,7 @@ final class PreviewSession {
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
+        final TerrainFrameCache terrainCache = new TerrainFrameCache();
         Matrix4f lastProjection;
         Plan plan;
 
@@ -467,6 +467,18 @@ final class PreviewSession {
             if (old != null) old.buffers.close();
         }
 
+        void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                     List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye) {
+            long now = System.nanoTime();
+            if (terrainCache.usable(clip, plane, layers, now)) {
+                reusedTerrainFrames++;
+                return;
+            }
+            target.drawUploaded(client, encoder, layers, clip, plane, eye);
+            dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
+            terrainCache.capture(clip, plane, layers, now);
+        }
+
         void target(int width, int height) {
             float scale = Math.min(1, 512f / Math.max(width, height));
             int w = Math.max(1, Math.round(width * scale));
@@ -477,6 +489,7 @@ final class PreviewSession {
                 RenderSystem.queueFencedTask(old::close);
             }
             target = new PreviewTarget(w, h);
+            terrainCache.invalidate();
         }
 
         @Override public void close() {

@@ -328,7 +328,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             throw new AssertionError("Changed focus without releasing the first preview slot");
         // Compare the very same stationary view, with both apertures in frame.
         context.waitTicks(10);
+        long reusedBefore = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
         String withPreview = FramePacing.measure(context);
+        long reused = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount()) - reusedBefore;
+        if (reused < 5) throw new AssertionError("A stationary camera failed to reuse cached terrain frames: " + reused);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Stationary portal reused {} terrain frames without stopping host composition", reused);
         context.runOnClient(client -> {
             AutomaticPreviews.enable(false);
             PreviewSession.stop();
