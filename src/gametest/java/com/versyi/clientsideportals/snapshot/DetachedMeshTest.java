@@ -632,6 +632,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 && PreviewSession.isActiveFor(client.level, portal), 240);
         if (!rotated) {
             assertTurnBackBeforeCommit(context, server);
+            assertSlowPhysicalReversal(context, server);
             assertSurvivalRunThrough(context, server);
         }
 
@@ -755,6 +756,45 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             throw new AssertionError("Turning and reversing crossed dimensions without a server commit");
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Turn back mid-step kept the source world visible; reversal restored the original cached side");
+    }
+
+    private static void assertSlowPhysicalReversal(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        server.runCommand("fill -2 80 -1 2 80 1 minecraft:stone");
+        server.runCommand("fill -2 80 3 2 80 6 minecraft:stone");
+        server.runCommand("tp @a 0.5 81 2.16 0 0");
+        context.waitFor(client -> Math.abs(client.player.getZ() - 2.16) < 0.12 && client.player.onGround()
+                && PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().entrySide() < 0
+                && PreviewSession.lastTraversal().reveal() == 0, 40);
+        long prepared = context.computeOnClient(client -> PreviewSession.landingFrameCount());
+        var input = context.getInput();
+        input.holdKey(options -> options.keyShift);
+        try {
+            input.holdKey(options -> options.keyUp);
+            try {
+                context.waitFor(client -> client.player.getZ() >= 2.73 && PreviewSession.lastTraversal() != null
+                        && PreviewSession.lastTraversal().reveal() > 0, 25);
+            } finally {
+                input.releaseKey(options -> options.keyUp);
+            }
+            var advanced = context.computeOnClient(client -> PreviewSession.lastTraversal());
+            if (advanced.entrySide() >= 0 || advanced.reveal() >= 1)
+                throw new AssertionError("A slow step did not keep partial reveal on the starting side: " + advanced);
+            input.holdKey(options -> options.keyDown);
+            try {
+                context.waitFor(client -> client.player.getZ() <= 2.24 && PreviewSession.lastTraversal() != null
+                        && PreviewSession.lastTraversal().reveal() == 0, 35);
+            } finally {
+                input.releaseKey(options -> options.keyDown);
+            }
+        } finally {
+            input.releaseKey(options -> options.keyShift);
+        }
+        if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
+                || context.computeOnClient(client -> PreviewSession.landingFrameCount()) != prepared)
+            throw new AssertionError("Slow visual reversal committed native travel");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Real slow sneak across the plane raised partial dissolve, then physical reverse restored zero");
     }
 
     private static void assertSurvivalRunThrough(ClientGameTestContext context,

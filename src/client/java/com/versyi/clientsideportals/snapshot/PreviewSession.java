@@ -192,6 +192,10 @@ final class PreviewSession {
     static long candidateCheckCount() { return candidateChecks; }
     static long sourceSideFrameCount() { return sourceSideFrames; }
 
+    static ApertureTraversal.Sample lastTraversal() {
+        return active == null ? null : active.lastTraversal;
+    }
+
     static void stop() {
         Active previous = active;
         active = null;
@@ -237,6 +241,7 @@ final class PreviewSession {
         boolean normalZ = local.axis() == Direction.Axis.X;
         double signed = normalZ ? position.z - center.z : position.x - center.x;
         var crossing = session.traversal.sample(signed);
+        session.lastTraversal = crossing;
         if (crossing.entrySide() == 0 || crossing.reveal() >= 1 || Math.abs(signed) < 0.045) return;
         if (signed * crossing.entrySide() < 0) {
             var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
@@ -400,6 +405,7 @@ final class PreviewSession {
         List<PreviewTarget.Layer> visible = List.of();
         boolean geometryChanged;
         final ApertureTraversal traversal = new ApertureTraversal();
+        ApertureTraversal.Sample lastTraversal;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
