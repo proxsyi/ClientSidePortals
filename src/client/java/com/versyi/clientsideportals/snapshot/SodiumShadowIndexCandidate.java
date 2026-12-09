@@ -81,13 +81,13 @@ public final class SodiumShadowIndexCandidate {
     }
     private static long actualShadowCommands, actualRegularCommands, exactShadowFrames, matchingRegionBatches, sameRegionDuplicates;
     private static int largestBatch;
-    private static long published, denied, offered, matched;
+    private static long published, denied, offered, matched, invalidatedBySort, invalidatedByBuild;
     private static int removed, retained, glassKept;
 
     private SodiumShadowIndexCandidate() {}
     public static boolean enabled() { return ENABLED; }
-    public record Counts(long published, long denied, long offered, long matched, int removed, int retained, int glassKept) {}
-    public static Counts counts() { return new Counts(published, denied, offered, matched, removed, retained, glassKept); }
+    public record Counts(long published, long denied, long offered, long matched, long sortInvalidations, long buildInvalidations, int removed, int retained, int glassKept) {}
+    public static Counts counts() { return new Counts(published, denied, offered, matched, invalidatedBySort, invalidatedByBuild, removed, retained, glassKept); }
 
     private record Prepared(Object section, Object data, Object sorter, int submitTime,
                             List<SodiumQuadTrace.Owner> owners, List<Integer> orderedSlots) {}
@@ -155,6 +155,8 @@ public final class SodiumShadowIndexCandidate {
                 var prepared = pending.remove(output);
                 // Any new upload (including sort-only updates) invalidates the old candidate.
                 if (active != null && active.prepared.section == section) {
+                    if (output.getClass().getSimpleName().equals("ChunkBuildOutput")) invalidatedByBuild++;
+                    else invalidatedBySort++;
                     active = null;
                     if (LIVE_FIXTURE) retire();
                 }

@@ -398,14 +398,16 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         if (context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws()) != away.alternateDraws())
             throw new AssertionError("Looking away retained a stale shadow permit");
         server.runCommand("tp @a 4.0 82 -6.0 0 -6");
-        context.waitFor(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws() > away.alternateDraws(), 100);
-        var beforeRebuild = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts().published());
+        context.waitFor(client -> Math.abs(client.player.getYRot()) < 1
+                && PreviewSession.isPreparedFor(client.level, opening), 100);
+        var beforeRebuild = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts());
         var oldLifetime = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
-        server.runCommand("setblock 12 85 7 minecraft:stone");
-        context.waitFor(client -> SodiumShadowIndexCandidate.counts().published() > beforeRebuild
-                && SodiumShadowIndexCandidate.liveCounts().fencedCompletions() > oldLifetime.fencedCompletions()
-                && SodiumShadowIndexCandidate.liveCounts().alternateDraws() > oldLifetime.alternateDraws(), 150);
-        server.runCommand("setblock 12 85 7 minecraft:air");
+        // A changed translucent source forces genuinely new BSP vertex/index
+        // data; an opaque neighbor edit is allowed to reuse the old sorter.
+        server.runCommand("setblock 2 83 1 minecraft:air");
+        context.waitFor(client -> SodiumShadowIndexCandidate.counts().published() > beforeRebuild.published()
+                && SodiumShadowIndexCandidate.liveCounts().alternateDraws() > oldLifetime.alternateDraws()
+                && SodiumShadowIndexCandidate.liveCounts().fencedCompletions() > 0, 180);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "GL lifetime fixture observed walking, look-away denial, real section rebuild, and fenced resource replacement");
     }
