@@ -55,6 +55,8 @@ final class PreviewSession {
                 stop();
                 return;
             }
+            if (session.viewer != null && session.view != null && System.nanoTime() - session.lastVisibleNs < 160_000_000L)
+                session.projectiles.tick(session.level, session.viewer, session.destination);
             if (session.plan != null) {
                 try {
                     session.buildNext();
@@ -401,11 +403,14 @@ final class PreviewSession {
         long residentBytes;
         Selection view;
         int ticksWithoutView;
+        long lastVisibleNs;
         int nextCandidate;
         int scannedWithoutCandidate;
         List<PreviewTarget.Layer> visible = List.of();
         boolean geometryChanged;
         final ApertureTraversal traversal = new ApertureTraversal();
+        final PortalProjectiles projectiles = new PortalProjectiles();
+        boolean lastTargetHadProjectile;
         ApertureTraversal.Sample lastTraversal;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
@@ -468,6 +473,7 @@ final class PreviewSession {
             int z = anchor.z() + SectionPos.posToSectionCoord(eye.z);
             boolean changed = view == null || !view.sameView(clip, bounds, x, z, dist);
             ticksWithoutView = 0;
+            lastVisibleNs = System.nanoTime();
             if (!changed && !geometryChanged) return visible;
             if (changed) {
                 view = new Selection(clip, bounds, x, z, dist, ApertureSectionCull.compile(clip, bounds));
@@ -540,7 +546,8 @@ final class PreviewSession {
                      Matrix4f sourceClip, List<? extends Vector3fc> mask) {
             long now = System.nanoTime();
             var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
-            if (terrainCache.usable(clip, plane, layers, window, now)) {
+            boolean movingProjectile = projectiles.animating(now);
+            if (!movingProjectile && !lastTargetHadProjectile && terrainCache.usable(clip, plane, layers, window, now)) {
                 reusedTerrainFrames++;
                 return;
             }
@@ -559,6 +566,9 @@ final class PreviewSession {
                 PortalSeam.draw(encoder, target.target(), clip, destination, localOrigin, edgeOffset - (plane.x + plane.z) * 0.002,
                         0, true);
             }
+            if (movingProjectile) projectiles.draw(client, encoder, target.target(), sectionOrigin(anchor), eye,
+                    clip, plane, now);
+            lastTargetHadProjectile = movingProjectile;
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }

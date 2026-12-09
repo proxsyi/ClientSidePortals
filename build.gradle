@@ -135,6 +135,8 @@ loom.runs.named('clientGameTest') {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
+        systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')
     def mediaDir = providers.gradleProperty('portalMediaDir')
     if (mediaDir.isPresent()) {

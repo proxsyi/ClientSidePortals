@@ -15,4 +15,6 @@
 - Render known dropped item sprites and regular closed single chests from safe snapshot metadata.
 - Bound terrain selection by camera coverage and Minecraft's current render distance; skip settled scans and reuse stationary frames between native texture ticks.
 - Preserve the source view on a pre-commit turn. Hold the arrival dissolve until Minecraft reports the destination ready; show native progress text during longer waits.
+- Preserve local view dimensions across unequal Nether portals and add violet rims with native obsidian cut faces.
+- Prototype a short render-only continuation for a locally observed arrow. It cannot spawn an entity, change hits, or imply remote arrival.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

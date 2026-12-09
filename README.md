@@ -2,7 +2,7 @@
 
 A Fabric mod in development for Minecraft Java Edition. The goal is to make Nether and End portals see-through using cached views, without requiring a server-side mod for those previews.
 
-**Status:** Developer prototype. The Sodium test world shows saved Nether and End terrain through portals and verifies a Survival Nether pixel dissolve. An unmodified local server also passed the round trip using only client-local snapshots. Remote peer sync, shader support, and releases are not available.
+**Status:** Developer prototype. The Sodium test world shows saved Nether and End terrain through portals and verifies a Survival Nether pixel dissolve. An unmodified local server also passed the round trip using only client-local snapshots. The developer beta tests unequal frame sizes, violet seams, and a local render-only arrow cue. Remote peer sync, shader support, and releases are not available.
 
 ## Development
 

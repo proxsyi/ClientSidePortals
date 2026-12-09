@@ -26,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 public final class EndRouteTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();

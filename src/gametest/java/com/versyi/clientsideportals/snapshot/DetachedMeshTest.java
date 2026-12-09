@@ -37,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 public final class DetachedMeshTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         assertConservativeSectionPlanes();
         long nativeChecksBeforeGame = NativeScreenPlanes.callCount();

@@ -39,6 +39,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         assertRigidMask(LARGE, SMALL);
         assertRigidMask(SMALL, LARGE);
+        verifyProjectileIntersections();
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             game.getConnection().waitForChunksRender();
@@ -72,7 +73,39 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            verifyObservedProjectile(context, server);
         }
+    }
+
+    private static void verifyProjectileIntersections() {
+        Vec3 before = new Vec3(4, 84, 1.9);
+        Vec3 after = new Vec3(4, 84, 3.1);
+        Vec3 hit = PortalProjectiles.intersection(LARGE, before, after);
+        Vec3 reverse = PortalProjectiles.intersection(LARGE, after, before);
+        if (hit == null || reverse == null || hit.distanceTo(new Vec3(4, 84, 2.5)) > 1e-8
+                || reverse.distanceTo(hit) > 1e-8
+                || PortalProjectiles.intersection(LARGE, before.add(7, 0, 0), after.add(7, 0, 0)) != null
+                || PortalProjectiles.intersection(LARGE, before, before.add(1, 0, 0)) != null)
+            throw new AssertionError("Projectile preview admitted an outside/parallel path or missed a valid crossing");
+    }
+
+    private static void verifyObservedProjectile(ClientGameTestContext context, TestServerContext server) {
+        long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
+        long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
+        server.runCommand("summon minecraft:arrow 4.3 84 0 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+        if (PortalShowcaseCapture.enabled()) PortalShowcaseCapture.clip(context, "beta-projectile", 26, 1);
+        context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
+                && PortalProjectiles.drawCount() > drawn, 120);
+        if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
+            throw new AssertionError("Render-only projectile preview moved the observer");
+        context.waitTicks(12);
+        long finalDraws = context.computeOnClient(client -> PortalProjectiles.drawCount());
+        context.waitTicks(6);
+        if (context.computeOnClient(client -> PortalProjectiles.drawCount()) != finalDraws)
+            throw new AssertionError("Render-only arrow cue outlived its short preview");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Locally observed vanilla arrow produced one bounded render-only cue through the unequal frame, then expired ({} draw samples)",
+                finalDraws - drawn);
     }
 
     private static void assertRigidMask(PortalOpening here, PortalOpening there) {
