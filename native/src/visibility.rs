@@ -40,6 +40,17 @@ struct Plane {
 }
 
 impl Plane {
+    fn min_distance(self, bounds: Box3) -> f64 {
+        let corner = std::array::from_fn(|i| {
+            if self.normal[i] >= 0.0 {
+                bounds.min[i]
+            } else {
+                bounds.max[i]
+            }
+        });
+        dot(self.normal, sub(corner, self.origin))
+    }
+
     fn max_distance(self, bounds: Box3) -> f64 {
         // The positive support vertex has the greatest signed distance from this plane.
         let corner = std::array::from_fn(|i| {
@@ -131,6 +142,59 @@ impl PortalView {
     }
 }
 
+/// Geometry-only experiment for occluding the host's color-only draw batches.
+/// Not a visibility-graph exclusion: shadows, reflections, shader buffers,
+/// entities and coverage readiness are independent of the projected bounds.
+#[derive(Debug, Clone, Copy)]
+pub struct HostOcclusion([Plane; 5]);
+
+impl HostOcclusion {
+    /// Accept one unbroken, axis-aligned, already drawable opaque aperture in
+    /// host coordinates. Use the same physical face and camera as composition.
+    /// A positive inset conservatively keeps the portal rim out of the proof.
+    /// Never construct a volume from the bounding rectangle of a holed mask.
+    pub fn new(
+        eye: Point,
+        mut min: Point,
+        mut max: Point,
+        normal_axis: Axis,
+        inset: f64,
+    ) -> Option<Self> {
+        let axis = normal_axis.index();
+        if !inset.is_finite() || inset <= 0.0 || (eye[axis] - min[axis]).abs() <= inset {
+            return None;
+        }
+        for i in 0..3 {
+            if i != axis {
+                min[i] += inset;
+                max[i] -= inset;
+            }
+        }
+        let mut planes = PortalView::new(eye, min, max, normal_axis, 0.0)?.planes;
+        for plane in &mut planes {
+            let length = plane.normal[0]
+                .hypot(plane.normal[1])
+                .hypot(plane.normal[2]);
+            if !length.is_finite() || length <= 0.0 {
+                return None;
+            }
+            plane.normal = plane.normal.map(|component| component / length);
+        }
+        Some(Self(planes))
+    }
+
+    /// True only if every point in the *actual draw bounds* is strictly behind
+    /// the mask and inside its inset perspective cone. Inflate bounds for any
+    /// model overhang before calling; nominal section bounds may be too small.
+    pub fn fully_hidden(&self, draw_bounds: Box3) -> bool {
+        const EPS: f64 = 1e-7;
+        self.0.iter().all(|plane| {
+            let distance = plane.min_distance(draw_bounds);
+            distance.is_finite() && distance > EPS
+        })
+    }
+}
+
 fn finite(p: Point) -> bool {
     p.into_iter().all(f64::is_finite)
 }
@@ -204,5 +268,96 @@ mod tests {
         assert!(PortalView::new([0.; 3], [-1., -1., 0.], [1., 1., 0.], Axis::Z, 0.).is_none());
         assert!(PortalView::new([0., 0., -2.], [0.; 3], [1., 0., 0.], Axis::Z, 0.).is_none());
         assert!(Box3::new([f64::NAN, 0., 0.], [1.; 3]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod host_occlusion_tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_source_draw_bounds_can_be_omitted() {
+        let view = HostOcclusion::new(
+            [0.0, 0.0, -4.0],
+            [-1.0, -2.0, 0.0],
+            [1.0, 2.0, 0.0],
+            Axis::Z,
+            0.125,
+        )
+        .unwrap();
+        let hidden = |min, max| view.fully_hidden(Box3::new(min, max).unwrap());
+        assert!(hidden([-0.5, -0.5, 1.0], [0.5, 0.5, 2.0]));
+        assert!(hidden([-8.0, -8.0, 80.0], [8.0, 8.0, 96.0]));
+        assert!(!hidden([-0.5, -0.5, 0.0], [0.5, 0.5, 2.0]));
+        assert!(!hidden([-0.5, -0.5, -2.0], [0.5, 0.5, -1.0]));
+        assert!(!hidden([-0.5, -0.5, 1.0], [2.0, 0.5, 2.0]));
+        assert!(!hidden([0.999, 0.0, 0.001], [1.01, 0.1, 0.2]));
+    }
+
+    #[test]
+    fn tilted_side_view_respects_parallax_and_reverse_side() {
+        let min = [-1.0, -2.0, 0.0];
+        let max = [1.0, 2.0, 0.0];
+        let side = HostOcclusion::new([3.0, 0.0, -3.0], min, max, Axis::Z, 0.125).unwrap();
+        let reverse = HostOcclusion::new([3.0, 0.0, 3.0], min, max, Axis::Z, 0.125).unwrap();
+        let left = Box3::new([-3.2, -0.2, 2.9], [-2.8, 0.2, 3.1]).unwrap();
+        let front = Box3::new([-3.2, -0.2, -3.1], [-2.8, 0.2, -2.9]).unwrap();
+        assert!(side.fully_hidden(left));
+        assert!(!side.fully_hidden(front));
+        assert!(reverse.fully_hidden(front));
+        assert!(!reverse.fully_hidden(left));
+        assert!(!side.fully_hidden(Box3::new([1.0, -0.1, 2.9], [1.2, 0.1, 3.1]).unwrap()));
+    }
+
+    #[test]
+    fn horizontal_aperture_and_degenerate_inputs() {
+        let min = [-1.0, 0.0, -1.0];
+        let max = [1.0, 0.0, 1.0];
+        let view = HostOcclusion::new([0.0, 4.0, 0.0], min, max, Axis::Y, 0.125).unwrap();
+        assert!(view.fully_hidden(Box3::new([-0.2, -4.0, -0.2], [0.2, -3.0, 0.2]).unwrap()));
+        assert!(!view.fully_hidden(Box3::new([-0.2, -4.0, -0.2], [0.2, 0.0, 0.2]).unwrap()));
+        assert!(HostOcclusion::new([0.0, 0.05, 0.0], min, max, Axis::Y, 0.125).is_none());
+        assert!(HostOcclusion::new([0.0, 4.0, 0.0], min, max, Axis::Y, 1.0).is_none());
+        assert!(HostOcclusion::new([0.0, 4.0, 0.0], min, max, Axis::Y, 0.0).is_none());
+        assert!(HostOcclusion::new([0.0, 4.0, 0.0], min, max, Axis::Y, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn every_rejected_draw_projects_strictly_within_the_inset() {
+        let mut proved_hidden = 0;
+        for eye_x in [-6.0, 0.0, 6.0] {
+            for eye_z in [-5.0, -2.0, 2.0, 5.0] {
+                let eye = [eye_x, 0.5, eye_z];
+                let view =
+                    HostOcclusion::new(eye, [-1.0, -2.0, 0.0], [1.0, 2.0, 0.0], Axis::Z, 0.125)
+                        .unwrap();
+                for x in -16..=16 {
+                    for y in -7..=7 {
+                        for z in -8..=8 {
+                            let min = [x as f64, y as f64, z as f64];
+                            let max = [min[0] + 0.7, min[1] + 0.7, min[2] + 0.7];
+                            if !view.fully_hidden(Box3::new(min, max).unwrap()) {
+                                continue;
+                            }
+                            proved_hidden += 1;
+                            for x in [min[0], max[0]] {
+                                for y in [min[1], max[1]] {
+                                    for z in [min[2], max[2]] {
+                                        let t = -eye_z / (z - eye_z);
+                                        assert!(t > 0.0 && t < 1.0);
+                                        assert!((eye_x + t * (x - eye_x)).abs() < 0.875);
+                                        assert!((eye[1] + t * (y - eye[1])).abs() < 1.875);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            proved_hidden > 1_000 && proved_hidden < 40_000,
+            "{proved_hidden}"
+        );
     }
 }
