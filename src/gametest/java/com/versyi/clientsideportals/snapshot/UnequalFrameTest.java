@@ -417,7 +417,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         verifyProjectileCue(context, server, "egg", false);
         verifyProjectileCue(context, server, "ender_pearl", false);
 
-        verifyProjectileCue(context, server, "wither_skull", true);
+        verifyProjectileCue(context, server, "breeze_wind_charge", true);
 
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         server.runCommand("setblock 6 84 1 minecraft:stone");
@@ -441,12 +441,26 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
         long fallback = context.computeOnClient(client -> PortalProjectiles.fallbackDrawCount());
+        if (needsTrace) context.runOnClient(client -> {
+            var atlas = (net.minecraft.client.renderer.texture.TextureAtlas) client.getTextureManager()
+                    .getTexture(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_ITEMS);
+            var sprite = atlas.getSprite(net.minecraft.resources.Identifier
+                    .fromNamespaceAndPath("client_side_portals", "item/projectile_trace"));
+            if (sprite == atlas.missingSprite()) throw new AssertionError("Neutral projectile trace missing from item atlas");
+        });
         server.runCommand("summon minecraft:" + entityId
-                + " 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+                + (needsTrace ? " 4.3 84 1.2" : " 4.3 84 0.2")
+                + " {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
         if (PortalShowcaseCapture.enabled() && (needsTrace || entityId.equals("snowball")))
             PortalShowcaseCapture.clip(context, "beta-projectile-" + entityId, 22, 1);
-        context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
-                && PortalProjectiles.drawCount() > drawn, 100);
+        try {
+            context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
+                    && PortalProjectiles.drawCount() > drawn, 100);
+        } catch (AssertionError failure) {
+            long starts = context.computeOnClient(client -> PortalProjectiles.startedCount()) - started;
+            long draws = context.computeOnClient(client -> PortalProjectiles.drawCount()) - drawn;
+            throw new AssertionError("Projectile fixture missed " + entityId + " (starts " + starts + ", draws " + draws + ")", failure);
+        }
         if (context.computeOnClient(client -> PortalProjectiles.fallbackDrawCount() > fallback) != needsTrace)
             throw new AssertionError("Unexpected projectile sprite policy for " + entityId);
         if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
