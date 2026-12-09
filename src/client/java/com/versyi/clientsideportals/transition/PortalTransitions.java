@@ -23,9 +23,8 @@ public final class PortalTransitions {
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final long LOADING_TEXT_NS = 1_000_000_000L;
-    private static final long INSTANT_SETTLE_NS = 100_000_000L;
+    private static final long SCENE_QUIET_NS = 180_000_000L;
     private static final long ARRIVAL_HOLD_LIMIT_NS = 2_500_000_000L;
-    private static final long INSTANT_BLEND_NS = 140_000_000L;
     private static final int PIXELS_X = 26;
     private static final int PIXELS_Y = 15;
 
@@ -50,6 +49,9 @@ public final class PortalTransitions {
     private static long movingSnapshotFrames;
     private static long snapshotFrames;
     private static long earlySnapshotInputs;
+    private static long nearbyChunkArrivals;
+    private static long nearbyBlockArrivals;
+    private static long nearbyEntityArrivals;
 
     private PortalTransitions() {}
 
@@ -157,12 +159,32 @@ public final class PortalTransitions {
             state.quietSince = 0;
         }
         if (sceneReady && state.quietSince == 0) state.quietSince = now;
-        if (sceneReady && now - state.quietSince >= INSTANT_SETTLE_NS) {
+        if (sceneReady && now - state.quietSince >= SCENE_QUIET_NS) {
             instantReadyReturns++;
             return true;
         }
         instantWaitingForSceneFrames++;
         return false;
+    }
+
+    public enum VisualArrival { CHUNK, BLOCK, ENTITY }
+
+    /** Only new arrivals before the reveal can restart the quiet interval; movement never does. */
+    public static void onVisualArrival(Minecraft client, int chunkX, int chunkZ, VisualArrival kind) {
+        var state = crossing;
+        if (state == null || state.snapshot == null || state.ready != 0 || state.destination != client.level
+                || client.player == null) return;
+        var position = client.player.blockPosition();
+        int dx = Math.abs(chunkX - (position.getX() >> 4));
+        int dz = Math.abs(chunkZ - (position.getZ() >> 4));
+        int radius = kind == VisualArrival.CHUNK ? client.options.getEffectiveRenderDistance() : 2;
+        if (dx > radius || dz > radius) return;
+        state.quietSince = 0;
+        switch (kind) {
+            case CHUNK -> nearbyChunkArrivals++;
+            case BLOCK -> nearbyBlockArrivals++;
+            case ENTITY -> nearbyEntityArrivals++;
+        }
     }
 
     /**
@@ -261,7 +283,10 @@ public final class PortalTransitions {
     }
 
     private static void confirmPosition(Crossing state, Minecraft client) {
-        if (state.rejectPreview) return;
+        // Authentication describes the original landing, not the position after the
+        // player starts to move. Rechecking at reveal would abandon valid walking
+        // arrivals and abruptly replace the snapshot instead of fading it.
+        if (state.confirmed || state.rejectPreview) return;
         if (state.expected != null && !state.expected.matches(client.player)) {
             state.pixels = null;
             state.rejectPreview = true;
@@ -297,16 +322,21 @@ public final class PortalTransitions {
             deferredHudCoverFrames++;
             return;
         }
-        long elapsed = now - state.ready;
-        if (elapsed >= (state.instant || state.snapshot != null ? INSTANT_BLEND_NS : DISSOLVE_NS)) {
-            replace(null);
-            completed++;
+        if (state.snapshot != null) {
+            int alpha = state.frame == null ? 0 : state.blend.sample(state.ready, now);
+            if (alpha == 0) {
+                replace(null);
+                completed++;
+                return;
+            }
+            ArrivalOverlay.draw(state.frame, graphics, alpha);
+            if (state.instant) instantPreviewBlends++;
             return;
         }
-        if (state.instant || state.snapshot != null) {
-            int alpha = Math.clamp(Math.round(255 * (1f - elapsed / (float) INSTANT_BLEND_NS)), 0, 255);
-            if (state.frame != null) ArrivalOverlay.draw(state.frame, graphics, alpha);
-            if (state.instant) instantPreviewBlends++;
+        long elapsed = now - state.ready;
+        if (elapsed >= DISSOLVE_NS) {
+            replace(null);
+            completed++;
             return;
         }
         float t = Math.max(0, elapsed / (float) DISSOLVE_NS);
@@ -358,6 +388,9 @@ public final class PortalTransitions {
     public static long instantReadyReturnCount() { return instantReadyReturns; }
     public static long instantWaitingForSceneFrameCount() { return instantWaitingForSceneFrames; }
 
+    public static long nearbyBlockArrivalCount() { return nearbyBlockArrivals; }
+    public static long nearbyEntityArrivalCount() { return nearbyEntityArrivals; }
+    public static long nearbyChunkArrivalCount() { return nearbyChunkArrivals; }
     public static long earlySnapshotInputCount() { return earlySnapshotInputs; }
     public static long snapshotFrameCount() { return snapshotFrames; }
     public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
@@ -373,6 +406,7 @@ public final class PortalTransitions {
         long ready;
         int[] pixels;
         SnapshotArrival snapshot;
+        final ArrivalBlend blend = new ArrivalBlend();
         RenderTarget frame;
         Vec3 lastSnapshotEye;
         boolean revealStarted;

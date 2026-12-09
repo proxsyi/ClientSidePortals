@@ -2,7 +2,7 @@
   "required": true,
   "package": "com.versyi.clientsideportals.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["ClientRespawnMixin", "LevelLoadingScreenMixin", "PlayerChunkReadyMixin", "HudPortalCueMixin",
+  "client": ["ClientRespawnMixin", "LevelLoadingScreenMixin", "PlayerChunkReadyMixin", "SectionBlockUpdatePosition", "HudPortalCueMixin",
     "PreviewBlockSpriteMixin", "PreviewFluidSpriteMixin", "HostProjectionMixin", "NativeSkyDraw", "LocalPortalCommitMixin"],
   "injectors": {"defaultRequire": 1}
 }

@@ -11,6 +11,11 @@ import net.minecraft.util.Mth;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.core.SectionPos;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
@@ -30,6 +35,32 @@ abstract class ClientRespawnMixin {
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))
     private void clientSidePortals$afterAuthoritativeMove(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
         PortalTransitions.onServerPosition(Minecraft.getInstance());
+    }
+
+    @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"))
+    private void clientSidePortals$chunkArrived(ClientboundLevelChunkWithLightPacket packet, CallbackInfo ci) {
+        PortalTransitions.onVisualArrival(Minecraft.getInstance(), packet.x(), packet.z(),
+                PortalTransitions.VisualArrival.CHUNK);
+    }
+
+    @Inject(method = "handleAddEntity", at = @At("TAIL"))
+    private void clientSidePortals$entityArrived(ClientboundAddEntityPacket packet, CallbackInfo ci) {
+        PortalTransitions.onVisualArrival(Minecraft.getInstance(), SectionPos.posToSectionCoord(packet.getX()),
+                SectionPos.posToSectionCoord(packet.getZ()), PortalTransitions.VisualArrival.ENTITY);
+    }
+
+    @Inject(method = "handleBlockUpdate", at = @At("TAIL"))
+    private void clientSidePortals$blockArrived(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
+        var position = packet.getPos();
+        PortalTransitions.onVisualArrival(Minecraft.getInstance(), position.getX() >> 4, position.getZ() >> 4,
+                PortalTransitions.VisualArrival.BLOCK);
+    }
+
+    @Inject(method = "handleChunkBlocksUpdate", at = @At("TAIL"))
+    private void clientSidePortals$sectionChanged(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {
+        var section = ((SectionBlockUpdatePosition) packet).clientSidePortals$sectionPosition();
+        PortalTransitions.onVisualArrival(Minecraft.getInstance(), section.x(), section.z(),
+                PortalTransitions.VisualArrival.BLOCK);
     }
 
     @Inject(method = "handleRespawn", at = @At(value = "INVOKE",

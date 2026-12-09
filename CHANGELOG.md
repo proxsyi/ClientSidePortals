@@ -30,4 +30,5 @@
 - Bridge matching obsidian frames with native inner-face textures without widening the portal view.
 - Render the saved Nether-route destination around the real moving camera during confirmed local arrivals, then blend into the live view. A default-on Mod Menu setting controls this arrival-only feature.
 - Prepare the return preview from the scene just left, without waiting on disk or reusing an obsolete saved view.
+- Respect Minecraft’s opaque or cutout leaf setting in cached portal views and smoothly fade nearby live objects into the arrival scene.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

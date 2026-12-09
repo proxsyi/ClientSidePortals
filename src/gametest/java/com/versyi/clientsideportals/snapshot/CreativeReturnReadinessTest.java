@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.transition.PortalTransitions;
+import com.versyi.clientsideportals.transition.ArrivalBlendCheck;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -25,6 +26,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
+        ArrivalBlendCheck.verify();
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
@@ -128,10 +130,28 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 }
                 PortalShowcaseCapture.still(context, timedReturn ? "timed-survival-held-preview"
                         : creative ? "instant-creative-held-preview" : "instant-survival-held-preview");
+                if (timedReturn) {
+                    // After proving real movement, choose a stable camera on the other side of
+                    // the frame for GPU review, so the reverse portal cannot cover the new props.
+                    server.runCommand("tp @a 40.15 81 2.8 180 0");
+                    context.waitFor(client -> client.player.getZ() < 3
+                            && Math.abs(client.player.getX() - 40.15) < 0.1, 15);
+                    long changedBlocks = context.computeOnClient(client -> PortalTransitions.nearbyBlockArrivalCount());
+                    long newEntities = context.computeOnClient(client -> PortalTransitions.nearbyEntityArrivalCount());
+                    server.runCommand("fill 39 81 0 39 83 0 minecraft:emerald_block");
+                    server.runCommand("summon minecraft:slime 40.65 81 0.5 {Size:1,NoAI:1b,NoGravity:1b}");
+                    context.waitFor(client -> PortalTransitions.nearbyBlockArrivalCount() > changedBlocks
+                            && PortalTransitions.nearbyEntityArrivalCount() > newEntities, 20);
+                    if (context.computeOnClient(client -> PortalTransitions.completedCount()) != completed)
+                        throw new AssertionError("Snapshot retired before the newly arrived block and entity could fade");
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Snapshot held through late nearby live block update and entity arrival");
+                }
             } finally {
                 System.clearProperty(HOLD_SCENE);
                 System.clearProperty("clientSidePortals.testHoldArrivalSectionCallback");
             }
+            if (timedReturn) PortalShowcaseCapture.clip(context, "late-live-objects-fade", 16, 1);
             context.waitFor(client -> !(client.gui.screen() instanceof LevelLoadingScreen)
                     && PortalTransitions.completedCount() == completed + 1
                     && (timedReturn || PortalTransitions.instantPreviewBlendCount() > blendFrames), 120);
