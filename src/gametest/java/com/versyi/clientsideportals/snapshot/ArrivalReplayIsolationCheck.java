@@ -22,6 +22,10 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     private static final String SCENE_POSE = "tp @a 39.5 81 7.5 0 0"; // aperture is out of frame, behind the camera
     private static final String LIVE = "minecraft:cyan_concrete";
     private static final String STALE = "minecraft:red_concrete";
+    // The integrated server's 8-chunk setting did not deliver row 7 in this fixture.
+    // Keep the silhouette distant but make it an actual resident row-6 snapshot payload.
+    private static final BlockPos HILL_CHECK = new BlockPos(47, 100, 104);
+    private static final BlockPos CROWN_CHECK = new BlockPos(24, 97, 108);
     private final ClientGameTestContext context;
     private final int oldDistance;
     private final double oldFade;
@@ -57,7 +61,7 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
             server.runCommand("weather clear");
             // Near wall occupies a few distant chunks and mimics a stepped edge and separate crown.
             // Everything besides these deliberate color swaps remains the same save and camera.
-            server.runCommand("forceload add 16 96 64 127");
+            server.runCommand("forceload add 16 96 64 111");
             moveToControlPose(context, server);
             context.waitTicks(24);
             long snapshotBefore = context.computeOnClient(client -> PortalTransitions.snapshotFrameCount());
@@ -82,8 +86,12 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
                 PalettedContainerFactory.create(client.level.registryAccess()).blockStatesContainerCodec());
         try {
             var saved = SnapshotRegion.read(NetherSnapshots.fileFor(cache, viewer), viewer, codec);
-            if (saved.blockState(new BlockPos(47, 100, 116)).filter(state -> STALE.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString())).isEmpty())
-                throw new AssertionError("Control marker never entered the saved arrival snapshot");
+            for (BlockPos marker : new BlockPos[]{HILL_CHECK, CROWN_CHECK}) {
+                String identity = saved.blockState(marker)
+                        .map(state -> BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString()).orElse("<not loaded>");
+                if (!STALE.equals(identity))
+                    throw new AssertionError("Stale marker did not enter the cached scene at " + marker + ": " + identity);
+            }
         } catch (IOException failure) {
             throw new UncheckedIOException(failure);
         }
@@ -142,8 +150,8 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
     }
 
     private static void fillMarker(TestServerContext server, String color) {
-        for (String volume : new String[]{"31 81 116 57 92 116", "37 93 116 57 98 116", "44 99 116 57 104 116",
-                "56 105 116 57 107 116", "22 96 108 28 101 108", "24 92 108 25 95 108"}) {
+        for (String volume : new String[]{"31 81 104 57 92 104", "37 93 104 57 98 104", "44 99 104 57 104 104",
+                "56 105 104 57 107 104", "22 96 108 28 101 108", "24 92 108 25 95 108"}) {
             server.runCommand("execute in minecraft:overworld run fill " + volume + " " + color);
         }
     }
