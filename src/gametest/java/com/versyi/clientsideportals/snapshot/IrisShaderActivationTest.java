@@ -156,10 +156,12 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         }
         context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
                 && PreviewSession.hidePortalOutline(opening.corner()), 240);
+        long attempts = checked + steady.denied() - initial.denied();
+        long meanNanos = (steady.probeNanos() - initial.probeNanos()) / Math.max(1, attempts);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Iris shadow preflight (observation only): {} matched from {} stationary permits; actual shadow observed {}; "
-                        + "turned-away and no-preview frames denied",
-                matched, checked, duringShadow.get());
+                        + "turned-away and no-preview frames denied; stationary mean check {} ns over {} attempts",
+                matched, checked, duringShadow.get(), meanNanos, attempts);
     }
 
     static void verifySildurStockShadow(ClientGameTestContext context, TestServerContext server,

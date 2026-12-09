@@ -17,7 +17,7 @@ public final class IrisRenderBridge {
 
     private static PreviewSession.ShadowProof permit;
     private static boolean accounted;
-    private static long offered, matched, missed, denied;
+    private static long offered, matched, missed, denied, probeNanos;
 
     private IrisRenderBridge() {}
 
@@ -29,7 +29,9 @@ public final class IrisRenderBridge {
         permit = null;
         accounted = false;
         if (IRIS == null || !IRIS.active() || IRIS.shadows()) return;
+        long start = System.nanoTime();
         permit = PreviewSession.shadowPreflight(view);
+        probeNanos += System.nanoTime() - start;
         if (permit == null) denied++;
         else offered++;
     }
@@ -45,8 +47,8 @@ public final class IrisRenderBridge {
         else missed++;
     }
 
-    record PreflightCounts(long offered, long matched, long missed, long denied) {}
-    static PreflightCounts preflightCounts() { return new PreflightCounts(offered, matched, missed, denied); }
+    record PreflightCounts(long offered, long matched, long missed, long denied, long probeNanos) {}
+    static PreflightCounts preflightCounts() { return new PreflightCounts(offered, matched, missed, denied, probeNanos); }
 
     /** True when Iris owns submission timing, including any shadow-only pass we must skip. */
     static boolean defer(CameraRenderState view, RenderTarget host) {
