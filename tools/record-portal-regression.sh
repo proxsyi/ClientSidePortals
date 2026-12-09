@@ -14,6 +14,11 @@ clips="$run_dir/clips"
 mkdir -p "$frames" "$clips"
 printf 'Visual review bundle: %s\n' "$run_dir"
 
+# Pin the revision before Gradle compiles it, not after the encoder finishes.
+# A commit made while a game test runs is not the revision the game loaded.
+source_commit=$(git rev-parse HEAD)
+working_tree=clean
+if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then working_tree=dirty; fi
 game_status=0
 ./gradlew --console=plain runClientGameTest "$@" "-PportalMediaDir=$frames" >"$run_dir/gametest.log" 2>&1 || game_status=$?
 encode_status=0
@@ -44,7 +49,7 @@ if (( clip_count == 0 )); then
     encode_status=1
 fi
 {
-    printf 'commit=%s\n' "$(git rev-parse HEAD)"
+    printf 'commit=%s\nworking_tree_at_start=%s\ncommit_at_finish=%s\n' "$source_commit" "$working_tree" "$(git rev-parse HEAD)"
     printf 'gametest_exit=%s\nrecording_exit=%s\nclips=%s\n' "$game_status" "$encode_status" "$clip_count"
     printf 'frames=frames/\nclips_and_contact_sheets=clips/\nlogs=gametest.log\n'
 } >"$run_dir/result.txt"
