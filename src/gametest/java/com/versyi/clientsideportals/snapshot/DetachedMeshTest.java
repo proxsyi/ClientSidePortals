@@ -225,6 +225,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             LoggerFactory.getLogger("client_side_portals_test")
                     .info("GPU snapshot test drew {} terrain pixels; aperture and foreground clipping passed", pixels);
+            verifyUnreadyMaskDepth(context);
             context.runOnClient(client -> PreviewTiming.startOrRead());
             assertWorldPreview(context, singleplayer.getServer(), fixture.tag(), false);
             String profile = context.computeOnClient(client -> PreviewTiming.startOrRead());
@@ -500,7 +501,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 if (green < 100) throw new AssertionError("Opposite portal face omitted the saved green wall: " + green);
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Opposite portal face revealed the actual full-detail saved green wall ({} pixels)", green);
-                assertNoFrozenImageOnMovementGap(context);
+                assertLiveViewOnMovementGap(context);
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -1032,28 +1033,60 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 "Reverse rotated survival portal used its actual captured route and landed at {} with vanilla yaw", landed);
     }
 
-    private static void assertNoFrozenImageOnMovementGap(ClientGameTestContext context) {
+    private static void assertLiveViewOnMovementGap(ClientGameTestContext context) {
         String flag = "clientSidePortals.testHoldPortalCoverage";
         long[] start = new long[2];
         try {
             context.runOnClient(client -> {
-                start[0] = PreviewSession.heldContinuityFrameCount();
+                start[0] = PreviewSession.liveCoverageGapFrameCount();
                 start[1] = PreviewSession.frameCount();
                 float turned = client.player.getYRot() + 3;
                 client.player.setYRot(turned);
                 client.player.yRotO = turned;
                 System.setProperty(flag, "true");
             });
-            context.waitTicks(4);
-            if (context.computeOnClient(client -> PreviewSession.heldContinuityFrameCount()) != start[0]
-                    || context.computeOnClient(client -> PreviewSession.frameCount()) != start[1])
-                throw new AssertionError("A real camera turn reused a flat held image or showed partial terrain");
+            context.waitFor(client -> PreviewSession.liveCoverageGapFrameCount() > start[0], 12);
+            var pixels = new CompletableFuture<int[]>();
+            context.runOnClient(client -> readPortalCenter(client, pixels));
+            context.waitFor(client -> pixels.isDone(), 100);
+            long green = java.util.Arrays.stream(pixels.join()).filter(pixel -> {
+                int r = (pixel >>> 16) & 255, g = (pixel >>> 8) & 255, b = pixel & 255;
+                return g > r * 1.3 && g > b * 1.3;
+            }).count();
+            if (green < 100 || context.computeOnClient(client -> PreviewSession.frameCount()) != start[1])
+                throw new AssertionError("The newly turned aperture did not keep its known live terrain: " + green);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "New camera pose kept {} live destination pixels while exact readiness was held; no stock film", green);
         } finally {
             System.clearProperty(flag);
         }
         context.waitFor(client -> PreviewSession.frameCount() > start[1], 40);
+    }
+
+    private static void verifyUnreadyMaskDepth(ClientGameTestContext context) {
+        var matte = new CompletableFuture<Long>();
+        var blocked = new CompletableFuture<Long>();
+        context.runOnClient(client -> {
+            var visible = new PreviewTarget(96, 64);
+            var foreground = new PreviewTarget(96, 64);
+            clearHost(visible, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+            clearHost(foreground, 1.0);
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            var anchor = SectionPos.of(0, 0, 0);
+            var clip = new Matrix4f().translation(-0.9f, -0.9f, 0.25f).scale(0.075f, 0.075f, 0.01f);
+            var exit = new Vector4f(1, 0, 0, -7);
+            UnreadySections.draw(encoder, visible.target(), anchor, List.of(anchor), clip, exit, null);
+            UnreadySections.draw(encoder, foreground.target(), anchor, List.of(anchor), clip, exit, null);
+            encoder.submit();
+            readBack(visible, matte);
+            readBack(foreground, blocked);
+        });
+        context.waitFor(client -> matte.isDone() && blocked.isDone(), 100);
+        if (matte.join() < 300 || blocked.join() != 0)
+            throw new AssertionError("Unready terrain cover escaped its region or hid closer known geometry: "
+                    + matte.join() + "/" + blocked.join());
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Moving camera rejected the old flat image and resumed exact native rendering");
+                "Unmeshed terrain cover affected {} pixels, with no writes over foreground depth", matte.join());
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {

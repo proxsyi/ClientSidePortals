@@ -64,18 +64,6 @@ final class PortalComposite {
 
     static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
                           List<? extends List<? extends Vector3fc>> quads, float reveal) {
-        drawTiles(encoder, preview, host, clipFromLocal, quads, reveal, null, null);
-    }
-
-    static void drawHeld(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
-                         List<? extends List<? extends Vector3fc>> quads,
-                         Matrix4f previousClip, PortalRasterWindow previousWindow) {
-        drawTiles(encoder, preview, host, clipFromLocal, quads, 0, previousClip, previousWindow);
-    }
-
-    private static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
-                                  List<? extends List<? extends Vector3fc>> quads, float reveal,
-                                  Matrix4f previousClip, PortalRasterWindow previousWindow) {
         if (preview == host || !host.hasDepth() || quads.isEmpty() || quads.size() > MAX_QUADS
                 || quads.stream().anyMatch(quad -> quad.size() != 4)) {
             throw new IllegalArgumentException("Compositing requires separate targets, host depth and aperture quads");
@@ -95,16 +83,9 @@ final class PortalComposite {
             }
             vertices = mapped.slice();
         }
-        try (var mapped = heap.allocateGpuMapped(160, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
+        try (var mapped = heap.allocateGpuMapped(80, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
             clipFromLocal.get(0, mapped.data());
-            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, reveal)
-                    .putFloat(76, previousClip == null ? 0 : 1);
-            (previousClip == null ? clipFromLocal : previousClip).get(80, mapped.data());
-            var safe = previousWindow == null ? new PortalRasterWindow(0, 0, host.width, host.height) : previousWindow;
-            mapped.data().putFloat(144, (safe.x() + 0.5f) / host.width)
-                    .putFloat(148, (safe.y() + 0.5f) / host.height)
-                    .putFloat(152, (safe.x() + safe.width() - 0.5f) / host.width)
-                    .putFloat(156, (safe.y() + safe.height() - 0.5f) / host.height);
+            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, reveal).putFloat(76, 0);
             view = mapped.slice();
         }
         var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);

@@ -25,7 +25,7 @@
 - Keep incomplete saved Overworld terrain out of portal composites, including after a camera turn.
 - Cover the thin near-plane gap inside a lit Nether opening without expanding the portal footprint.
 - Render only native full-detail saved geometry for both Nether portal directions. Prepare visible sections on workers, warm the hidden margins, and confirm coverage after each turn.
-- Prioritize exact sections from the moving camera and prewarm nearby opposite approaches. Keep stationary bob stable without freezing a previous camera view during real motion.
+- Prioritize exact sections from the moving camera and prewarm nearby opposite approaches. Keep the current camera live across an established portal; mark only genuinely unready depth rather than flashing the vanilla film or holding an older frame.
 - Correct diagonal paths around the obsidian frame so the preview switches to the newly visible side.
 - Bridge matching obsidian frames with native inner-face textures without widening the portal view.
 - Hold the arrival preview during confirmed instant local transfers and blend into the live view; reserve the pixel breakaway for timed transfers.

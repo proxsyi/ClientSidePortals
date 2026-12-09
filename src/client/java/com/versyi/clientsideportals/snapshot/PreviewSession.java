@@ -69,7 +69,7 @@ final class PreviewSession {
     private static long candidateChecks;
     private static long sourceSideFrames;
     private static long pendingCoverageFrames;
-    private static long heldContinuityFrames;
+    private static long liveCoverageGapFrames;
     private static long fineOverworldFrames;
 
     static void register() {
@@ -116,8 +116,12 @@ final class PreviewSession {
 
     static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
                                   SnapshotRegion region, SnapshotBlockLight light) {
+        Active previous = active;
+        boolean established = previous != null && previous.level == level && viewer.equals(previous.viewer)
+                && region.destination().equals(previous.destination) && previous.establishedLive;
         stop();
         var next = new Active(level, viewer, region.destination(), null, null);
+        next.establishedLive = established;
         try {
             active = next;
             queueNearby(client, region, light);
@@ -232,7 +236,6 @@ final class PreviewSession {
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
-            current.heldFrame = null; // The landing render overwrites the aperture texture.
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
             var clock = current.observeOverworld(client, eye, System.nanoTime());
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
@@ -273,7 +276,7 @@ final class PreviewSession {
     static long candidateCheckCount() { return candidateChecks; }
     static long sourceSideFrameCount() { return sourceSideFrames; }
     static long pendingCoverageFrameCount() { return pendingCoverageFrames; }
-    static long heldContinuityFrameCount() { return heldContinuityFrames; }
+    static long liveCoverageGapFrameCount() { return liveCoverageGapFrames; }
     static long fineOverworldFrameCount() { return fineOverworldFrames; }
 
     static boolean lastOverworldCompositeIncluded(SectionPos section) {
@@ -351,8 +354,6 @@ final class PreviewSession {
             crossing = new ApertureTraversal.Sample(crossing.entrySide(), 0);
         }
         session.lastTraversal = crossing;
-        if (crossing.reveal() > 0 || session.heldFrame != null && session.heldFrame.side() != crossing.entrySide())
-            session.heldFrame = null;
         if (crossing.entrySide() == 0 || crossing.reveal() >= 1) return;
         var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
         if (signed * crossing.entrySide() < 0) {
@@ -410,25 +411,24 @@ final class PreviewSession {
             session.pumpNative();
             if (session.geometryChanged)
                 layers = session.refreshResidentLayers();
-            if ((layers.isEmpty() && !session.hasTerrain()) || !session.readyToComposite()) {
-                var held = session.heldFrame;
-                if (held != null && session.target != null && crossing.reveal() == 0
-                        && signed * sign > PORTAL_FACE + PORTAL_DEPTH_BIAS) {
-                    var previous = held.projectionFrom(position, direction, sign, System.nanoTime(), host.width, host.height);
-                    if (previous != null) {
-                        var encoder = RenderSystem.getDevice().createCommandEncoder();
-                        PortalComposite.drawHeld(encoder, session.target.target(), host, common, faces, previous, held.safeWindow());
-                        if (session.unequal())
-                            PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025, 0, false);
-                        encoder.submit();
-                        heldContinuityFrames++;
-                    }
-                }
-                return;
-            }
+            boolean complete = (session.hasTerrain() || !layers.isEmpty()) && session.readyToComposite();
+            // A truly new/uncached route still starts with the native film. After
+            // a proven view of this linked portal, movement does not switch the
+            // entire aperture back to vanilla just because a section is pending.
+            if (!complete && (!session.establishedLive
+                    || !keepLiveOutsideTraversal(local, position, signed, crossing.reveal()))) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
+            if (!complete) session.terrainCache.invalidate();
             session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points);
+            if (!complete) {
+                var raster = session.terrainCache.rasterWindow();
+                UnreadySections.draw(encoder, session.target.target(), session.anchor, session.visibleMissingSections(),
+                        clip, plane, raster);
+                // Output now includes a loading mask, never let a later exact
+                // pass reuse it via the stationary terrain cache.
+                session.terrainCache.invalidate();
+            }
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal());
             if (session.unequal())
                 PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
@@ -442,10 +442,11 @@ final class PreviewSession {
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
-            session.heldFrame = crossing.reveal() == 0 && signed * sign > PORTAL_FACE + PORTAL_DEPTH_BIAS
-                    ? HeldPortalFrame.capture(common, position, direction, sign, System.nanoTime(), host.width, host.height,
-                        session.terrainCache.rasterWindow())
-                    : null;
+            if (!complete) {
+                liveCoverageGapFrames++;
+                return;
+            }
+            session.establishedLive = true;
             session.lastNativeSections = session.selectedNativeSections;
             session.lastCompleteView = session.view;
             if (session.overworldView) fineOverworldFrames++;
@@ -507,6 +508,12 @@ final class PreviewSession {
         double across = opening.axis() == Direction.Axis.X ? eye.x - corner.getX() : eye.z - corner.getZ();
         double height = eye.y - corner.getY();
         return across >= 0 && across <= opening.width() && height >= 0 && height <= opening.height();
+    }
+
+    static boolean keepLiveOutsideTraversal(PortalOpening opening, Vec3 eye, double signed, float reveal) {
+        // A camera circling the pillar can cross the portal plane without
+        // entering the film volume. Keep that exterior view live.
+        return reveal == 0 && (Math.abs(signed) > PORTAL_FACE + PORTAL_DEPTH_BIAS || !withinOpening(opening, eye));
     }
 
     static List<List<Vector3fc>> maskFaces(PortalOpening opening, Vec3 eye, double signed, double entrySide) {
@@ -695,7 +702,7 @@ final class PreviewSession {
         long lastPropsDrawNanos;
         boolean propFailureLogged;
         Matrix4f lastProjection;
-        HeldPortalFrame heldFrame;
+        boolean establishedLive;
         Plan plan;
 
         Active(ClientLevel level, PortalOpening viewer, PortalOpening destination,
@@ -920,6 +927,15 @@ final class PreviewSession {
                 }
             }
             return true;
+        }
+
+        private List<SectionPos> visibleMissingSections() {
+            if (plan == null || view == null) return List.of();
+            var missing = new ArrayList<SectionPos>();
+            for (SectionPos section : plan.candidates) {
+                if (!resident.containsKey(section) && view.includes(anchor, section, false)) missing.add(section);
+            }
+            return missing;
         }
 
         private boolean hasCompleteNativeAperture() {
@@ -1364,7 +1380,6 @@ final class PreviewSession {
             }
             target = new PreviewTarget(w, h, lighting);
             terrainCache.invalidate();
-            heldFrame = null;
         }
 
         @Override public void close() {

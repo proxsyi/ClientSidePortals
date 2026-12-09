@@ -128,15 +128,16 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         if (interior.get(0).getFirst().z() <= LARGE.corner().getZ() + 0.375
                 || interior.get(1).getFirst().z() >= LARGE.corner().getZ() + 0.625)
             throw new AssertionError("A film plane was offset away from an inside viewer");
-        Vec3 forward = new Vec3(0, 0, 1);
-        var held = HeldPortalFrame.capture(new Matrix4f(), Vec3.ZERO, forward, -1, 1, 800, 600, null);
-        if (held.projectionFrom(new Vec3(0.005, 0, 0), forward, -1, 20_000_001, 800, 600) == null
-                || held.projectionFrom(Vec3.ZERO, forward, 1, 20_000_001, 800, 600) != null
-                || held.projectionFrom(Vec3.ZERO, forward, -1, HeldPortalFrame.MAX_AGE_NS + 2, 800, 600) != null
-                || held.projectionFrom(Vec3.ZERO, forward, -1, 2, 801, 600) != null
-                || held.projectionFrom(new Vec3(0.05, 0, 0), forward, -1, 2, 800, 600) != null
-                || held.projectionFrom(Vec3.ZERO, new Vec3(0.05, 0, 0.998749), -1, 2, 800, 600) != null)
-            throw new AssertionError("A stale, wrong-face, or mismatched held frame could be shown");
+        var volume = new UnreadySections.Box(-1, -1, -1, 10, 10, 10);
+        var near = volume.clipExit(new Vector4f(0, 0, 1, -3));
+        var far = volume.clipExit(new Vector4f(0, 0, -1, 3));
+        if (near == null || near.z0() != 3 || far == null || far.z1() != 3
+                || volume.clipExit(new Vector4f(1, 0, 0, -20)) != null)
+            throw new AssertionError("Missing-section depth cover was not clipped at the linked exit");
+        if (!PreviewSession.keepLiveOutsideTraversal(LARGE, new Vec3(8.2, 82, 2.5), 0, 0)
+                || PreviewSession.keepLiveOutsideTraversal(LARGE, new Vec3(4, 82, 2.5), 0, 0)
+                || PreviewSession.keepLiveOutsideTraversal(LARGE, new Vec3(8.2, 82, 2.8), 0.3, 0.2f))
+            throw new AssertionError("Only an exterior, non-crossing orbit may keep incomplete live coverage");
         verifyInsideSlabNearPlane();
         verifyDiagonalFrameBypass();
         if (!LARGE.contains(LARGE.corner()) || LARGE.contains(LARGE.corner().above(LARGE.height()))

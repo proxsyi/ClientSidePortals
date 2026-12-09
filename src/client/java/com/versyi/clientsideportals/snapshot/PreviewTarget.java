@@ -64,7 +64,7 @@ final class PreviewTarget implements AutoCloseable {
     private float lastGamma = Float.NaN;
 
     // Explicit initialization before the game prepares shader pipelines.
-    static void register() { DetachedSky.register(); }
+    static void register() { DetachedSky.register(); UnreadySections.register(); }
 
     PreviewTarget(int width, int height) {
         this(width, height, null);
