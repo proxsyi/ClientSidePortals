@@ -150,7 +150,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             context.runOnClient(client -> PreviewTiming.startOrRead());
             assertWorldPreview(context, singleplayer.getServer(), fixture.tag(), false);
             String profile = context.computeOnClient(client -> PreviewTiming.startOrRead());
-            if (profile.contains("no samples")) throw new AssertionError("Portal CPU timing did not capture draw, mesh, and overlay");
+            if (profile.contains("no samples"))
+                throw new AssertionError("Portal CPU timing did not capture draw, mesh, and overlay");
             LoggerFactory.getLogger("client_side_portals_test").info(profile);
             assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
             assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag(), false, false);
@@ -158,6 +159,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         try (var rotated = context.worldBuilder().create()) {
             rotated.getConnection().waitForChunksRender();
             assertSurvivalDissolve(context, rotated.getServer(), fixture(true).tag(), true, false);
+            assertRotatedReturn(context, rotated.getServer());
         }
         try (var relinked = context.worldBuilder().create()) {
             relinked.getConnection().waitForChunksRender();
@@ -369,6 +371,38 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     "{} survival portal landed at {} and dissolved its cached scene; retreat did not commit",
                     rotated ? "Rotated" : "Aligned", landing);
         }
+    }
+
+    private static void assertRotatedReturn(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        var portal = new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), Direction.Axis.Z, 2, 3);
+        String inNether = "execute in minecraft:the_nether run ";
+        server.runCommand(inNether + "tp @a 1.5 49 5 -90 -8");
+        context.waitFor(client -> client.player != null && client.player.getX() < 2
+                && PreviewSession.isPreparedFor(client.level, portal), 240);
+        context.waitTicks(310); // Standing outside lets the real survival portal cooldown expire.
+        long completed = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.completedCount());
+        long frozen = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount());
+        server.runCommand(inNether + "tp @a 4.5 49 4.5 -90 0");
+        context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
+        var predicted = context.computeOnClient(PreviewMeshProbe::predictedNetherLanding);
+        context.waitFor(client -> client.level != null && client.player != null
+                && client.level.dimension() == net.minecraft.world.level.Level.OVERWORLD
+                && !(client.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen), 440);
+        var landed = context.computeOnClient(client -> client.player.position());
+        if (predicted == null || !context.computeOnClient(client -> predicted.matches(client.player))
+                || context.computeOnClient(client -> Math.abs(client.player.getYRot())) > 1
+                || landed.distanceToSqr(0.5, 81.0, 2.5) > 9)
+            throw new AssertionError("Reverse rotated arrival mismatch: actual=" + landed + ", predicted=" + predicted);
+        context.waitFor(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.completedCount() == completed + 1, 240);
+        if (context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount()) <= frozen)
+            throw new AssertionError("Reverse rotated return never revealed its real cached overworld route");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Reverse rotated survival portal used its actual captured route and landed at {} with vanilla yaw", landed);
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {
