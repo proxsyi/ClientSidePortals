@@ -97,12 +97,13 @@ sourceSets {
 def snapshotCheck = tasks.register('checkPortalSnapshots', JavaExec) {
     dependsOn tasks.named('snapshotCheckClasses')
     classpath = sourceSets.snapshotCheck.runtimeClasspath
+    workingDir layout.buildDirectory
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(25)
     }
     mainClass = 'com.versyi.clientsideportals.snapshot.SnapshotCheck'
     if (providers.gradleProperty('portalSnapshotDir').isPresent()) {
-        args providers.gradleProperty('portalSnapshotDir').get()
+        args file(providers.gradleProperty('portalSnapshotDir').get()).absolutePath
     }
 }
 tasks.named('check') {
