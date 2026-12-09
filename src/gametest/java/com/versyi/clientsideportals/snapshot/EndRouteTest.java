@@ -173,9 +173,13 @@ public final class EndRouteTest implements FabricClientGameTest {
             AutomaticPreviews.enable(false);
             PreviewSession.stop();
         });
+        // At the closer altitude the center ray is blocked, while a side ray
+        // still sees the surrounding aperture and keeps a real preview active.
+        server.runCommand("tp @a 4.5 83.5 4.5 0 90");
         server.runCommand("setblock 4 81 4 minecraft:white_concrete");
         try {
-            context.waitFor(client -> client.level.getBlockState(blocker).is(Blocks.CONCRETE.white()), 100);
+            context.waitFor(client -> Math.abs(client.player.getY() - 83.5) < 0.1
+                    && client.level.getBlockState(blocker).is(Blocks.CONCRETE.white()), 100);
             context.waitTicks(10);
             int[] foreground = sampleCenter(context);
             long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
@@ -195,9 +199,11 @@ public final class EndRouteTest implements FabricClientGameTest {
             PortalShowcaseCapture.still(context, "iris-end-foreground");
         } finally {
             server.runCommand("setblock 4 81 4 minecraft:air");
+            server.runCommand("tp @a 4.5 89 4.5 0 90");
             context.runOnClient(client -> AutomaticPreviews.enable(true));
         }
-        context.waitFor(client -> client.level.getBlockState(blocker).isAir(), 100);
+        context.waitFor(client -> client.level.getBlockState(blocker).isAir()
+                && client.player.getY() > 88.5, 100);
         context.waitTicks(10);
     }
 
