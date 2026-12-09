@@ -553,7 +553,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         long preparedCamera = context.computeOnClient(client -> PreviewSession.landingFrameCount());
         context.waitFor(client -> client.player != null && !client.player.isCreative()
                 && PreviewSession.isActiveFor(client.level, portal), 240);
-        if (!rotated) assertSurvivalRunThrough(context, server);
+        if (!rotated) {
+            assertTurnBackBeforeCommit(context, server);
+            assertSurvivalRunThrough(context, server);
+        }
 
         // First touch, then step back before vanilla's normal survival charge completes.
         server.runCommand("tp @a 0.5 81 2.5 0 0");
@@ -654,6 +657,27 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Backward input during the post-commit reveal moved the player in the actual destination");
         }
+    }
+
+    private static void assertTurnBackBeforeCommit(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        server.runCommand("fill -2 80 -1 2 80 1 minecraft:stone");
+        server.runCommand("fill -2 80 3 2 80 6 minecraft:stone");
+        long sourceFrames = context.computeOnClient(client -> PreviewSession.sourceSideFrameCount());
+        long prepared = context.computeOnClient(client -> PreviewSession.landingFrameCount());
+        server.runCommand("tp @a 0.5 81 2.78 180 0");
+        context.waitFor(client -> client.player.getZ() > 2.7 && PreviewSession.sourceSideFrameCount() > sourceFrames, 30);
+        long duringTurn = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.waitTicks(3);
+        if (context.computeOnClient(client -> PreviewSession.frameCount()) != duringTurn)
+            throw new AssertionError("The detached destination covered the source view during the turn back");
+        server.runCommand("tp @a 0.5 81 2.17 0 0");
+        context.waitFor(client -> client.player.getZ() < 2.2 && PreviewSession.frameCount() > duringTurn, 30);
+        if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
+                || context.computeOnClient(client -> PreviewSession.landingFrameCount()) != prepared)
+            throw new AssertionError("Turning and reversing crossed dimensions without a server commit");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Turn back mid-step kept the source world visible; reversal restored the original cached side");
     }
 
     private static void assertSurvivalRunThrough(ClientGameTestContext context,

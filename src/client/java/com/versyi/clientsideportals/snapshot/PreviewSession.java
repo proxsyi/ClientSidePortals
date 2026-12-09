@@ -43,6 +43,7 @@ final class PreviewSession {
     private static long dropDraws;
     private static long reusedTerrainFrames;
     private static long candidateChecks;
+    private static long sourceSideFrames;
 
     static void register() {
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
@@ -189,6 +190,7 @@ final class PreviewSession {
     }
 
     static long candidateCheckCount() { return candidateChecks; }
+    static long sourceSideFrameCount() { return sourceSideFrames; }
 
     static void stop() {
         Active previous = active;
@@ -236,6 +238,16 @@ final class PreviewSession {
         double signed = normalZ ? position.z - center.z : position.x - center.x;
         var crossing = session.traversal.sample(signed);
         if (crossing.entrySide() == 0 || crossing.reveal() >= 1 || Math.abs(signed) < 0.045) return;
+        if (signed * crossing.entrySide() < 0) {
+            var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
+            double towardEntry = (normalZ ? direction.z : direction.x) * crossing.entrySide();
+            if (towardEntry > 0.02) {
+                // A player who turns back mid-step is still in the actual source world.
+                // Keep the entry side for reversal, but do not cover that world with cached terrain.
+                sourceSideFrames++;
+                return;
+            }
+        }
 
         // Use a rigid rotation for differing axes, keeping distances and the aperture size intact.
         var mapping = new NetherViewTransform(local, session.destination);
