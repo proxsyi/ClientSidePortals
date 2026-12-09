@@ -55,3 +55,24 @@ opposite-side views, and movement across a coverage boundary. Repeat for
 Vanilla, Sodium, and separately for any explicitly supported Iris contract.
 Keep the feature off unless there is measurable payoff without lost visible
 pixels. A passing Rust geometric oracle cannot substitute for these checks.
+
+## Synthetic section budget
+
+Run `cargo run --release --manifest-path native/Cargo.toml --example host_occlusion_budget`.
+It counts conservatively covered 16-block section bounds in a fixed forward
+grid out to 128 blocks, with half a block of extra bounds margin and two
+section-grid alignments. Only its running time on the synthetic data is
+measured; it does not measure skipped real scene draws, GPU work or FPS.
+
+| Opening | Covered at 4 blocks | At 8 blocks | At 16 blocks |
+| --- | ---: | ---: | ---: |
+| 2×3 | 17–20 | 0–3 | 0 |
+| 8×6 | 304–316 | 68–78 | 10–12 |
+| 21×21 | 586–644 | 523–552 | 230–240 |
+
+The classification pass took about 1–3 µs per synthetic view on the
+development Mac, excluding engine integration. Start live measurement
+with a large, close aperture and compare against an ordinary 2×3 opening
+before adding another pass. The counts are candidates, not guaranteed
+savings: many might be empty, already invisible or submitted to a pass
+whose other consumers still need their geometry.
