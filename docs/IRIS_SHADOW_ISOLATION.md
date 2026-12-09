@@ -58,3 +58,21 @@ The exact runtime bracket in `8dac94c` located the matrix change: the camera pro
 In the follow-up `712415c`, the diagnostic preflight moved to vanilla `LevelRenderer.render` HEAD, inside the pinned Iris bob wrapper and before the light-camera substitution. It compares current exact section membership to the actual submitted list, requires stable generation and scope, and rejects any camera or projection component mismatch with a bitwise comparison, not a tolerance. The exact traces show no changed matrix elements after that later hook. In the full Nether fixture, 30/30 offered strafe permits matched (16 denied); 31/31 offered yaw permits matched (0 denied); no offered motion permits were missed. All 8 offered stationary permits matched across 33 checks. Looking away and disabling preview both denied current permits. The trace covered 3,281 entries, 3,281 restores and 3,281 deferred compositions. Means for the isolated probe were 54.64 µs while strafing, 86.33 µs while turning, and 21.07 µs in the stationary window; they exclude tracing overhead and are not frame times.
 
 This only validates the pinned Iris/Sodium/Nether measurement. It is not permission to remove caster geometry: the independently verified source-quad provenance and isolated indices/backend path are still missing. Normal rendering is not changed, shader status is not generalized to arbitrary packs, and the End is not certified here.
+
+### Measured Sodium staging provenance (not index/draw proof)
+
+The isolated pinned fixture at `56e3ca7` observes source `BlockState` and `BlockPos` inside Sodium's regular model rendering. It associates each native four-vertex append with its owning block, follows the actual slice-copy order in `ChunkBuildBuffers.createMesh`, and checks each observed slice length and the final `BuiltSectionMeshParts` vertex segments. It does not read or write GL buffers. Unsupported versions, unowned slots and modified meshes do not earn a positive removal decision; diagnostics remain disabled outside the development run.
+
+Pinned Sildur Fast / Iris 1.11.7 / Sodium 0.9.2 data:
+
+| Fixture | Final CPU staged quads | Portal | Glass | Unknown | Mixed vertex segments |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Portal with no glass | 96 | 96 | 0 | 0 | 0 |
+| Portal with independent cyan glass in the same section | 128 | 96 | 32 | 0 | 1 |
+| Same section rebuilt with CSP preview disabled | 128 | 96 | 32 | 0 | 1 |
+
+In each glass case the native staging order starts with glass quad ordinals `[0,8)`, portal `[8,16)`, glass `[16,18)`, portal `[18,26)`, and continues interleaving. The glass counts, ordered ranges and Sildur floor footprints are identical with or without the preview. This directly rules out trimming a whole vertex segment to remove the stock portal caster. These ordinals refer to final CPU vertex staging, not the order of a sorted local index stream or a submitted draw range.
+
+For the split path, the pinned Sodium sources have two explicit seams. `FullTQuad.splittingCopy(parent)` creates a child from exactly one source quad, so an independently tracked origin can be deliberately propagated there. `FullTQuad.writeToBuffer` rewrites the actual slot via `writeExternal(..., quadCountToVertexCount(writeToIndex), ...)` after copying the original slices in `createModifiedTranslucentMesh`; skipped, reused, conflicting or untraceable write slots must stay unknown. Link the ownership sidecar to both the same mesh publication and the section/sorter generation before interpreting a local index stream. The sorter and renderer may still use shared indices or locally generated indices, and regular versus shadow batches differ in Iris. No stage may infer final indexed ownership from a quad's position, texture, color, section membership, or coincident offset.
+
+Independent arrival warning: the pinned post-bob log additionally contained Iris messages for missing `snapshot_sky` and `snapshot_solid` entries in its override list. Passing the shadow/provenance fixtures does not establish seamless arrival rendering or general Iris stability.

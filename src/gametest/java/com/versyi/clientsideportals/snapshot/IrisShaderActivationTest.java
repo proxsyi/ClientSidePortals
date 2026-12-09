@@ -225,18 +225,30 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         });
         try {
             context.waitTicks(12);
+            if (SodiumQuadTrace.enabled()) {
+                SodiumQuadTrace.phase(SodiumQuadTrace.Phase.NO_GLASS);
+                server.runCommand("setblock 12 85 7 minecraft:stone");
+                verifyQuadProvenance(context, SodiumQuadTrace.Phase.NO_GLASS, false);
+                SodiumQuadTrace.phase(SodiumQuadTrace.Phase.SAME_SECTION);
+            }
             FloorShadow noGlass = floorShadow(context);
             // Stained glass shares the portal's source section but not its opening.
             var glass = new BlockPos(9, 81, 2);
             server.runCommand("fill 9 81 2 10 86 2 minecraft:cyan_stained_glass");
             context.waitFor(client -> client.level.getBlockState(glass).is(Blocks.STAINED_GLASS.cyan()), 100);
             context.waitTicks(24);
+            if (SodiumQuadTrace.enabled()) verifyQuadProvenance(context, SodiumQuadTrace.Phase.SAME_SECTION, true);
             FloorShadow preview = floorShadow(context);
             PortalShowcaseCapture.still(context, "sildur-floor-preview");
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
+            if (SodiumQuadTrace.enabled()) {
+                SodiumQuadTrace.phase(SodiumQuadTrace.Phase.STOCK_ONLY);
+                server.runCommand("setblock 12 85 7 minecraft:air");
+                verifyQuadProvenance(context, SodiumQuadTrace.Phase.STOCK_ONLY, true);
+            }
             context.waitTicks(16);
             FloorShadow stock = floorShadow(context);
             PortalShowcaseCapture.still(context, "sildur-floor-stock");
@@ -255,7 +267,9 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                     || shadowOff.cyan() > stock.cyan() * 0.2)
                 throw new AssertionError("Control did not isolate independent stained-glass shadows");
         } finally {
+            SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
             server.runCommand("fill 9 81 2 10 86 2 minecraft:air");
+            if (SodiumQuadTrace.enabled()) server.runCommand("setblock 12 85 7 minecraft:air");
             setSildurColoredShadows(context, true);
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(true);
@@ -266,6 +280,18 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         // composition before handing back to the ordinary outline fixture.
         context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
                 && PreviewSession.hidePortalOutline(opening.corner()), 240);
+    }
+
+    private static void verifyQuadProvenance(ClientGameTestContext context, SodiumQuadTrace.Phase phase,
+                                             boolean needsGlass) {
+        context.waitFor(client -> {
+            var sample = SodiumQuadTrace.sample(phase);
+            return sample != null && (needsGlass ? sample.glass() > 0 : sample.glass() == 0);
+        }, 180);
+        var sample = SodiumQuadTrace.sample(phase);
+        if (sample.portal() != 96 || (needsGlass && sample.glass() <= 0))
+            throw new AssertionError("Incorrect attributed geometry in " + phase + ": " + sample);
+        LoggerFactory.getLogger("client_side_portals_test").info("Sodium staged quad provenance {}: {}", phase, sample);
     }
 
     private static void setSildurColoredShadows(ClientGameTestContext context, boolean enabled) {

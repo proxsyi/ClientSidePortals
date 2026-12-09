@@ -3,6 +3,7 @@
   "package": "com.versyi.clientsideportals.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": ["ClientRespawnMixin", "LevelLoadingScreenMixin", "PlayerChunkReadyMixin", "SectionBlockUpdatePosition", "HudPortalCueMixin",
-    "PreviewBlockSpriteMixin", "PreviewFluidSpriteMixin", "HostProjectionMixin", "IrisShadowMatrixTraceMixin", "LevelRendererIrisPreflightMixin", "NativeSkyDraw", "LocalPortalCommitMixin"],
+    "PreviewBlockSpriteMixin", "PreviewFluidSpriteMixin", "HostProjectionMixin", "IrisShadowMatrixTraceMixin", "LevelRendererIrisPreflightMixin", "SodiumProvenanceBlockMixin", "SodiumProvenanceSliceMixin", "SodiumProvenancePartsMixin",
+    "SodiumProvenanceCopyMixin", "NativeSkyDraw", "LocalPortalCommitMixin"],
   "injectors": {"defaultRequire": 1}
 }
