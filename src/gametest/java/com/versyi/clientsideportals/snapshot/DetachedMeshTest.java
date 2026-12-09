@@ -315,6 +315,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.frozenCoverFrameCount());
         long rejected = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.rejectedArrivalCount());
+        long preparedCamera = context.computeOnClient(client -> PreviewSession.landingFrameCount());
         context.waitFor(client -> client.player != null && !client.player.isCreative()
                 && PreviewSession.isActiveFor(client.level, portal), 240);
 
@@ -326,7 +327,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         context.waitTicks(12);
         if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
                 || context.computeOnClient(client ->
-                        com.versyi.clientsideportals.transition.PortalTransitions.completedCount()) != completed) {
+                        com.versyi.clientsideportals.transition.PortalTransitions.completedCount()) != completed
+                || context.computeOnClient(client -> PreviewSession.landingFrameCount()) != preparedCamera) {
             throw new AssertionError("Backing away must not commit the visual crossing");
         }
 
@@ -350,6 +352,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount()) <= revealed) {
             throw new AssertionError("Prepared survival crossing never displayed the dissolve");
         }
+        if (context.computeOnClient(client -> PreviewSession.landingFrameCount()) != preparedCamera + 1)
+            throw new AssertionError("Committed crossing did not render its predicted landing camera");
         long colorFrames = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount());
         if (relinked) {
@@ -385,6 +389,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.completedCount());
         long frozen = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount());
+        long preparedCamera = context.computeOnClient(client -> PreviewSession.landingFrameCount());
         server.runCommand(inNether + "tp @a 4.5 49 4.5 -90 0");
         context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
         var predicted = context.computeOnClient(PreviewMeshProbe::predictedNetherLanding);
@@ -399,8 +404,9 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         context.waitFor(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.completedCount() == completed + 1, 240);
         if (context.computeOnClient(client ->
-                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount()) <= frozen)
-            throw new AssertionError("Reverse rotated return never revealed its real cached overworld route");
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount()) <= frozen
+                || context.computeOnClient(client -> PreviewSession.landingFrameCount()) != preparedCamera + 1)
+            throw new AssertionError("Reverse rotated return never rendered and revealed its real cached route");
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Reverse rotated survival portal used its actual captured route and landed at {} with vanilla yaw", landed);
     }

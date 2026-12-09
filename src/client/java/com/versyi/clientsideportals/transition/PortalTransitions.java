@@ -12,11 +12,13 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.resources.Identifier;
+import net.minecraft.network.chat.Component;
 
 /** Developer-only visual cover. It observes the teleport; it never drives or delays it. */
 public final class PortalTransitions {
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
+    private static final long LOADING_TEXT_NS = 1_000_000_000L;
     private static final int PIXELS_X = 26;
     private static final int PIXELS_Y = 15;
 
@@ -93,6 +95,9 @@ public final class PortalTransitions {
                 || System.nanoTime() - state.committed > TIMEOUT_NS) return false;
         int[] confirmedColors = state.confirmed && !state.rejectPreview ? state.pixels : null;
         pixels(graphics, 0, confirmedColors);
+        if (System.nanoTime() - state.committed >= LOADING_TEXT_NS)
+            graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
+                    graphics.guiWidth() / 2, graphics.guiHeight() / 2, 0xffffffff);
         if (confirmedColors != null) frozenCoverFrames++;
         coverFrames++;
         return true;

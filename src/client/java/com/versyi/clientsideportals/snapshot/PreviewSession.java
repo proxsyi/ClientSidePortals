@@ -38,6 +38,7 @@ final class PreviewSession {
     private static Active active;
     private static long frames;
     private static long endFrames;
+    private static long landingFrames;
 
     static void register() {
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
@@ -129,11 +130,36 @@ final class PreviewSession {
                 ? NetherLanding.from(client.player, current.viewer, current.destination) : null;
     }
 
-    static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(ClientLevel level) {
+    static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
         Active current = active;
-        return current != null && current.level == level && current.viewer != null && current.target != null
-                ? current.target.target() : null;
+        if (current == null || current.level != client.level || current.viewer == null || current.target == null
+                || current.lastProjection == null || landing == null || client.player == null
+                || !client.options.getCameraType().isFirstPerson()) return null;
+        // The aperture camera preserves its geometric projection. Vanilla's committed camera is
+        // different on some rotated links, so render a separate view for the handoff instead.
+        Vec3 eye = landing.position().add(0, client.player.getEyeHeight(), 0)
+                .subtract(new Vec3(current.anchor.x() * 16.0, current.anchor.y() * 16.0, current.anchor.z() * 16.0));
+        Vec3 direction = Vec3.directionFromRotation(landing.pitch(), landing.yaw());
+        Vec3 up = Vec3.directionFromRotation(landing.pitch() - 90, landing.yaw());
+        Vec3 look = eye.add(direction);
+        var clip = new Matrix4f(current.lastProjection)
+                .lookAt((float) eye.x, (float) eye.y, (float) eye.z, (float) look.x, (float) look.y, (float) look.z,
+                        (float) up.x, (float) up.y, (float) up.z);
+        var layers = current.select(clip, ApertureSectionCull.fromMask(clip, List.of()));
+        if (layers.isEmpty()) return null;
+        try {
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            current.target.drawUploaded(client, encoder, layers, clip, new Vector4f(0, 0, 0, 1), eye);
+            encoder.submit();
+            landingFrames++;
+            return current.target.target();
+        } catch (RuntimeException failure) {
+            LoggerFactory.getLogger("client_side_portals").debug("Could not draw the committed portal camera", failure);
+            return null;
+        }
     }
+
+    static long landingFrameCount() { return landingFrames; }
 
     static int meshedSectionCount() {
         return active == null ? 0 : active.resident.size();
@@ -223,6 +249,8 @@ final class PreviewSession {
             PreviewTiming.draw(start);
             PortalPixelSwirl.draw(Minecraft.getInstance(), host, common, local, position, surfaceBias, sign,
                     crossing.reveal());
+            if (session.lastProjection == null) session.lastProjection = new Matrix4f();
+            session.lastProjection.set(camera.projectionMatrix);
             frames++;
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("Preview prototype disabled after render error", failure);
@@ -320,6 +348,7 @@ final class PreviewSession {
         final ApertureTraversal traversal = new ApertureTraversal();
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
+        Matrix4f lastProjection;
         Plan plan;
 
         Active(ClientLevel level, PortalOpening viewer, PortalOpening destination,

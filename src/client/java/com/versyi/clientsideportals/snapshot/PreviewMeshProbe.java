@@ -44,8 +44,8 @@ public final class PreviewMeshProbe {
         return PreviewSession.predictedNetherLanding(client);
     }
 
-    public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client) {
-        return PreviewSession.preparedNetherFrame(client.level);
+    public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
+        return PreviewSession.preparedNetherFrame(client, landing);
     }
 
     public static void register() {
