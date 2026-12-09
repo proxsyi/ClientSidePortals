@@ -245,10 +245,10 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             session.target.drawUploaded(Minecraft.getInstance(), encoder, layers, clip, plane, localEye);
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
+            boolean decorated = PortalPixelSwirl.draw(Minecraft.getInstance(), encoder, host, common, local, position,
+                    surfaceBias, sign, crossing.reveal());
             encoder.submit();
-            PreviewTiming.draw(start);
-            PortalPixelSwirl.draw(Minecraft.getInstance(), host, common, local, position, surfaceBias, sign,
-                    crossing.reveal());
+            PreviewTiming.draw(start, decorated);
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             session.lastProjection.set(camera.projectionMatrix);
             frames++;
@@ -289,7 +289,7 @@ final class PreviewSession {
             encoder.submit();
             frames++;
             endFrames++;
-            PreviewTiming.draw(start);
+            PreviewTiming.draw(start, false);
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("End preview disabled after render error", failure);
             stop();

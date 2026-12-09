@@ -8,6 +8,7 @@ final class PreviewTiming {
     private static final int WINDOW = 256;
     private static final PreviewTiming TIMER = new PreviewTiming();
     private final Samples draw = new Samples();
+    private final Samples decoratedDraw = new Samples();
     private final Samples compile = new Samples();
     private final Samples effect = new Samples();
     private boolean enabled;
@@ -18,21 +19,22 @@ final class PreviewTiming {
         return TIMER.enabled ? System.nanoTime() : 0;
     }
 
-    static void draw(long start) { TIMER.draw.add(start); }
+    static void draw(long start, boolean decorated) { (decorated ? TIMER.decoratedDraw : TIMER.draw).add(start); }
     static void section(long start) { TIMER.compile.add(start); }
     static void effect(long start) { TIMER.effect.add(start); }
 
     static String startOrRead() {
         if (!TIMER.enabled) {
             TIMER.draw.clear();
+            TIMER.decoratedDraw.clear();
             TIMER.compile.clear();
             TIMER.effect.clear();
             TIMER.enabled = true;
             return "Collecting portal CPU timings. Run the command again to read and stop.";
         }
         TIMER.enabled = false;
-        return "Portal CPU only — draw " + TIMER.draw.report() + ", section " + TIMER.compile.report()
-                + ", pixel overlay " + TIMER.effect.report();
+        return "Portal CPU only — plain draw " + TIMER.draw.report() + ", draw with overlay " + TIMER.decoratedDraw.report()
+                + ", section " + TIMER.compile.report() + ", overlay recording " + TIMER.effect.report();
     }
 
     private static final class Samples {

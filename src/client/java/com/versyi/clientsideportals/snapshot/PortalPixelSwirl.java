@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
@@ -57,18 +58,17 @@ final class PortalPixelSwirl {
     static boolean toggle() { return enabled = !enabled; }
     static long drawCount() { return drawCount; }
 
-    static void draw(Minecraft client, RenderTarget host, Matrix4f projection, PortalOpening opening,
-                     Vec3 eye, double surfaceBias, double side, float reveal) {
+    static boolean draw(Minecraft client, CommandEncoder encoder, RenderTarget host, Matrix4f projection,
+                        PortalOpening opening, Vec3 eye, double surfaceBias, double side, float reveal) {
         if (!enabled || reveal >= 1 || !(client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS)
-                instanceof TextureAtlas atlas)) return;
+                instanceof TextureAtlas atlas)) return false;
         long start = PreviewTiming.start();
         var sprite = atlas.getSprite(SPRITE);
-        if (sprite == atlas.missingSprite()) return;
+        if (sprite == atlas.missingSprite()) return false;
         var p = opening.corner();
         boolean normalZ = opening.axis() == Direction.Axis.X;
         int perUnit = Math.min(12, Math.max(1, 32 / Math.max(opening.width(), opening.height())));
         int across = opening.width() * perUnit, up = opening.height() * perUnit;
-        var encoder = RenderSystem.getDevice().createCommandEncoder();
         var heap = encoder.transientMemory();
         GpuBufferSlice cube;
         GpuBufferSlice uniforms;
@@ -105,8 +105,8 @@ final class PortalPixelSwirl {
             pass.setVertexBuffer(0, cube);
             pass.draw(TRIANGLES.length, across * up, 0, 0);
         }
-        encoder.submit();
         drawCount++;
         PreviewTiming.effect(start);
+        return true;
     }
 }
