@@ -1,0 +1,51 @@
+package com.versyi.clientsideportals.snapshot;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+
+import java.util.Arrays;
+import java.util.Locale;
+
+/** Measures wall-clock time between finished world renders; includes pacing and GPU waits. */
+@SuppressWarnings("UnstableApiUsage")
+final class FramePacing {
+    private static FramePacing active;
+    private static boolean registered;
+    private final long[] intervals = new long[80];
+    private int count;
+    private long last;
+
+    static String measure(ClientGameTestContext context) {
+        var sample = new FramePacing();
+        context.runOnClient(client -> {
+            if (!registered) {
+                LevelRenderEvents.END_MAIN.register(render -> {
+                    if (active != null) active.completed();
+                });
+                registered = true;
+            }
+            active = sample;
+        });
+        try {
+            context.waitFor(client -> sample.count == sample.intervals.length, 200);
+            return context.computeOnClient(client -> sample.report());
+        } finally {
+            context.runOnClient(client -> active = null);
+        }
+    }
+
+    private void completed() {
+        if (count >= intervals.length) return;
+        long now = System.nanoTime();
+        if (last != 0) intervals[count++] = now - last;
+        last = now;
+    }
+
+    private String report() {
+        long[] sorted = intervals.clone();
+        Arrays.sort(sorted);
+        return String.format(Locale.ROOT, "%d frame intervals, median %.2f ms, p95 %.2f ms",
+                sorted.length, sorted[sorted.length / 2] / 1_000_000.0,
+                sorted[(int) Math.ceil(sorted.length * 0.95) - 1] / 1_000_000.0);
+    }
+}

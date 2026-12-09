@@ -326,6 +326,22 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         assertBothOpeningsInView(context, left, right);
         if (context.computeOnClient(client -> PreviewSession.isActiveFor(client.level, left)))
             throw new AssertionError("Changed focus without releasing the first preview slot");
+        // Compare the very same stationary view, with both apertures in frame.
+        context.waitTicks(10);
+        String withPreview = FramePacing.measure(context);
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        String withoutPreview;
+        try {
+            context.waitTicks(10);
+            withoutPreview = FramePacing.measure(context);
+        } finally {
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Two-portal fixture wall timing: with one preview [{}]; without previews [{}]", withPreview, withoutPreview);
         server.runCommand("setblock 0 81 2 minecraft:air");
         server.runCommand("setblock 4 81 2 minecraft:air");
         context.waitFor(client -> !PreviewSession.isActiveFor(client.level, right), 80);
