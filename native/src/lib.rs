@@ -2,4 +2,5 @@
 
 pub mod transform;
 
+pub mod end_opening;
 pub mod visibility;
