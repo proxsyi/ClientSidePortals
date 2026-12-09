@@ -17,6 +17,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.NetherPortalBlock;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -41,6 +42,7 @@ final class PreviewSession {
     private static long landingFrames;
     private static long dropDraws;
     private static long reusedTerrainFrames;
+    private static long candidateChecks;
 
     static void register() {
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
@@ -149,7 +151,8 @@ final class PreviewSession {
         var clip = new Matrix4f(current.lastProjection)
                 .lookAt((float) eye.x, (float) eye.y, (float) eye.z, (float) look.x, (float) look.y, (float) look.z,
                         (float) up.x, (float) up.y, (float) up.z);
-        var layers = current.select(clip, ApertureSectionCull.fromMask(clip, List.of()));
+        var layers = current.select(clip, ApertureSectionCull.fromMask(clip, List.of()),
+                eye, client.options.getEffectiveRenderDistance());
         if (layers.isEmpty()) return null;
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -180,6 +183,12 @@ final class PreviewSession {
     static int meshedSectionCount() {
         return active == null ? 0 : active.resident.size();
     }
+
+    static boolean isSectionResident(SectionPos section) {
+        return active != null && active.resident.containsKey(section);
+    }
+
+    static long candidateCheckCount() { return candidateChecks; }
 
     static void stop() {
         Active previous = active;
@@ -255,7 +264,8 @@ final class PreviewSession {
         }
         long start = PreviewTiming.start();
         try {
-            var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon));
+            var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon),
+                    localEye, Minecraft.getInstance().options.getEffectiveRenderDistance());
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -296,7 +306,8 @@ final class PreviewSession {
         long start = PreviewTiming.start();
         try {
             var points = quads.stream().flatMap(List::stream).toList();
-            var layers = session.select(target, ApertureSectionCull.fromMask(source, points));
+            var layers = session.select(target, ApertureSectionCull.fromMask(source, points), destinationEye,
+                    Minecraft.getInstance().options.getEffectiveRenderDistance());
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -336,9 +347,15 @@ final class PreviewSession {
     private record Plan(List<SectionPos> candidates, SectionCompiler compiler, DetachedSectionRegion region,
                         SectionBufferBuilderPack buffers) {}
 
-    private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds) {
+    private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance) {
+        boolean sameView(Matrix4f otherClip, ApertureSectionCull.Bounds otherBounds, int x, int z, int radius) {
+            return chunkX == x && chunkZ == z && distance == radius && bounds.equals(otherBounds)
+                    && clip.equals(otherClip);
+        }
+
         boolean includes(SectionPos anchor, SectionPos section) {
-            return ApertureSectionCull.intersects(clip, bounds, (section.x() - anchor.x()) * 16f,
+            return ChunkTrackingView.isInViewDistance(chunkX, chunkZ, distance, section.x(), section.z())
+                    && ApertureSectionCull.intersects(clip, bounds, (section.x() - anchor.x()) * 16f,
                     (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f);
         }
     }
@@ -362,6 +379,9 @@ final class PreviewSession {
         Selection view;
         int ticksWithoutView;
         int nextCandidate;
+        int scannedWithoutCandidate;
+        List<PreviewTarget.Layer> visible = List.of();
+        boolean geometryChanged;
         final ApertureTraversal traversal = new ApertureTraversal();
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
@@ -407,19 +427,29 @@ final class PreviewSession {
                 }
                 resident.put(section, new Resident(buffers, layers, bytes));
                 residentBytes += bytes;
+                geometryChanged = true;
             } catch (RuntimeException e) {
                 buffers.forEach(GpuBuffer::close);
                 throw e;
             }
         }
 
-        List<PreviewTarget.Layer> select(Matrix4f clip, ApertureSectionCull.Bounds bounds) {
-            view = new Selection(clip, bounds);
+        List<PreviewTarget.Layer> select(Matrix4f clip, ApertureSectionCull.Bounds bounds, Vec3 eye, int dist) {
+            int x = anchor.x() + SectionPos.posToSectionCoord(eye.x);
+            int z = anchor.z() + SectionPos.posToSectionCoord(eye.z);
+            boolean changed = view == null || !view.sameView(clip, bounds, x, z, dist);
             ticksWithoutView = 0;
-            var visible = new ArrayList<PreviewTarget.Layer>();
-            for (var entry : resident.entrySet()) {
-                if (view.includes(anchor, entry.getKey())) visible.addAll(entry.getValue().layers);
+            if (!changed && !geometryChanged) return visible;
+            if (changed) {
+                view = new Selection(clip, bounds, x, z, dist);
+                scannedWithoutCandidate = 0;
             }
+            var selected = new ArrayList<PreviewTarget.Layer>();
+            for (var entry : resident.entrySet()) {
+                if (view.includes(anchor, entry.getKey())) selected.addAll(entry.getValue().layers);
+            }
+            visible = List.copyOf(selected);
+            geometryChanged = false;
             return visible;
         }
 
@@ -438,13 +468,17 @@ final class PreviewSession {
                 }
                 if (evict == null) return; // Prefer the already-visible sections over an unstable eviction loop.
             }
-            // Rotate the search to avoid repeatedly retesting an entire large capture at the camera edge.
+            // Cap work per tick and stop rescanning a settled pane until the view or distance changes.
+            // A moved camera restarts coverage without losing the rolling cursor.
             SectionPos candidate = null;
-            for (int n = 0, total = work.candidates.size(); n < Math.min(total, 4096); n++) {
+            int total = work.candidates.size();
+            for (int n = 0; n < 4096 && scannedWithoutCandidate < total; n++, scannedWithoutCandidate++) {
                 if (nextCandidate >= total) nextCandidate = 0;
                 SectionPos section = work.candidates.get(nextCandidate++);
+                candidateChecks++;
                 if (!resident.containsKey(section) && selection.includes(anchor, section)) {
                     candidate = section;
+                    scannedWithoutCandidate = 0;
                     break;
                 }
             }
@@ -452,6 +486,7 @@ final class PreviewSession {
             if (evict != null) {
                 Resident old = resident.remove(evict);
                 residentBytes -= old.bytes;
+                geometryChanged = true;
                 RenderSystem.queueFencedTask(old::close);
             }
             long start = PreviewTiming.start();

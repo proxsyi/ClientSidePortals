@@ -6,6 +6,8 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -228,6 +230,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(profile);
             assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
             assertVisiblePortalBudget(context, singleplayer.getServer(), fixture.tag());
+            assertBroadDistanceBudget(context, singleplayer.getServer(), fixture.tag());
             assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag(), false, false);
         }
         try (var rotated = context.worldBuilder().create()) {
@@ -407,6 +410,79 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         context.waitFor(client -> !PreviewSession.isActiveFor(client.level, right), 80);
         LoggerFactory.getLogger("client_side_portals_test")
                 .info("Two visible lit portals traded the single preview slot without exceeding its budget");
+    }
+
+    private static void assertBroadDistanceBudget(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, CompoundTag encoded) {
+        var tag = encoded.copy();
+        var sections = tag.getListOrEmpty("sections");
+        var base = sections.getCompoundOrEmpty(1);
+        var columns = new java.util.ArrayList<Long>();
+        for (long key : tag.getLongArray("loadedColumns").orElseThrow()) columns.add(key);
+        for (int z = 2; z <= 20; z++) {
+            for (int x = -16; x <= 16; x++) {
+                var part = base.copy();
+                part.putInt("x", x);
+                part.putInt("z", z);
+                sections.add(part);
+                columns.add(ChunkPos.pack(x, z));
+            }
+        }
+        tag.putLongArray("loadedColumns", columns.stream().mapToLong(Long::longValue).toArray());
+        var portal = viewerOpening();
+        try {
+            var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                    .resolve("client-side-portals"));
+            NbtIo.writeCompressed(tag, NetherSnapshots.fileFor(cache, portal));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        int priorDistance = context.computeOnClient(client -> client.options.renderDistance().get());
+        try {
+            context.runOnClient(client -> {
+                PreviewSession.stop();
+                client.options.renderDistance().set(2);
+            });
+            server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
+            server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
+            server.runCommand("setblock 0 81 2 minecraft:fire");
+            server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+            context.waitFor(client -> PreviewSession.isPreparedFor(client.level, portal)
+                    && PreviewSession.meshedSectionCount() >= 2, 240);
+            var far = SectionPos.of(0, 3, 4);
+            context.waitTicks(30);
+            if (context.computeOnClient(client -> PreviewSession.isSectionResident(far)))
+                throw new AssertionError("A distant section was meshed despite a two-chunk view distance");
+            long before = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+            context.waitTicks(15);
+            long after = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+            if (before != after) throw new AssertionError("Stationary view kept searching settled snapshot sections");
+            context.runOnClient(client -> client.options.renderDistance().set(8));
+            context.waitFor(client -> client.options.getEffectiveRenderDistance() == 8
+                    && PreviewSession.isSectionResident(far), 240);
+            int count = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+            if (count > 96 || count >= sections.size())
+                throw new AssertionError("Broader view escaped the bounded resident selection: " + count);
+            context.waitTicks(45);
+            int settled = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+            var enabled = FramePacing.measure(context);
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
+            context.waitTicks(7);
+            var disabled = FramePacing.measure(context);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Broad fixture streamed {} / {} sections, stopped settled scans, and honored distance 2→8; preview [{}], off [{}]",
+                    settled, sections.size(), enabled, disabled);
+        } finally {
+            context.runOnClient(client -> {
+                client.options.renderDistance().set(priorDistance);
+                AutomaticPreviews.enable(true);
+                PreviewSession.stop();
+            });
+            server.runCommand("setblock 0 81 2 minecraft:air");
+        }
     }
 
     private static void assertBothOpeningsInView(ClientGameTestContext context, PortalOpening left, PortalOpening right) {
