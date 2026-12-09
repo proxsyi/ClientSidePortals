@@ -110,21 +110,32 @@ final class PreviewTarget implements AutoCloseable {
         if (opaqueIndices != 0) sequential.getBuffer(opaqueIndices);
         var draws = new java.util.ArrayList<Draw>(layers.size());
         int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
-        for (Layer layer : order) {
-            GpuBufferSlice sorted = null;
-            if (layer.sort != null) {
-                try (var indices = heap.allocateGpuMapped(layer.indices() * layer.sort.indexType().bytes, 4, GpuBuffer.USAGE_INDEX)) {
-                    layer.sort.writeSortedIndexBuffer(indices.data(), VertexSorting.byDistance((float) eye.x - layer.x,
-                            (float) eye.y - layer.y, (float) eye.z - layer.z));
-                    sorted = indices.slice();
-                }
+        int stride = (80 + alignment - 1) / alignment * alignment;
+        // Finish index mappings before opening the shared uniform allocation.
+        var indexSlices = new GpuBufferSlice[order.size()];
+        for (int i = 0; i < order.size(); i++) {
+            Layer layer = order.get(i);
+            if (layer.sort == null) continue;
+            try (var indices = heap.allocateGpuMapped(layer.indices() * layer.sort.indexType().bytes, 4, GpuBuffer.USAGE_INDEX)) {
+                layer.sort.writeSortedIndexBuffer(indices.data(), VertexSorting.byDistance((float) eye.x - layer.x,
+                        (float) eye.y - layer.y, (float) eye.z - layer.z));
+                indexSlices[i] = indices.slice();
             }
-            try (var uniforms = heap.allocateGpuMapped(80, alignment, GpuBuffer.USAGE_UNIFORM)) {
-                new Matrix4f(clip).translate(layer.x(), layer.y(), layer.z()).get(0, uniforms.data());
-                var shiftedPlane = new Vector4f(exitPlane);
-                shiftedPlane.w += exitPlane.x * layer.x() + exitPlane.y * layer.y() + exitPlane.z * layer.z();
-                shiftedPlane.get(64, uniforms.data());
-                draws.add(new Draw(layer, uniforms.slice(), sorted));
+        }
+        if (!order.isEmpty()) {
+            try (var uniforms = heap.allocateGpuMapped((long) stride * (order.size() - 1) + 80, alignment,
+                    GpuBuffer.USAGE_UNIFORM)) {
+                var transform = new Matrix4f();
+                var shiftedPlane = new Vector4f();
+                for (int i = 0; i < order.size(); i++) {
+                    Layer layer = order.get(i);
+                    int offset = i * stride;
+                    transform.set(clip).translate(layer.x(), layer.y(), layer.z()).get(offset, uniforms.data());
+                    shiftedPlane.set(exitPlane);
+                    shiftedPlane.w += exitPlane.x * layer.x() + exitPlane.y * layer.y() + exitPlane.z * layer.z();
+                    shiftedPlane.get(offset + 64, uniforms.data());
+                    draws.add(new Draw(layer, uniforms.slice().slice(offset, 80), indexSlices[i]));
+                }
             }
         }
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
