@@ -145,6 +145,10 @@ tasks.named('runClientGameTest', JavaExec) {
     if (irisSmoke) {
         systemProperty 'clientSidePortals.requireIrisShader', 'true'
         systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
+        if (providers.gradleProperty('portalIrisShadowPreflight').isPresent())
+            systemProperty 'clientSidePortals.measureIrisShadowPreflight', 'true'
+        if (providers.gradleProperty('portalIrisNetherFixtureOnly').isPresent())
+            systemProperty 'clientSidePortals.irisNetherFixtureOnly', 'true'
         if (providers.gradleProperty('portalIrisShadowDiagnostic').isPresent())
             systemProperty 'clientSidePortals.irisShadowDiagnostic', 'true'
     }

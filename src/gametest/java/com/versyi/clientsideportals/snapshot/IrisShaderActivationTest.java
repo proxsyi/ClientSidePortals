@@ -104,6 +104,115 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         });
     }
 
+    static void verifyShadowPreflight(ClientGameTestContext context, TestServerContext server,
+                                      PortalOpening opening) {
+        if (!Boolean.getBoolean("clientSidePortals.measureIrisShadowPreflight")) return;
+        var duringShadow = new java.util.concurrent.atomic.AtomicLong();
+        context.runOnClient(client -> {
+            try {
+                var api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+                var callback = Class.forName("net.irisshaders.iris.api.v0.IrisShadowRenderCallback");
+                Object observer = java.lang.reflect.Proxy.newProxyInstance(callback.getClassLoader(),
+                        new Class<?>[]{callback}, (proxy, method, arguments) -> {
+                            if ("renderShadow".equals(method.getName()) && IrisRenderBridge.hasPendingShadowPermit())
+                                duringShadow.incrementAndGet();
+                            return null;
+                        });
+                api.getMethod("registerShadowRenderCallback", callback).invoke(
+                        api.getMethod("getInstance").invoke(null), observer);
+            } catch (ReflectiveOperationException | LinkageError failure) {
+                throw new AssertionError("Iris shadow observation unavailable", failure);
+            }
+        });
+        var initial = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        context.waitFor(client -> IrisRenderBridge.preflightCounts().matched() >= initial.matched() + 8, 260);
+        var steady = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        long checked = steady.offered() - initial.offered();
+        long matched = steady.matched() - initial.matched();
+        if (duringShadow.get() < 8 || checked != matched || steady.missed() != initial.missed())
+            throw new AssertionError("A steady preflight diverged from actual composition: "
+                    + checked + " offered, " + matched + " matched, " + duringShadow.get() + " seen by Iris");
+        var failures = verifyMovingPreflight(context, server, opening);
+        server.runCommand("tp @a 4.0 82 -6.0 180 -6");
+        context.waitFor(client -> Math.abs(client.player.getYRot()) > 175, 100);
+        var away = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        context.waitTicks(12);
+        var afterAway = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+        if (afterAway.offered() != away.offered() || afterAway.denied() <= away.denied())
+            throw new AssertionError("Shadow preflight did not fail open after turning away");
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        try {
+            server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+            context.waitFor(client -> Math.abs(client.player.getYRot()) < 1, 100);
+            var noPreview = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+            context.waitTicks(12);
+            var stock = context.computeOnClient(client -> IrisRenderBridge.preflightCounts());
+            if (stock.offered() != noPreview.offered() || stock.denied() <= noPreview.denied())
+                throw new AssertionError("Shadow preflight did not fail open without a preview");
+        } finally {
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+        }
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
+                && PreviewSession.hidePortalOutline(opening.corner()), 240);
+        long attempts = checked + steady.denied() - initial.denied();
+        long meanNanos = (steady.probeNanos() - initial.probeNanos()) / Math.max(1, attempts);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Iris shadow preflight (observation only): {} matched from {} stationary permits; actual shadow observed {}; "
+                        + "turned-away and no-preview frames denied; stationary mean check {} ns over {} attempts",
+                matched, checked, duringShadow.get(), meanNanos, attempts);
+        long[] traces = context.computeOnClient(client -> IrisRenderBridge.traceCounts());
+        LoggerFactory.getLogger("client_side_portals_test").info("Iris matrix trace bracket: {} entries, {} restores, {} compositions",
+                traces[0], traces[1], traces[2]);
+        if (traces[0] < 8 || traces[0] != traces[1] || traces[2] < 8)
+            throw new AssertionError("Missing runtime Iris shadow entry/restore trace bracket");
+        if (!failures.isEmpty()) throw new AssertionError(String.join("; ", failures));
+    }
+
+    private static java.util.List<String> verifyMovingPreflight(ClientGameTestContext context, TestServerContext server,
+                                              PortalOpening opening) {
+        var failures = new java.util.ArrayList<String>();
+        var input = context.getInput();
+        var beforeStrafe = context.computeOnClient(client -> IrisRenderBridge.motionCounts());
+        var initialX = context.computeOnClient(client -> client.player.getX());
+        var strafeFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+        input.holdKeyFor(options -> options.keyLeft, 12);
+        if (Math.abs(context.computeOnClient(client -> client.player.getX()) - initialX) < 0.5
+                || context.computeOnClient(client -> PreviewSession.frameCount()) <= strafeFrames)
+            throw new AssertionError("Shadow preflight strafe did not move past a composed aperture");
+        logExactMotion(context, "strafe", beforeStrafe, failures);
+        server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+        context.waitFor(client -> client.player.onGround() && Math.abs(client.player.getX() - 4.0) < 0.05
+                && PreviewSession.isPreparedFor(client.level, opening), 120);
+        var beforeTurn = context.computeOnClient(client -> IrisRenderBridge.motionCounts());
+        var turnFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+        for (int yaw : new int[]{-12, -8, -4, 0, 4, 8, 12, 8, 4, 0}) {
+            context.runOnClient(client -> client.player.setYRot(yaw));
+            context.waitTicks(2);
+        }
+        if (context.computeOnClient(client -> PreviewSession.frameCount()) <= turnFrames)
+            throw new AssertionError("Shadow preflight turn did not compose an aperture");
+        logExactMotion(context, "turn", beforeTurn, failures);
+        return failures;
+    }
+
+    private static void logExactMotion(ClientGameTestContext context, String mode,
+                                          IrisRenderBridge.PreflightCounts before, java.util.List<String> failures) {
+        var after = context.computeOnClient(client -> IrisRenderBridge.motionCounts());
+        long offered = after.offered() - before.offered();
+        long matched = after.matched() - before.matched();
+        long missed = after.missed() - before.missed();
+        long denied = after.denied() - before.denied();
+        if (matched < 4 || offered != matched || missed != 0)
+            failures.add("Changed-pose preflight did not match composition during " + mode
+                    + ": offered=" + offered + ", matched=" + matched + ", missed=" + missed + ", denied=" + denied);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Iris shadow preflight {} changed poses: offered={}, matched={}, missed={}, denied={}; mean probe {} ns",
+                mode, offered, matched, missed, denied, (after.probeNanos() - before.probeNanos()) / (offered + denied));
+    }
+
     static void verifySildurStockShadow(ClientGameTestContext context, TestServerContext server,
                                         PortalOpening opening) {
         if (!Boolean.getBoolean("clientSidePortals.irisShadowDiagnostic")) return;

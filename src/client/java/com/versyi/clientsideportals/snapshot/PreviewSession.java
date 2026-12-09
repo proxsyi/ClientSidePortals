@@ -424,6 +424,118 @@ final class PreviewSession {
 
     static long worldFrameCount() { return worldFrames; }
 
+    // Phase one of the measurement only. A previous completed view supplies
+    // stability, never a permit: freshly derive exact current real camera
+    // coverage before Iris can replace the camera state with its light camera.
+    static ShadowProof shadowPreflight(CameraRenderState camera) {
+        Active session = active;
+        var client = Minecraft.getInstance();
+        if (session == null || session.level != client.level || session.plan == null || session.viewer == null
+                || session.lastCompleteShadow == null || camera == null || !camera.initialized || camera.isPanoramicMode
+                || session.models != client.getModelManager().getBlockStateModelSet()
+                || session.cutoutLeaves != client.options.cutoutLeaves().get()
+                || session.ambientOcclusion != client.options.ambientOcclusion().get()
+                || !session.pendingNative.isEmpty()
+                || session.lastCompleteView != session.view || !stillLit(session)) return null;
+        var host = client.gameRenderer.mainRenderTarget();
+        if (host == null || !host.hasDepth() || host.getDepthTextureView() == null) return null;
+        var traversal = session.lastTraversal;
+        var center = NetherViewTransform.center(session.viewer);
+        var position = camera.pos;
+        boolean normalZ = session.viewer.axis() == Direction.Axis.X;
+        double signed = normalZ ? position.z - center.z : position.x - center.x;
+        if (traversal == null || traversal.reveal() != 0 || signed * traversal.entrySide() < 1.05
+                || position.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE
+                || session.lastNetherCamera == null || position.distanceToSqr(session.lastNetherCamera) > 1.0
+                || com.versyi.clientsideportals.transition.LocalPortalCommit.instantPending(client)) return null;
+        var geometry = apertureGeometry(session, camera, signed, traversal.entrySide(), 0);
+        if (!apertureInFrustum(session.viewer, camera, geometry.faces().size())) return null;
+        var bounds = ApertureSectionCull.fromVisibleNetherMask(geometry.common(), geometry.points());
+        if (bounds == null) return null;
+        int distance = client.options.getEffectiveRenderDistance();
+        var key = ExactSelection.of(session.anchor, geometry.clip(), bounds, geometry.localEye(), distance,
+                geometry.plane());
+        var exitPlane = ApertureSectionCull.compileExit(key.exit());
+        var planes = ApertureSectionCull.compile(key.clip(), key.bounds());
+        for (SectionPos section : session.plan.candidates) {
+            if (!session.resident.containsKey(section) && key.includes(session.anchor, section, exitPlane, planes))
+                return null;
+        }
+        var sections = session.resident.keySet().stream()
+                .filter(section -> key.includes(session.anchor, section, exitPlane, planes)).toList();
+        if (sections.isEmpty()) return null;
+        return ShadowProof.capture(session, camera, host, geometry.common(), key, sections, traversal.entrySide());
+    }
+
+    record ShadowProof(Active session, Plan snapshot, Object models, boolean cutoutLeaves, boolean ambientOcclusion,
+                       long geometryRevision, RenderTarget host,
+                       int width, int height, Vec3 position, float yaw, float pitch, Matrix4f viewProjection,
+                       ExactSelection exactSelection, List<SectionPos> sections, double side) {
+        String describeMismatch(ShadowProof other) {
+            if (other == null) return "no exact proof after submission";
+            return "session=" + (session == other.session) + ", snapshot=" + (snapshot == other.snapshot)
+                    + ", models=" + (models == other.models) + ", geometry=" + geometryRevision + "/" + other.geometryRevision
+                    + ", host=" + (host == other.host) + ", shape=" + width + "x" + height + "/" + other.width + "x" + other.height
+                    + ", position=" + position.equals(other.position) + ", yaw=" + yaw + "/" + other.yaw
+                    + ", pitch=" + pitch + "/" + other.pitch + ", projection=" + viewProjection.equals(other.viewProjection)
+                    + ", selection=" + exactSelection.equals(other.exactSelection) + ", sections=" + sections.equals(other.sections)
+                    + ", sectionCount=" + sections.size() + "/" + other.sections.size() + ", side=" + side + "/" + other.side;
+        }
+
+        static ShadowProof capture(Active active, CameraRenderState camera, RenderTarget host, Matrix4f viewProjection,
+                                   ExactSelection exactSelection, List<SectionPos> sections, double side) {
+            return new ShadowProof(active, active.plan, active.models, active.cutoutLeaves, active.ambientOcclusion,
+                    active.geometryRevision, host,
+                    host.width, host.height, camera.pos, camera.yRot, camera.xRot, new Matrix4f(viewProjection),
+                    exactSelection, List.copyOf(sections), side);
+        }
+    }
+
+    private record ApertureGeometry(Matrix4f common, Matrix4f clip, Vec3 localEye, Vector4f plane,
+                                    List<List<Vector3fc>> faces, List<Vector3fc> points,
+                                    boolean dissolving, double surfaceBias) {}
+
+    private static ApertureGeometry apertureGeometry(Active session, CameraRenderState camera, double signed,
+                                                      double sign, float reveal) {
+        var local = session.viewer;
+        var position = camera.pos;
+        boolean normalZ = local.axis() == Direction.Axis.X;
+        var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
+        // Use a rigid rotation for differing axes, keeping distances and the aperture size intact.
+        var mapping = new NetherViewTransform(local, session.destination);
+        SectionPos section = SectionPos.of(session.destination.corner());
+        Vec3 destinationEye = mapping.mapPoint(position);
+        Vec3 origin = new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
+        Vec3 localEye = destinationEye.subtract(origin);
+        var common = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
+        var clip = mapping.orientForTarget(common)
+                .translate((float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
+
+        Vec3 destinationPlane = NetherViewTransform.center(session.destination).subtract(origin);
+        Vec3 normal = mapping.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
+        Vector4f plane = new Vector4f((float) normal.x, 0, (float) normal.z,
+                (float) (-normal.dot(destinationPlane) - (session.unequal() ? 0.15 : 0.001)));
+        // Submit both native film planes at once. Switching planes by perpendicular
+        // camera distance alone flickers at grazing angles: close to the plane is
+        // not the same as close to every point on the opening along the view ray.
+        // Keep the depth test for frame, terrain and hand occlusion.
+        boolean dissolving = reveal > 0 && signed * sign < 0;
+        var faces = maskFacesForView(local, position, signed, sign, direction, common, dissolving);
+        var points = faces.stream().flatMap(List::stream).toList();
+        double surfaceBias = maskDepth(signed, sign);
+        return new ApertureGeometry(common, clip, localEye, plane, faces, points, dissolving, surfaceBias);
+    }
+
+    private static boolean apertureInFrustum(PortalOpening local, CameraRenderState camera, int faces) {
+        if (camera.cullFrustum == null || faces != 2) return true;
+        boolean normalZ = local.axis() == Direction.Axis.X;
+        var p = local.corner();
+        var box = new net.minecraft.world.phys.AABB(p.getX(), p.getY(), p.getZ(),
+                p.getX() + (normalZ ? local.width() : 1), p.getY() + local.height(),
+                p.getZ() + (normalZ ? 1 : local.width()));
+        return camera.cullFrustum.isVisible(box);
+    }
+
     static void draw(CameraRenderState camera, RenderTarget host) {
         worldFrames++;
         Active session = active;
@@ -475,41 +587,19 @@ final class PreviewSession {
             }
         }
 
-        // Use a rigid rotation for differing axes, keeping distances and the aperture size intact.
-        var mapping = new NetherViewTransform(local, session.destination);
-        SectionPos section = SectionPos.of(session.destination.corner());
-        Vec3 destinationEye = mapping.mapPoint(position);
-        Vec3 origin = new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
-        Vec3 localEye = destinationEye.subtract(origin);
-        var common = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
-        var clip = mapping.orientForTarget(common)
-                .translate((float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
-
         double sign = crossing.entrySide();
-        Vec3 destinationPlane = NetherViewTransform.center(session.destination).subtract(origin);
-        Vec3 normal = mapping.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
-        Vector4f plane = new Vector4f((float) normal.x, 0, (float) normal.z,
-                (float) (-normal.dot(destinationPlane) - (session.unequal() ? 0.15 : 0.001)));
-        // Submit both native film planes at once. Switching planes by perpendicular
-        // camera distance alone flickers at grazing angles: close to the plane is
-        // not the same as close to every point on the opening along the view ray.
-        // Keep the depth test for frame, terrain and hand occlusion.
-        boolean dissolving = crossing.reveal() > 0 && signed * sign < 0;
-        var faces = maskFacesForView(local, position, signed, sign, direction, common, dissolving);
-        boolean continuedDissolve = dissolving && faces.size() == 3;
-        var points = faces.stream().flatMap(List::stream).toList();
-        double surfaceBias = maskDepth(signed, sign);
-        if (camera.cullFrustum != null) {
-            var p = local.corner();
-            var box = new net.minecraft.world.phys.AABB(p.getX(), p.getY(), p.getZ(),
-                    p.getX() + (normalZ ? local.width() : 1), p.getY() + local.height(),
-                    p.getZ() + (normalZ ? 1 : local.width()));
-            if (faces.size() == 2 && !camera.cullFrustum.isVisible(box)) {
-                // Already-loaded cache only. While looking away, prepare the
-                // direction the player would see if they turned toward this opening.
-                session.predictTurn(Minecraft.getInstance(), position, camera.projectionMatrix);
-                return;
-            }
+        var geometry = apertureGeometry(session, camera, signed, sign, crossing.reveal());
+        var common = geometry.common();
+        var clip = geometry.clip();
+        var localEye = geometry.localEye();
+        var plane = geometry.plane();
+        var faces = geometry.faces();
+        var points = geometry.points();
+        double surfaceBias = geometry.surfaceBias();
+        boolean continuedDissolve = geometry.dissolving() && faces.size() == 3;
+        if (!apertureInFrustum(local, camera, faces.size())) {
+            session.predictTurn(client, position, camera.projectionMatrix);
+            return;
         }
         long start = PreviewTiming.start();
         try {
@@ -563,6 +653,16 @@ final class PreviewSession {
             session.establishedLive = true;
             session.lastNativeSections = session.selectedNativeSections;
             session.lastCompleteView = session.view;
+            if (IrisRenderBridge.measuring()) {
+                // Only a submitted, complete and non-crossing frame is evidence.
+                var fresh = crossing.reveal() == 0 && Math.abs(signed) >= 1.05
+                        && session.view != null && stillLit(session)
+                        ? ShadowProof.capture(session, camera, host, common, session.view.exact,
+                                session.publishedVisibleSections, crossing.entrySide())
+                        : null;
+                IrisRenderBridge.shadowComposition(fresh);
+                session.lastCompleteShadow = fresh;
+            }
             if (session.overworldView) fineOverworldFrames++;
             frames++;
         } catch (RuntimeException failure) {
@@ -725,36 +825,46 @@ final class PreviewSession {
     private record Plan(List<SectionPos> candidates, SectionCompiler compiler, DetachedSectionRegion region,
                         SectionBufferBuilderPack buffers) {}
 
-    private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
-                             Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
-                             ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes,
-                             ApertureSectionCull.ExitPlane exitPlane) {
-        Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
-                  Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
-                  ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes) {
-            this(clip, bounds, chunkX, chunkZ, distance, exit, visiblePlanes, firstWarmPlanes, warmPlanes,
-                    ApertureSectionCull.compileExit(exit));
-        }
-        boolean sameView(Matrix4f otherClip, ApertureSectionCull.Bounds otherBounds, int x, int z, int radius,
-                         Vector4f otherExit) {
-            return chunkX == x && chunkZ == z && distance == radius && bounds.equals(otherBounds)
-                    && exit.equals(otherExit) && clip.equals(otherClip);
+    /** Exact rendered selection, independent of mutable loading and warm margins. */
+    private record ExactSelection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ,
+                                  int distance, Vector4f exit) {
+        static ExactSelection of(SectionPos anchor, Matrix4f clip, ApertureSectionCull.Bounds bounds,
+                                 Vec3 eye, int distance, Vector4f exit) {
+            return new ExactSelection(clip, bounds, anchor.x() + SectionPos.posToSectionCoord(eye.x),
+                    anchor.z() + SectionPos.posToSectionCoord(eye.z), distance, new Vector4f(exit));
         }
 
-        boolean includes(SectionPos anchor, SectionPos section, boolean allowLookAhead) {
-            return includes(anchor, section, allowLookAhead ? warmPlanes : visiblePlanes);
-        }
-
-        boolean includesFirstWarm(SectionPos anchor, SectionPos section) {
-            return includes(anchor, section, firstWarmPlanes);
-        }
-
-        private boolean includes(SectionPos anchor, SectionPos section, ApertureSectionCull.Planes planes) {
+        boolean includes(SectionPos anchor, SectionPos section, ApertureSectionCull.ExitPlane exitPlane,
+                         ApertureSectionCull.Planes planes) {
             if (!ChunkTrackingView.isInViewDistance(chunkX, chunkZ, distance, section.x(), section.z())) return false;
             float x = (section.x() - anchor.x()) * 16f;
             float y = (section.y() - anchor.y()) * 16f;
             float z = (section.z() - anchor.z()) * 16f;
             return exitPlane.includes(x, y, z) && planes.intersects(x, y, z);
+        }
+    }
+
+    private record Selection(ExactSelection exact, ApertureSectionCull.Planes visiblePlanes,
+                             ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes,
+                             ApertureSectionCull.ExitPlane exitPlane) {
+        Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
+                  Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
+                  ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes) {
+            this(new ExactSelection(clip, bounds, chunkX, chunkZ, distance, exit), visiblePlanes,
+                    firstWarmPlanes, warmPlanes, ApertureSectionCull.compileExit(exit));
+        }
+        boolean sameView(Matrix4f otherClip, ApertureSectionCull.Bounds otherBounds, int x, int z, int radius,
+                         Vector4f otherExit) {
+            return exact.chunkX == x && exact.chunkZ == z && exact.distance == radius && exact.bounds.equals(otherBounds)
+                    && exact.exit.equals(otherExit) && exact.clip.equals(otherClip);
+        }
+
+        boolean includes(SectionPos anchor, SectionPos section, boolean allowLookAhead) {
+            return exact.includes(anchor, section, exitPlane, allowLookAhead ? warmPlanes : visiblePlanes);
+        }
+
+        boolean includesFirstWarm(SectionPos anchor, SectionPos section) {
+            return exact.includes(anchor, section, exitPlane, firstWarmPlanes);
         }
     }
 
@@ -794,6 +904,7 @@ final class PreviewSession {
         boolean finishedNativePlan;
         Selection oppositeWarmView;
         Selection lastCompleteView;
+        ShadowProof lastCompleteShadow;
         Vec3 oppositeEye;
         long lastNearbyMotionNs;
         final Set<SectionPos> rejectedExact = new java.util.HashSet<>();
@@ -994,13 +1105,13 @@ final class PreviewSession {
                 // on a material movement/turn, not on ordinary bobbing every frame.
                 if (scanView == null || scanEye.distanceToSqr(eye) > (viewer == null
                         ? LEGACY_REPRIORITIZE_SQ : STREAM_REPRIORITIZE_SQ)
-                        || scanView.chunkX != x || scanView.chunkZ != z || scanView.distance != dist
-                        || !scanView.exit.equals(exit) || previousMargin != movingNearby
-                        || (viewer != null || overworldView) && turned(scanView.clip, clip, 0.04f)
-                        || Math.abs(scanView.bounds.left() - bounds.left()) > 0.08f
-                        || Math.abs(scanView.bounds.right() - bounds.right()) > 0.08f
-                        || Math.abs(scanView.bounds.bottom() - bounds.bottom()) > 0.08f
-                        || Math.abs(scanView.bounds.top() - bounds.top()) > 0.08f) {
+                        || scanView.exact.chunkX != x || scanView.exact.chunkZ != z || scanView.exact.distance != dist
+                        || !scanView.exact.exit.equals(exit) || previousMargin != movingNearby
+                        || (viewer != null || overworldView) && turned(scanView.exact.clip, clip, 0.04f)
+                        || Math.abs(scanView.exact.bounds.left() - bounds.left()) > 0.08f
+                        || Math.abs(scanView.exact.bounds.right() - bounds.right()) > 0.08f
+                        || Math.abs(scanView.exact.bounds.bottom() - bounds.bottom()) > 0.08f
+                        || Math.abs(scanView.exact.bounds.top() - bounds.top()) > 0.08f) {
                     scanView = view;
                     scanEye = eye;
                     lookingAhead = false;

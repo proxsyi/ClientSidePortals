@@ -20,3 +20,41 @@ Sildur’s Enhanced Default 1.20 Fast with Iris 1.11.7 and Sodium 0.9.2 casts a 
 The glass/no-preview floor fixture is in `IrisShaderActivationTest.verifySildurStockShadow`, exercised by the pinned Sildur profile and `-PportalIrisShadowDiagnostic`. The global pack toggle is deliberately a **test-only negative control**. Use the contrasting glass footprint to reject an adapter that accidentally removes a whole layer or section.
 
 References: [Iris API v0](https://github.com/IrisShaders/Iris/blob/26.1/common/src/api/java/net/irisshaders/iris/api/v0/IrisApi.java) and the pinned fixture JARs from [Iris 1.11.7](https://modrinth.com/mod/iris/version/vTN4NRGW) and [Sodium 0.9.2](https://modrinth.com/mod/sodium/version/bAZQdGpg).
+
+
+## Measurement-only preflight
+
+The optional developer fixture observes a permit before the host camera is replaced by the Iris light camera. It demands the exact current real camera/projection, level, host target, options, lit aperture and completed geometry revision, checks the resident coverage again, then compares with the eventual complete aperture submitted to the same target. The normal render path and all shadow inputs remain untouched. This experiment tests an already-warmed stationary opening, looking away, and disabling the preview. It does not grant permits for new views or establish portal-quad provenance. The logged mean is only this check's wall time, not a frame-time benchmark.
+
+```sh
+pack="$(./tools/prepare-real-iris-pack.sh sildur)"
+./tools/record-portal-regression.sh --offline -PportalIrisSmoke -PportalBetaFixtureOnly \
+  -PportalIrisNetherFixtureOnly -PportalIrisShadowPreflight -PportalIrisShadowDiagnostic \
+  "-PportalIrisPack=$pack"
+```
+
+This invocation focuses the real-pack aperture check on the Nether routes and does not rerun the independent End-route visual fixture.
+
+### Why movement remains fail-open
+
+The stock shadow submission is earlier than the detached draw. Its stationary measurement can verify that the existing detached selection is still valid for exactly the same pose. It cannot extrapolate the coverage for a turn or strafe. In the later Nether draw, aperture faces, clipped frustum, entry side, and visibility are derived from the current pose; the active session can then change the selected sections and pump completed native mesh uploads before making the final coverage decision. A warm cache alone covers neither new section picks nor the current aperture.
+
+The next safe measurement would extract this calculation into a pure, shared camera/aperture plan. The early call should accept only already-resident sections, freeze the precise resource and geometry generation being referenced, and make no uploads, camera changes, or coverage substitutions. The later composite should consume the same plan rather than duplicate its calculation, and report whether plan identity and submitted coverage still matched. Keep runtime caster filtering disabled until this proof and per-quad ownership both exist.
+
+With Minecraft 26.3, Iris 1.11.7, Sodium 0.9.2 and Sildur’s Enhanced Default 1.20 Fast (recorded fixture source `792df2b`), all eight stationary offers matched the aperture that actually composed, all eight were observed by Iris's shadow callback, and none were missed. The stationary window averaged 25.15 µs over 36 checks (28 denied). At changed camera positions during a 12-tick strafe, all 47 checks were denied (6.98 µs mean). At changed camera poses during a ten-step −12° to +12° yaw sweep, all 31 checks were denied (11.48 µs mean). Neither motion window offered or missed a permit. These means measure only preflight and are neither an FPS result nor a general shader pack claim. This fixture does not certify the End or enable shadow filtering.
+
+### Exact current-camera prototype: rejected for filtering
+
+The isolated current-camera experiment (pinned fixture commit `7758c6d`) derives aperture geometry and the exact section predicate before shadow rendering without advancing traversal, compiling or uploading meshes, or editing draw state. It compares an ordered immutable section list and the full view/selection key against what was actually submitted. An active session, live source portal, stable options/model set/geometry generation and already-resident exact coverage are required. The renderer still submits every normal shadow draw.
+
+The Sildur fixture failed the strict strafe check: 31 offered, 1 matched, 30 missed, 17 denied. The preceding candidate `5e10bbd` had 26 offered, 0 matched, 26 missed and 22 denied. Both real Nether aperture checks preserved 625/625 sampled destination pixels in the first run, but that does not validate the preflight. The diagnostic run stopped at strafe, before yaw, its post-motion negative controls, and the complete glass/recording tests. Those checks are not certified for these revisions.
+
+In bounded mismatch examples from the other Nether route, the source pose (position/yaw/pitch), host attachment/size, active renderer session, snapshot/model references, geometry revision, side, and exact ordered resident sections matched; the rendered view-projection and full selection key did not. No float tolerance or set-only substitute is safe for admitting a caster permit. Iris 1.11.7 snapshots real camera state, replaces its view/projection with light matrices inside `ShadowRenderer.renderShadows`, then restores them; the comparison has not established which matrix source differs across that boundary. Minimum next refactor: log separate pre-Iris and pre-composite view-rotation and uploaded-projection components, then gate an adapter on the single authoritative effective projection actually used by both stages. Keep the separate post-submit comparison and consider a pinned before-`renderShadows` observation only after verifying real view matrices are still available there. Do not enable runtime removal on this branch.
+
+### Pinned post-bob measurement
+
+The exact runtime bracket in `8dac94c` located the matrix change: the camera projection and uploaded projection did not change, while `viewRotationMatrix` (e.g. element indices `0145689acd`, zero-based column-major hex) and its effective projection product changed between the early GameRenderer call and Iris shadow entry. It was unchanged across Iris's shadow return and aperture composition. The pinned Iris `MixinModelViewBobbing.iris$renderLevel` wraps that invocation and premultiplies `CameraRenderState.viewRotationMatrix` with `bobStack` before calling the vanilla renderer. Neither camera position nor yaw alone exposes this change. The bracket observed 3,107 entries, restores and compositions. The early strafe (43 offered/1 matched/42 missed/13 denied) and turn (34/0/34/0) failed strict comparison.
+
+In the follow-up `712415c`, the diagnostic preflight moved to vanilla `LevelRenderer.render` HEAD, inside the pinned Iris bob wrapper and before the light-camera substitution. It compares current exact section membership to the actual submitted list, requires stable generation and scope, and rejects any camera or projection component mismatch with a bitwise comparison, not a tolerance. The exact traces show no changed matrix elements after that later hook. In the full Nether fixture, 30/30 offered strafe permits matched (16 denied); 31/31 offered yaw permits matched (0 denied); no offered motion permits were missed. All 8 offered stationary permits matched across 33 checks. Looking away and disabling preview both denied current permits. The trace covered 3,281 entries, 3,281 restores and 3,281 deferred compositions. Means for the isolated probe were 54.64 µs while strafing, 86.33 µs while turning, and 21.07 µs in the stationary window; they exclude tracing overhead and are not frame times.
+
+This only validates the pinned Iris/Sodium/Nether measurement. It is not permission to remove caster geometry: the independently verified source-quad provenance and isolated indices/backend path are still missing. Normal rendering is not changed, shader status is not generalized to arbitrary packs, and the End is not certified here.
