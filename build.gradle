@@ -155,6 +155,8 @@ tasks.named('runClientGameTest', JavaExec) {
             systemProperty 'clientSidePortals.measureSodiumSplitLineage', 'true'
         if (providers.gradleProperty('portalSodiumShadowIndexCandidate').isPresent())
             systemProperty 'clientSidePortals.measureSodiumShadowIndexCandidate', 'true'
+        if (providers.gradleProperty('portalSodiumShadowGlWitness').isPresent())
+            systemProperty 'clientSidePortals.measureSodiumShadowGlWitness', 'true'
         if (providers.gradleProperty('portalIrisShadowDiagnostic').isPresent())
             systemProperty 'clientSidePortals.irisShadowDiagnostic', 'true'
     }

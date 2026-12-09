@@ -1,6 +1,11 @@
 package com.versyi.clientsideportals.snapshot;
 
 import net.minecraft.core.BlockPos;
+import com.versyi.clientsideportals.mixin.GlShadowRenderPassAccess;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import java.nio.IntBuffer;
+import org.lwjgl.PointerBuffer;
 import net.minecraft.core.Direction;
 import java.util.Collections;
 import java.util.ArrayList;
@@ -14,7 +19,10 @@ public final class SodiumShadowIndexCandidate {
     private static final boolean ENABLED = Boolean.getBoolean("clientSidePortals.measureSodiumShadowIndexCandidate")
             && SodiumQuadTrace.enabled();
     private static final Map<Object, Prepared> pending = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final boolean WITNESS = Boolean.getBoolean("clientSidePortals.measureSodiumShadowGlWitness");
     private static Publication active;
+    private static long actualShadowCommands, actualRegularCommands, exactShadowFrames, matchingRegionBatches, sameRegionDuplicates;
+    private static int largestBatch;
     private static long published, denied, offered, matched;
     private static int removed, retained, glassKept;
 
@@ -25,7 +33,43 @@ public final class SodiumShadowIndexCandidate {
 
     private record Prepared(Object section, Object data, Object sorter, int submitTime,
                             List<SodiumQuadTrace.Owner> owners, List<Integer> orderedSlots) {}
-    private record Allocation(long pointer, long vertex, long element, long vertices) {}
+    private record Allocation(long pointer, long vertex, long element, long vertices, GpuBuffer index, GpuBuffer geometry) {}
+    public record Witness(long shadowCommands, long regularCommands, long exactShadowFrames, long matchingRegionBatches,
+                          long duplicates, int largestBatch) {}
+    public static Witness witness() {
+        return new Witness(actualShadowCommands, actualRegularCommands, exactShadowFrames, matchingRegionBatches,
+                sameRegionDuplicates, largestBatch);
+    }
+
+    private static Candidate observedDraw;
+
+    public static void auditActualBatch(RenderPass pass, PointerBuffer offsets, IntBuffer counts, IntBuffer bases, int draws) {
+        if (!ENABLED || !WITNESS || active == null || !(pass instanceof GlShadowRenderPassAccess access)
+                || !access.csp$passBackend().getClass().getName().equals("com.mojang.renderpearl.backend.opengl.GlRenderPass")
+                || access.csp$originalVertices()[0] == null || offsets.remaining() < draws
+                || counts.remaining() < draws || bases.remaining() < draws) return;
+        var allocation = active.allocation;
+        if (access.csp$originalIndex() != allocation.index
+                || access.csp$originalVertices()[0].buffer() != allocation.geometry
+                || access.csp$originalVertices()[0].offset() != 0) return;
+        matchingRegionBatches++;
+        int matches = 0;
+        for (int i = 0; i < draws; i++) {
+            if (offsets.get(offsets.position() + i) == allocation.element * 4L
+                    && Integer.toUnsignedLong(bases.get(bases.position() + i)) == allocation.vertex
+                    && Integer.toUnsignedLong(counts.get(counts.position() + i)) == allocation.vertices / 4L * 6L) matches++;
+        }
+        if (matches > 1) sameRegionDuplicates++;
+        if (matches != 1) return;
+        largestBatch = Math.max(largestBatch, draws);
+        if (!IrisRenderBridge.realShadow()) {
+            actualRegularCommands++;
+            return;
+        }
+        actualShadowCommands++;
+        if (offeredThisFrame != null && active == offeredThisFrame.publication && observedDraw == null)
+            observedDraw = offeredThisFrame;
+    }
     private record Publication(Prepared prepared, Allocation allocation) {}
     private record Candidate(Publication publication, PreviewSession.ShadowProof permit, int[] isolatedIndices) {}
 
@@ -96,12 +140,18 @@ public final class SodiumShadowIndexCandidate {
         // Pinned modified meshes use one merged segment. No base-vertex
         // rebasing or shared-index interpretation is proven here.
         if (nonempty != 1 || vertices != prepared.owners.size() * 4L) return null;
-        return new Allocation(pointer, vertex, element, vertices);
+        Object resources = region.getClass().getMethod("getResources").invoke(region);
+        if (resources == null) return null;
+        var indexBuffer = (GpuBuffer) resources.getClass().getMethod("getIndexBuffer").invoke(resources);
+        var geometry = (GpuBuffer) resources.getClass().getMethod("getGeometryBuffer").invoke(resources);
+        if (indexBuffer == null || geometry == null || indexBuffer.isClosed() || geometry.isClosed()) return null;
+        return new Allocation(pointer, vertex, element, vertices, indexBuffer, geometry);
     }
 
     static void observeShadowEntry(PreviewSession.ShadowProof permit) {
         if (!ENABLED) return;
         offeredThisFrame = null;
+        observedDraw = null;
         var publication = active;
         if (publication == null) return;
         if (permit == null) { denied++; return; }
@@ -140,7 +190,10 @@ public final class SodiumShadowIndexCandidate {
         offeredThisFrame = null;
         if (candidate != null && active == candidate.publication && candidate.permit.equals(proof)) {
             try {
-                if (candidate.publication.allocation.equals(stillInstalled(candidate.publication.prepared))) matched++;
+                if (candidate.publication.allocation.equals(stillInstalled(candidate.publication.prepared))) {
+                    matched++;
+                    if (candidate == observedDraw) exactShadowFrames++;
+                }
             } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) { }
         }
     }

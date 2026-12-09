@@ -139,6 +139,8 @@ public final class IrisRenderBridge {
         }
     }
 
+    static boolean realShadow() { return MEASURE && IRIS != null && IRIS.shadows(); }
+
     static boolean measuring() { return MEASURE; }
 
     static boolean hasPendingShadowPermit() { return MEASURE && permit != null && !accounted; }

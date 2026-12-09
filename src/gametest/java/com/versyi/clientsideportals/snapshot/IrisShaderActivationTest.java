@@ -316,6 +316,9 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
     private static void verifyShadowIndexCandidate(ClientGameTestContext context) {
         try {
             context.waitFor(client -> SodiumShadowIndexCandidate.counts().matched() >= 8, 140);
+            if (Boolean.getBoolean("clientSidePortals.measureSodiumShadowGlWitness"))
+                context.waitFor(client -> SodiumShadowIndexCandidate.witness().exactShadowFrames() >= 4
+                        && SodiumShadowIndexCandidate.witness().regularCommands() >= 4, 140);
             var preview = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts());
             if (preview.offered() != preview.matched() || preview.removed() != 96 || preview.retained() != 64
                     || preview.glassKept() != 64)
@@ -331,6 +334,8 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         } finally {
             LoggerFactory.getLogger("client_side_portals_test").info("Detached CPU shadow index candidate: {}",
                     context.computeOnClient(client -> SodiumShadowIndexCandidate.counts()).toString());
+            LoggerFactory.getLogger("client_side_portals_test").info("Read-only final GL draw witness: {}",
+                    context.computeOnClient(client -> SodiumShadowIndexCandidate.witness()).toString());
         }
     }
 
