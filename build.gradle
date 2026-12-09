@@ -136,11 +136,13 @@ fabricApi {
     }
 }
 
+def dhSmoke = providers.gradleProperty('portalDistantHorizonsSmoke').isPresent()
 loom.runs.named('clientGameTest') {
-    runDir 'build/portal-client-test'
+    runDir dhSmoke ? 'build/portal-lod-distant-horizons' : 'build/portal-client-test'
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (dhSmoke) systemProperty 'clientSidePortals.requireDistantHorizons', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')
