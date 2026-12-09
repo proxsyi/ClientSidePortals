@@ -330,7 +330,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                 throw new AssertionError("Stock-only frame offered an alternate index candidate: " + stock);
         } finally {
             LoggerFactory.getLogger("client_side_portals_test").info("Detached CPU shadow index candidate: {}",
-                    context.computeOnClient(client -> SodiumShadowIndexCandidate.counts()));
+                    context.computeOnClient(client -> SodiumShadowIndexCandidate.counts()).toString());
         }
     }
 
