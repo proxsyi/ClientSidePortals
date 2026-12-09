@@ -35,13 +35,28 @@ final class ApertureSectionCull {
         var w = new Plane(clip.m03(), clip.m13(), clip.m23(), clip.m33());
         var x = new Plane(clip.m00(), clip.m10(), clip.m20(), clip.m30());
         var y = new Plane(clip.m01(), clip.m11(), clip.m21(), clip.m31());
-        return new Planes(w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1),
-                x.scaledDifference(1, w, aperture.left), w.scaledDifference(aperture.right, x, 1),
-                y.scaledDifference(1, w, aperture.bottom), w.scaledDifference(aperture.top, y, 1));
+        var front = w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1);
+        var left = x.scaledDifference(1, w, aperture.left);
+        var right = w.scaledDifference(aperture.right, x, 1);
+        var bottom = y.scaledDifference(1, w, aperture.bottom);
+        var top = w.scaledDifference(aperture.top, y, 1);
+        var nativePlanes = NativeScreenPlanes.available() ? NativeScreenPlanes.compile(
+                front.x, front.y, front.z, front.d, left.x, left.y, left.z, left.d,
+                right.x, right.y, right.z, right.d, bottom.x, bottom.y, bottom.z, bottom.d,
+                top.x, top.y, top.z, top.d) : null;
+        return new Planes(front, left, right, bottom, top, nativePlanes);
     }
 
-    record Planes(Plane front, Plane left, Plane right, Plane bottom, Plane top) {
+    record Planes(Plane front, Plane left, Plane right, Plane bottom, Plane top, NativeScreenPlanes nativePlanes) {
         boolean intersects(float x, float y, float z) {
+            if (nativePlanes != null) {
+                var accepted = nativePlanes.intersects(x, y, z);
+                if (accepted != null) return accepted;
+            }
+            return javaIntersects(x, y, z);
+        }
+
+        boolean javaIntersects(float x, float y, float z) {
             return !front.outside(x, y, z) && !left.outside(x, y, z) && !right.outside(x, y, z)
                     && !bottom.outside(x, y, z) && !top.outside(x, y, z);
         }

@@ -80,6 +80,16 @@ publishing {
 	}
 }
 
+def nativeGeometry = providers.gradleProperty('portalNativeGeometry')
+['runClient', 'runClientGameTest'].each { taskName ->
+    tasks.withType(JavaExec).matching { it.name == taskName }.configureEach {
+        if (nativeGeometry.isPresent()) {
+            jvmArgs '--enable-native-access=ALL-UNNAMED'
+            systemProperty 'clientSidePortals.nativeGeometry', file(nativeGeometry.get()).absolutePath
+        }
+    }
+}
+
 tasks.named('runClient', JavaExec) {
     if (project.hasProperty('portalEnhancedReload')) {
         jvmArgs '-XX:+AllowEnhancedClassRedefinition'
