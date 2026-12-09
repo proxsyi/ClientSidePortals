@@ -20,3 +20,17 @@ Sildur’s Enhanced Default 1.20 Fast with Iris 1.11.7 and Sodium 0.9.2 casts a 
 The glass/no-preview floor fixture is in `IrisShaderActivationTest.verifySildurStockShadow`, exercised by the pinned Sildur profile and `-PportalIrisShadowDiagnostic`. The global pack toggle is deliberately a **test-only negative control**. Use the contrasting glass footprint to reject an adapter that accidentally removes a whole layer or section.
 
 References: [Iris API v0](https://github.com/IrisShaders/Iris/blob/26.1/common/src/api/java/net/irisshaders/iris/api/v0/IrisApi.java) and the pinned fixture JARs from [Iris 1.11.7](https://modrinth.com/mod/iris/version/vTN4NRGW) and [Sodium 0.9.2](https://modrinth.com/mod/sodium/version/bAZQdGpg).
+
+
+## Measurement-only preflight
+
+The optional developer fixture observes a permit before the host camera is replaced by the Iris light camera. It demands the exact current real camera/projection, level, host target, options, lit aperture and completed geometry revision, checks the resident coverage again, then compares with the eventual complete aperture submitted to the same target. The normal render path and all shadow inputs remain untouched. This experiment tests an already-warmed stationary opening, looking away, and disabling the preview. It does not grant permits for new views or establish portal-quad provenance. The logged mean is only this check's wall time, not a frame-time benchmark.
+
+```sh
+pack="$(./tools/prepare-real-iris-pack.sh sildur)"
+./tools/record-portal-regression.sh --offline -PportalIrisSmoke -PportalBetaFixtureOnly \
+  -PportalIrisNetherFixtureOnly -PportalIrisShadowPreflight -PportalIrisShadowDiagnostic \
+  "-PportalIrisPack=$pack"
+```
+
+This invocation focuses the real-pack aperture check on the Nether routes and does not rerun the independent End-route visual fixture.
