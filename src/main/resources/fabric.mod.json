@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "client_side_portals",
+  "version": "${version}",
+  "name": "Client Side Portals",
+  "description": "Client-side portal preview development scaffold.",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.versyi.clientsideportals.PortalClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
