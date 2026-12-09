@@ -107,8 +107,62 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             PortalShowcaseCapture.still(context, "overworld-" + biome + "-detached-target",
                     client -> PreviewSession.activeTarget().target());
             var preview = sampleFoliage(context);
+            if (biome.equals("jungle")) verifyStationaryDayNight(context, server);
             return new Result(live, preview);
         }
+    }
+
+    private static void verifyStationaryDayNight(ClientGameTestContext context, TestServerContext server) {
+        context.waitFor(client -> PreviewSession.renderedOverworld() != null, 100);
+        var initial = context.computeOnClient(client -> PreviewSession.renderedOverworld());
+        var position = context.computeOnClient(client -> client.player.position());
+        double daylight = detachedBrightness(context);
+        server.runCommand("time set midnight");
+        context.waitFor(client -> {
+            var reading = PreviewSession.renderedOverworld();
+            return reading != null && Math.abs(Math.floorMod(reading.clockTime(), 24000) - 18000) < 800
+                    && reading.lighting().skyFactor() < initial.lighting().skyFactor() - 0.25;
+        }, 120);
+        double moonlight = detachedBrightness(context);
+        if (moonlight >= daylight * 0.8 || context.computeOnClient(client -> client.level.dimension()) != Level.NETHER
+                || context.computeOnClient(client -> client.player.position()).distanceToSqr(position) > 0.001) {
+            throw new AssertionError("Stationary Nether aperture did not darken with the actual Overworld clock: noon="
+                    + daylight + ", midnight=" + moonlight);
+        }
+        PortalShowcaseCapture.still(context, "overworld-jungle-midnight-through-portal");
+        server.runCommand("time set noon");
+        context.waitFor(client -> {
+            var reading = PreviewSession.renderedOverworld();
+            return reading != null && Math.abs(Math.floorMod(reading.clockTime(), 24000) - 6000) < 800
+                    && reading.lighting().skyFactor() > initial.lighting().skyFactor() - 0.05;
+        }, 120);
+        double restored = detachedBrightness(context);
+        if (restored <= moonlight * 1.2)
+            throw new AssertionError("Stationary Nether aperture did not brighten again at noon: " + restored);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Stationary Nether-to-Overworld destination followed the integrated clock noon → midnight → noon: "
+                        + "detached GPU RGB sums {}, {}, {}", daylight, moonlight, restored);
+    }
+
+    private static double detachedBrightness(ClientGameTestContext context) {
+        var result = new CompletableFuture<Double>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(PreviewSession.activeTarget().target(), image -> {
+            try (image) {
+                long sum = 0;
+                int cx = image.getWidth() / 2, cy = image.getHeight() / 2;
+                for (int y = cy - 20; y < cy + 20; y++) {
+                    for (int x = cx - 20; x < cx + 20; x++) {
+                        int rgb = image.getPixel(x, y);
+                        sum += ((rgb >>> 16) & 255) + ((rgb >>> 8) & 255) + (rgb & 255);
+                    }
+                }
+                result.complete((double) sum);
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
     }
 
     private static void lightFrame(TestServerContext server, PortalOpening portal) {

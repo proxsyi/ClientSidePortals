@@ -58,7 +58,8 @@ final class PreviewTarget implements AutoCloseable {
 
     private static final int VIEW_BYTES = 128;
     private final TextureTarget target;
-    private final SnapshotLighting lighting;
+    private SnapshotLighting lighting;
+    private SnapshotLighting renderedLighting;
     private net.minecraft.client.renderer.Lightmap lightmap;
     private float lastGamma = Float.NaN;
 
@@ -74,13 +75,18 @@ final class PreviewTarget implements AutoCloseable {
         target = new TextureTarget("Detached portal preview", width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
     }
 
+    void setLighting(SnapshotLighting next) {
+        lighting = next;
+    }
+
     com.mojang.renderpearl.api.textures.GpuTextureView lightmap(Minecraft client) {
         if (lighting == null) return client.gameRenderer.levelLightmap();
         if (lightmap == null) lightmap = new net.minecraft.client.renderer.Lightmap();
         float gamma = client.options.gamma().get().floatValue();
-        if (gamma != lastGamma) {
+        if (gamma != lastGamma || !lighting.equals(renderedLighting)) {
             lightmap.render(lighting.renderState(gamma));
             lastGamma = gamma;
+            renderedLighting = lighting;
         }
         return lightmap.getTextureView();
     }

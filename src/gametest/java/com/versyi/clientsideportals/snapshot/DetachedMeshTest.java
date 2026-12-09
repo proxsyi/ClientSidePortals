@@ -626,6 +626,19 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             if (context.computeOnClient(client -> PreviewSession.frameCount()) != offscreenDraws
                     || context.computeOnClient(client -> PreviewSession.candidateCheckCount()) != offscreenChecks)
                 throw new AssertionError("A settled offscreen portal still submitted rendering or searched candidates");
+            // Restart the preview while facing away, then look back at the broad
+            // saved view. A near mesh alone must not trigger a partial composite.
+            context.runOnClient(client -> PreviewSession.stop());
+            long pending = context.computeOnClient(client -> PreviewSession.pendingCoverageFrameCount());
+            server.runCommand("tp @a 1.0 80 -3.5 0 -9");
+            context.waitFor(client -> PreviewSession.pendingCoverageFrameCount() > pending, 100);
+            if (context.computeOnClient(client -> PreviewSession.frameCount()) != offscreenDraws)
+                throw new AssertionError("Broad portal composited while saved visible terrain was still missing");
+            context.waitFor(client -> PreviewSession.frameCount() > offscreenDraws, 160);
+            if (!context.computeOnClient(client -> PreviewSession.isSectionResident(far)))
+                throw new AssertionError("The first broad portal frame dropped known visible far terrain");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Rapid look into broad cached view kept vanilla film until visible saved terrain was resident");
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
