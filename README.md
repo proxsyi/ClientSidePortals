@@ -6,7 +6,7 @@ A Fabric mod in development for Minecraft Java Edition. The goal is to make Neth
 
 ## Development
 
-The first target is Minecraft Java 26.3 on Fabric with Sodium. See the [developer setup](docs/DEV_ENV.md) for tool versions and build commands, or the [changelog](CHANGELOG.md) for project progress.
+The first target is Minecraft Java 26.3 on Fabric with Sodium. See the [developer setup](docs/DEV_ENV.md) for tool versions and build commands, [Adding Dimensions](Adding%20Dimensions.md) for supported routes and how to extend them, and the [changelog](CHANGELOG.md) for project progress.
 
 ## Attribution
 
