@@ -44,7 +44,7 @@ In a regular dev build, cross a linked Nether portal in both directions, then lo
 
 ### Nether crossing proof
 
-The Sodium client gametest backs out before a Survival teleport commits, then re-enters and verifies the post-arrival pixel reveal. The dwell cue is reduced only for a locally prepared Nether preview; a missing preview or exhausted loading timeout restores stock behavior. Creative transfers keep vanilla timing and presentation. The current loading veil uses generated color tiles, not the cached destination image.
+The Sodium client gametest backs out before a Survival teleport commits, then re-enters and verifies the post-arrival pixel reveal. The dwell cue is reduced only for a locally prepared Nether preview; a missing preview or exhausted loading timeout restores stock behavior. Creative transfers keep vanilla timing and presentation. The loading veil uses color tiles sampled once from the last rendered destination preview in memory; generated violet tiles are the fallback when GPU readback is unavailable. This tests a visual hold and dissolve, not exact live camera alignment.
 
 ### End route proof
 

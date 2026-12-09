@@ -25,7 +25,7 @@ abstract class ClientRespawnMixin {
         if (packet.commonPlayerSpawnInfo().portalCooldown() <= 0) return;
         if (NetherSnapshots.isNetherPair(client.level, destination)
                 && PreviewMeshProbe.preparedLocalCrossing(client)) {
-            PortalTransitions.commit(destination);
+            PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client));
         }
         NetherSnapshots.beforeRespawn(client, destination);
     }

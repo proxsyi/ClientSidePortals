@@ -123,6 +123,12 @@ final class PreviewSession {
         return active != null && active.level == level && portal.equals(active.endOpening);
     }
 
+    static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(ClientLevel level) {
+        Active current = active;
+        return current != null && current.level == level && current.viewer != null && current.target != null
+                ? current.target.target() : null;
+    }
+
     static int meshedSectionCount() {
         return active == null ? 0 : active.resident.size();
     }

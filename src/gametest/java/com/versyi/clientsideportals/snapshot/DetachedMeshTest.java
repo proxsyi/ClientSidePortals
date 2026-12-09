@@ -227,6 +227,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.completedCount());
         long revealed = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount());
+        long sampled = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.sampledFrameCount());
+        long fromPreview = context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount());
         context.waitFor(client -> client.player != null && !client.player.isCreative()
                 && PreviewSession.isActiveFor(client.level, portal), 240);
 
@@ -252,8 +256,13 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 com.versyi.clientsideportals.transition.PortalTransitions.revealFrameCount()) <= revealed) {
             throw new AssertionError("Prepared survival crossing never displayed the dissolve");
         }
+        if (context.computeOnClient(client -> com.versyi.clientsideportals.transition.PortalTransitions.sampledFrameCount())
+                != sampled + 1 || context.computeOnClient(client ->
+                com.versyi.clientsideportals.transition.PortalTransitions.frozenRevealFrameCount()) <= fromPreview) {
+            throw new AssertionError("Prepared crossing did not dissolve the in-memory preview colors");
+        }
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Survival portal dissolved after arrival; backing out did not commit a transfer");
+                "Survival portal dissolved its cached scene after arrival; backing out did not commit a transfer");
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {

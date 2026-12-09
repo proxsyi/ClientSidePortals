@@ -1,10 +1,12 @@
 package com.versyi.clientsideportals.transition;
 
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -21,6 +23,8 @@ public final class PortalTransitions {
     private static long completed;
     private static long coverFrames;
     private static long revealFrames;
+    private static long sampledFrames;
+    private static long frozenRevealFrames;
 
     private PortalTransitions() {}
 
@@ -45,9 +49,34 @@ public final class PortalTransitions {
         });
     }
 
-    public static void commit(ClientLevel destination) {
+    public static void commit(ClientLevel destination, RenderTarget lastPreview) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
-        crossing = new Crossing(destination, System.nanoTime());
+        Crossing state = new Crossing(destination, System.nanoTime());
+        crossing = state;
+        if (lastPreview == null) return;
+        try {
+            Screenshot.takeScreenshot(lastPreview, image -> {
+                try (image) {
+                    // One in-memory read per committed transition. Reuse the same colored tiles
+                    // throughout loading and reveal, without storing screenshots or touching the world.
+                    int[] pixels = new int[PIXELS_X * PIXELS_Y];
+                    for (int y = 0; y < PIXELS_Y; y++) {
+                        for (int x = 0; x < PIXELS_X; x++) {
+                            int sampleX = Math.min(image.getWidth() - 1, (2 * x + 1) * image.getWidth() / (2 * PIXELS_X));
+                            int sampleY = Math.min(image.getHeight() - 1, (2 * y + 1) * image.getHeight() / (2 * PIXELS_Y));
+                            pixels[y * PIXELS_X + x] = image.getPixel(sampleX, sampleY) | 0xff000000;
+                        }
+                    }
+                    Minecraft.getInstance().execute(() -> {
+                        if (crossing != state || state.revealStarted) return;
+                        state.pixels = pixels;
+                        sampledFrames++;
+                    });
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // The generated veil remains usable if the renderer resets or readback fails.
+        }
     }
 
     public static boolean loading(Minecraft client, GuiGraphicsExtractor graphics,
@@ -56,7 +85,7 @@ public final class PortalTransitions {
         if (state == null || state.destination != client.level
                 || reason != LevelLoadingScreen.Reason.NETHER_PORTAL || state.ready != 0
                 || System.nanoTime() - state.committed > TIMEOUT_NS) return false;
-        pixels(graphics, 0);
+        pixels(graphics, 0, state.pixels);
         coverFrames++;
         return true;
     }
@@ -72,11 +101,13 @@ public final class PortalTransitions {
             return;
         }
         float t = Math.max(0, elapsed / (float) DISSOLVE_NS);
-        pixels(graphics, t * t * (3 - 2 * t));
+        state.revealStarted = true;
+        pixels(graphics, t * t * (3 - 2 * t), state.pixels);
         revealFrames++;
+        if (state.pixels != null) frozenRevealFrames++;
     }
 
-    private static void pixels(GuiGraphicsExtractor graphics, float reveal) {
+    private static void pixels(GuiGraphicsExtractor graphics, float reveal, int[] frozenColors) {
         int w = graphics.guiWidth(), h = graphics.guiHeight();
         if (w <= 0 || h <= 0) return;
         for (int y = 0; y < PIXELS_Y; y++) {
@@ -84,7 +115,9 @@ public final class PortalTransitions {
                 int hash = hash(x + y * PIXELS_X);
                 if ((((hash >>> 8) & 1023) + 1) / 1024f <= reveal) continue;
                 int shade = (hash & 31);
-                int color = 0xFF000000 | ((55 + shade) << 16) | ((15 + shade / 3) << 8) | (89 + shade * 2);
+                int color = frozenColors == null
+                        ? 0xFF000000 | ((55 + shade) << 16) | ((15 + shade / 3) << 8) | (89 + shade * 2)
+                        : frozenColors[y * PIXELS_X + x];
                 graphics.fill(x * w / PIXELS_X, y * h / PIXELS_Y,
                         (x + 1) * w / PIXELS_X, (y + 1) * h / PIXELS_Y, color);
             }
@@ -100,11 +133,15 @@ public final class PortalTransitions {
     public static long completedCount() { return completed; }
     public static long coverFrameCount() { return coverFrames; }
     public static long revealFrameCount() { return revealFrames; }
+    public static long sampledFrameCount() { return sampledFrames; }
+    public static long frozenRevealFrameCount() { return frozenRevealFrames; }
 
     private static final class Crossing {
         final ClientLevel destination;
         final long committed;
         long ready;
+        int[] pixels;
+        boolean revealStarted;
 
         Crossing(ClientLevel destination, long now) {
             this.destination = destination;
