@@ -15,6 +15,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.attribute.SpatialAttributeInterpolator;
@@ -158,6 +164,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     "Detached GPU atmosphere passed: near={} far={} sky={} End texture={} colors",
                     "%x".formatted(near), "%x".formatted(far), "%x".formatted(zenith), colors.size());
             verifyRoofLighting(context, game.getServer());
+            verifyOffscreenRedstone(context, game.getServer());
         }
     }
 
@@ -252,6 +259,89 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
         return new int[] {red(left.join()[32 * 64 + 32]), red(right.join()[32 * 64 + 32]), red(open.join()[32 * 64 + 32])};
     }
 
+    // Deliberately omit the neighboring chunk with the redstone source entirely,
+    // stronger than just clipping it out of the aperture. The saved LIT state is authoritative.
+    private static void verifyOffscreenRedstone(ClientGameTestContext context, TestServerContext server) {
+        ChunkPos chunk = context.computeOnClient(client -> client.player.chunkPosition());
+        BlockPos middle = chunk.getMiddleBlockPosition(227);
+        var lamp = middle.offset(7, -1, 0);
+        var power = lamp.east();
+        var probe = lamp.west(2);
+        var floor = probe.below();
+        var opening = new PortalOpening("minecraft:overworld", middle.offset(-2, 0, 6), Direction.Axis.X, 2, 3);
+        var portal = opening.corner();
+        server.runCommand("fill " + coords(middle.offset(1, -2, -5)) + " "
+                + coords(middle.offset(9, 4, 5)) + " minecraft:white_concrete hollow");
+        server.runCommand("fill " + coords(portal.offset(-1, -1, 0)) + " "
+                + coords(portal.offset(2, 3, 0)) + " minecraft:obsidian");
+        server.runCommand("fill " + coords(portal) + " " + coords(portal.offset(1, 2, 0))
+                + " minecraft:nether_portal[axis=x]");
+        server.runCommand("setblock " + coords(lamp) + " minecraft:redstone_lamp");
+        int[] off = sampleRedstoneLamp(context, chunk, opening, lamp, power, probe, floor, false);
+        server.runCommand("setblock " + coords(power) + " minecraft:redstone_block");
+        int[] on = sampleRedstoneLamp(context, chunk, opening, lamp, power, probe, floor, true);
+        if (on[0] <= off[0] + 8 || on[1] <= off[1] + 30)
+            throw new AssertionError("Saved redstone lamp power did not illuminate the covered floor: off="
+                    + java.util.Arrays.toString(off) + ", on=" + java.util.Arrays.toString(on));
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Offscreen redstone source was absent after disk reload: saved lamp light {}→{}, GPU floor {}→{}",
+                off[0], on[0], off[1], on[1]);
+    }
+
+    private static int[] sampleRedstoneLamp(ClientGameTestContext context, ChunkPos chunk, PortalOpening opening,
+                                          BlockPos lamp, BlockPos power, BlockPos probe, BlockPos floor, boolean lit) {
+        context.waitFor(client -> {
+            var state = client.level.getBlockState(lamp);
+            return client.level.getBlockState(opening.corner()).is(Blocks.NETHER_PORTAL)
+                    && client.level.getBlockState(power).is(lit ? Blocks.REDSTONE_BLOCK : Blocks.AIR)
+                    && state.is(Blocks.REDSTONE_LAMP) && state.getValue(BlockStateProperties.LIT) == lit
+                    && (lit ? liveLight(client, probe, LightLayer.BLOCK) >= 12 : liveLight(client, probe, LightLayer.BLOCK) == 0);
+        }, 150);
+        var actual = context.computeOnClient(client -> {
+            var capture = NetherSnapshots.capture(client.level, chunk, Vec3.atCenterOf(lamp), 0);
+            return new CapturedRedstone(capture, liveLight(client, probe, LightLayer.BLOCK));
+        });
+        SnapshotRegion snapshot;
+        try {
+            var viewer = new PortalOpening("minecraft:the_nether", new BlockPos(0, 49, 2), Direction.Axis.X, 2, 3);
+            var tag = NetherSnapshots.encodeRegion(actual.capture());
+            tag.put("viewer", viewer.toTag());
+            tag.put("destination", opening.toTag());
+            var strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
+            var codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, Blocks.AIR.defaultBlockState());
+            var file = java.nio.file.Files.createTempFile("portal-redstone-light-", ".nbt");
+            try {
+                NbtIo.writeCompressed(tag, file);
+                snapshot = SnapshotRegion.read(file, viewer, codec);
+            } finally {
+                java.nio.file.Files.deleteIfExists(file);
+            }
+        } catch (IOException failure) {
+            throw new AssertionError("Could not reload the redstone lamp snapshot", failure);
+        }
+        if (snapshot.blockState(power).isPresent()
+                || snapshot.blockState(lamp).orElseThrow().getValue(BlockStateProperties.LIT) != lit) {
+            throw new AssertionError("Invalid omission or redstone lamp LIT did not survive the snapshot codec");
+        }
+        var detached = SnapshotBlockLight.rebuild(snapshot);
+        int rebuilt = detached.at(probe, LightLayer.BLOCK).orElseThrow();
+        if (rebuilt != actual.liveBlockLight())
+            throw new AssertionError("Block-light mismatch with redstone source outside snapshot: " + rebuilt + " vs " + actual.liveBlockLight());
+        var pixels = new CompletableFuture<int[]>();
+        context.runOnClient(client -> PreviewMeshProbe.compile(client, client.level, snapshot, detached, mesh -> {
+            var solid = mesh.renderedLayers.get(ChunkSectionLayer.SOLID);
+            if (solid == null) throw new AssertionError("Redstone fixture had no solid mesh");
+            var eye = new Vec3((floor.getX() & 15) + 0.5, (floor.getY() & 15) + 3.5, (floor.getZ() & 15) + 0.5);
+            var clip = new Matrix4f().perspective(0.9f, 1, 32, 0.1f, true)
+                    .lookAlong(0, -1, 0, 0, 0, -1).translate((float) -eye.x, (float) -eye.y, (float) -eye.z);
+            var target = new PreviewTarget(64, 64, snapshot.lighting());
+            target.draw(client, List.of(solid), null, null, clip, new Vector4f(0, 0, 0, 1), eye);
+            read(target, pixels);
+        }));
+        context.waitFor(client -> pixels.isDone(), 120);
+        return new int[]{rebuilt, red(pixels.join()[32 * 64 + 32])};
+    }
+
     private static int liveLight(net.minecraft.client.Minecraft client, BlockPos pos, LightLayer layer) {
         return client.level.getLightEngine().getLayerListener(layer).getLightValue(pos);
     }
@@ -260,6 +350,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
         return "%d %d %d".formatted(pos.getX(), pos.getY(), pos.getZ());
     }
 
+    private record CapturedRedstone(NetherSnapshots.Capture capture, int liveBlockLight) {}
     private record RoofSample(SnapshotRegion snapshot, List<Integer> liveLight) {}
     private record RoofPixel(BlockPos position, CompletableFuture<int[]> readback) {}
 
