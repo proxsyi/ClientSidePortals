@@ -9,7 +9,7 @@
 - Prototype a developer-only preview that meshes a bounded group of saved Nether sections with native block models and composites it into an aligned portal with depth clipping.
 - Detect visible linked Nether portals automatically in dev builds, with safe fallback for missing or occluded views.
 - Preview equal-size openings with either aligned or rotated axes, and rebuild detached Overworld skylight.
-- Add a reversible preview dissolve and a developer-only Survival crossing veil that reveals the destination after it renders.
+- Add a reversible preview dissolve when walking through a Nether portal without committing to a transfer.
 - Add horizontal End entrance and return previews using exact source tiles and the observed landing.
 - Verify a real unmodified loopback server without sending or receiving portal data from peers.
 - Render known dropped item sprites and regular closed single chests from safe snapshot metadata.
@@ -31,4 +31,5 @@
 - Render the saved Nether-route destination around the real moving camera during confirmed local arrivals, then blend into the live view. A default-on Mod Menu setting controls this arrival-only feature.
 - Prepare the return preview from the scene just left, without waiting on disk or reusing an obsolete saved view.
 - Respect Minecraft’s opaque or cutout leaf setting in cached portal views and smoothly fade nearby live objects into the arrival scene.
+- Keep the Survival portal countdown separate from committed loading. Continue the dissolve past the visible portal film, and use vanilla loading instead of a generated veil when no matching arrival snapshot is ready.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

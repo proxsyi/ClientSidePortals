@@ -1,4 +1,6 @@
 {
+  "client_side_portals.arrival.preparing": "Loading destination…",
+  "client_side_portals.arrival.finishing": "Finishing terrain…",
   "client_side_portals.settings.title": "Client Side Portals",
   "client_side_portals.settings.snapshot_arrival": "Snapshot arrival",
   "client_side_portals.settings.snapshot_arrival.tooltip": "On local Nether crossings, render the saved destination around your moving camera while live terrain finishes loading. Turning this off uses vanilla arrival loading."

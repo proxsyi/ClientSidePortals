@@ -18,6 +18,7 @@ import java.nio.file.Files;
 @SuppressWarnings("UnstableApiUsage")
 public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     private static final String HOLD_SCENE = "clientSidePortals.testHoldCreativeArrivalScene";
+    private static final String HOLD_LEVEL = "clientSidePortals.testHoldLevelReadiness";
     private static final String NETHER = "execute in minecraft:the_nether run ";
     private static final PortalOpening NETHER_OPENING =
             new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), Direction.Axis.X, 2, 3);
@@ -48,8 +49,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             long firstCommit = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
             long firstFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             long firstBreak = context.computeOnClient(client -> PortalTransitions.revealFrameCount());
+            long coldSurvival = context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount());
             if (!creative) {
-                server.runCommand("gamerule minecraft:players_nether_portal_default_delay 0");
+                server.runCommand("gamerule minecraft:players_nether_portal_default_delay " + (timedReturn ? 20 : 0));
                 server.runCommand("gamemode survival @a");
             } else server.runCommand("gamemode creative @a");
             server.runCommand("tp @a 39.5 81 4.5 180 0");
@@ -58,10 +60,11 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     && client.level.getBlockState(NETHER_OPENING.corner()).is(Blocks.NETHER_PORTAL), 240);
             var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
             context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
-            if (context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != firstCommit + 1
-                    || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != firstFallback + 1
+            if (context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != firstCommit + (timedReturn ? 0 : 1)
+                    || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != firstFallback + (timedReturn ? 0 : 1)
+                    || context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount()) != coldSurvival + (timedReturn ? 1 : 0)
                     || context.computeOnClient(client -> PortalTransitions.revealFrameCount()) != firstBreak) {
-                throw new AssertionError("Uncached instant crossing did not use the unanimated native fallback");
+                throw new AssertionError("Uncached crossing did not use the unanimated native fallback");
             }
             game.getConnection().waitForChunksRender();
             server.runCommand(NETHER + "tp @a 4.5 49 7.5 180 0");
@@ -90,11 +93,19 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             long sceneHold = context.computeOnClient(client -> PortalTransitions.instantWaitingForSceneFrameCount());
             long snapshotFrames = context.computeOnClient(client -> PortalTransitions.snapshotFrameCount());
             long earlyInput = context.computeOnClient(client -> PortalTransitions.earlySnapshotInputCount());
+            long statusFrames = context.computeOnClient(client -> PortalTransitions.survivalBackgroundCueFrameCount());
+            long nativeScreenFrames = context.computeOnClient(client -> PortalTransitions.survivalSnapshotLoadingFrameCount());
             try {
                 System.setProperty(HOLD_SCENE, "true");
                 if (snapshotEnabled) System.setProperty("clientSidePortals.testHoldArrivalSectionCallback", "true");
                 if (timedReturn) {
+                    System.setProperty(HOLD_LEVEL, "true");
                     context.getInput().holdKeyFor(options -> options.keyUp, 6);
+                    context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
+                            && client.gui.screen() instanceof LevelLoadingScreen
+                            && PortalTransitions.survivalSnapshotLoadingFrameCount() > nativeScreenFrames, 120);
+                    PortalShowcaseCapture.still(context, "survival-committed-snapshot-loading");
+                    System.clearProperty(HOLD_LEVEL);
                 } else server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
                         && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null
@@ -142,6 +153,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     server.runCommand("summon minecraft:slime 40.65 81 0.5 {Size:1,NoAI:1b,NoGravity:1b}");
                     context.waitFor(client -> PortalTransitions.nearbyBlockArrivalCount() > changedBlocks
                             && PortalTransitions.nearbyEntityArrivalCount() > newEntities, 20);
+                    context.waitFor(client -> PortalTransitions.survivalBackgroundCueFrameCount() > statusFrames, 25);
                     if (context.computeOnClient(client -> PortalTransitions.completedCount()) != completed)
                         throw new AssertionError("Snapshot retired before the newly arrived block and entity could fade");
                     LoggerFactory.getLogger("client_side_portals_test").info(
@@ -149,12 +161,21 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 }
             } finally {
                 System.clearProperty(HOLD_SCENE);
+                System.clearProperty(HOLD_LEVEL);
                 System.clearProperty("clientSidePortals.testHoldArrivalSectionCallback");
             }
             if (timedReturn) PortalShowcaseCapture.clip(context, "late-live-objects-fade", 16, 1);
             context.waitFor(client -> !(client.gui.screen() instanceof LevelLoadingScreen)
                     && PortalTransitions.completedCount() == completed + 1
                     && (timedReturn || PortalTransitions.instantPreviewBlendCount() > blendFrames), 120);
+            if (timedReturn) {
+                var timing = context.computeOnClient(client -> PortalTransitions.lastSurvivalArrivalTiming());
+                if (timing == null || timing.poseMs() > timing.inputMs()
+                        || timing.inputMs() > timing.blendMs() || timing.blendMs() > timing.finishedMs()) {
+                    throw new AssertionError("Invalid committed Survival handoff timing: " + timing);
+                }
+                LoggerFactory.getLogger("client_side_portals_test").info("Survival committed loading timing: {}", timing);
+            }
             if (context.computeOnClient(c -> PortalTransitions.revealFrameCount()) != breakFrames
                     || context.computeOnClient(c -> PortalTransitions.sampledFrameCount()) != sampled)
                 throw new AssertionError("Snapshot arrival used the legacy animation or CPU tile readback");

@@ -83,12 +83,11 @@ abstract class ClientRespawnMixin {
                         commit.instant());
                 if (!snapshot && commit.instant()) {
                     PortalTransitions.useNativeInstantArrival(destination);
-                } else if (!snapshot && (PreviewMeshProbe.preparedLocalCrossing(client) || predicted != null)) {
-                    if (PortalSettings.legacyTransitionTest()) {
-                        PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client, predicted), predicted);
-                    } else if (PortalSettings.snapshotArrival()) {
-                        PortalTransitions.commit(destination, null, predicted);
-                    }
+                } else if (!snapshot && PortalSettings.legacyTransitionTest()
+                        && (PreviewMeshProbe.preparedLocalCrossing(client) || predicted != null)) {
+                    PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client, predicted), predicted);
+                } else if (!snapshot) {
+                    PortalTransitions.useNativeSurvivalArrival(destination);
                 }
             }
         }

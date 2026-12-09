@@ -240,16 +240,23 @@ final class PreviewSession {
 
     static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {
         Active current = active;
-        if (current == null || current.level != client.level || current.viewer == null || current.target == null
-                || current.lastProjection == null || landing == null || client.player == null
-                || !client.options.getCameraType().isFirstPerson()) return null;
+        if (!hasArrivalSource(client, current, landing)) return null;
         return drawArrival(client, current, landing.position().add(0, client.player.getEyeHeight(), 0),
                 landing.yaw(), landing.pitch(), current.lastProjection, true);
     }
 
     static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client, NetherLanding landing) {
         Active current = active;
-        if (preparedNetherFrame(client, landing) == null) return null;
+        if (!hasArrivalSource(client, current, landing)) return null;
+        // Validate coverage without submitting a GPU frame before the respawn
+        // packet can install the destination. This view is never shown until the
+        // committed destination actually draws its authoritative camera.
+        var worldEye = landing.position().add(0, client.player.getEyeHeight(), 0);
+        var view = arrivalView(current, worldEye, landing.yaw(), landing.pitch(), current.lastProjection);
+        if (!current.hasLandingForeground(view.clip(), view.bounds(), view.eye(),
+                client.options.getEffectiveRenderDistance(), view.plane())
+                || current.select(view.clip(), view.bounds(), view.eye(),
+                        client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
         current.arrivalReferences++;
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
             private boolean closed;
@@ -277,8 +284,15 @@ final class PreviewSession {
         };
     }
 
-    private static com.mojang.blaze3d.pipeline.RenderTarget drawArrival(Minecraft client, Active current,
-            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate) {
+    private static boolean hasArrivalSource(Minecraft client, Active current, NetherLanding landing) {
+        return current != null && current.level == client.level && current.viewer != null && current.target != null
+                && current.lastProjection != null && landing != null && client.player != null
+                && client.options.getCameraType().isFirstPerson();
+    }
+
+    private record ArrivalView(Vec3 eye, Matrix4f clip, Vector4f plane, ApertureSectionCull.Bounds bounds) {}
+
+    private static ArrivalView arrivalView(Active current, Vec3 worldEye, float yaw, float pitch, Matrix4f projection) {
         // Use the destination camera, never reproject a photograph of the portal.
         Vec3 eye = worldEye.subtract(sectionOrigin(current.anchor));
         Vec3 direction = Vec3.directionFromRotation(pitch, yaw);
@@ -288,7 +302,16 @@ final class PreviewSession {
                 .lookAt((float) eye.x, (float) eye.y, (float) eye.z, (float) look.x, (float) look.y, (float) look.z,
                         (float) up.x, (float) up.y, (float) up.z);
         var plane = new Vector4f(0, 0, 0, 1);
-        var bounds = ApertureSectionCull.fromMask(clip, List.of());
+        return new ArrivalView(eye, clip, plane, ApertureSectionCull.fromMask(clip, List.of()));
+    }
+
+    private static com.mojang.blaze3d.pipeline.RenderTarget drawArrival(Minecraft client, Active current,
+            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate) {
+        var view = arrivalView(current, worldEye, yaw, pitch, projection);
+        var eye = view.eye();
+        var clip = view.clip();
+        var plane = view.plane();
+        var bounds = view.bounds();
         int distance = client.options.getEffectiveRenderDistance();
         // The landing camera can see uncached sides of the opening, particularly
         // when facing back out of the Nether. Do not freeze a partially populated

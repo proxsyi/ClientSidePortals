@@ -15,6 +15,7 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
@@ -23,6 +24,7 @@ public final class PortalTransitions {
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final long LOADING_TEXT_NS = 1_000_000_000L;
+    private static final long STATUS_GRACE_NS = 350_000_000L;
     private static final long SCENE_QUIET_NS = 180_000_000L;
     private static final long ARRIVAL_HOLD_LIMIT_NS = 2_500_000_000L;
     private static final int PIXELS_X = 26;
@@ -52,6 +54,13 @@ public final class PortalTransitions {
     private static long nearbyChunkArrivals;
     private static long nearbyBlockArrivals;
     private static long nearbyEntityArrivals;
+    private static long survivalNativeFallbacks;
+    private static long survivalSnapshotLoadingFrames;
+    private static long survivalBackgroundCueFrames;
+    private static SurvivalArrivalTiming lastSurvivalArrival;
+
+    public record SurvivalArrivalTiming(long poseMs, long inputMs, long blendMs, long finishedMs,
+                                       boolean overlappedPacketQuiet) {}
 
     private PortalTransitions() {}
 
@@ -91,8 +100,7 @@ public final class PortalTransitions {
                     || client.levelRenderer.isSectionCompiledAndVisible(camera.blockPos, 0L);
             long now = System.nanoTime();
             if (state.instant || state.snapshot != null) {
-                if (!instantReadyToReveal(state, client, camera.blockPos.getX() >> 4,
-                        camera.blockPos.getZ() >> 4, withinTerrain, cameraReady, now)) return;
+                if (!readyToReveal(state, client, camera, withinTerrain, cameraReady, now)) return;
             } else if (!cameraReady) return;
             confirmPosition(state, client);
             state.ready = now;
@@ -120,9 +128,10 @@ public final class PortalTransitions {
                                          boolean instant) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !PortalSettings.snapshotArrival()
                 || destination == null || expected == null || !client.hasSingleplayerServer()) return false;
+        long committed = System.nanoTime();
         SnapshotArrival snapshot = PreviewMeshProbe.retainArrival(client, expected);
         if (snapshot == null) return false;
-        var state = new Crossing(destination, System.nanoTime(), expected, instant);
+        var state = new Crossing(destination, committed, expected, instant);
         state.snapshot = snapshot;
         replace(state);
         if (instant) {
@@ -130,6 +139,12 @@ public final class PortalTransitions {
             instantPreviewCommits++;
         }
         return true;
+    }
+
+    public static void useNativeSurvivalArrival(ClientLevel destination) {
+        if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
+        survivalNativeFallbacks++;
+        replace(null);
     }
 
     public static void useNativeInstantArrival(ClientLevel destination) {
@@ -145,23 +160,41 @@ public final class PortalTransitions {
         if (previous != null && previous.snapshot != null) previous.snapshot.close();
     }
 
-    private static boolean instantReadyToReveal(Crossing state, Minecraft client, int chunkX, int chunkZ,
-                                                  boolean withinTerrain, boolean cameraReady, long now) {
+    private static boolean readyToReveal(Crossing state, Minecraft client, CameraRenderState camera,
+                                         boolean withinTerrain, boolean cameraReady, long now) {
         if (state.firstHudFrame == 0) state.firstHudFrame = now;
-        // An active renderer can continuously rebuild. Never hold the player's view
-        // indefinitely, nor require a world/chunk/tick action to satisfy this visual check.
+        // Rendering stability may never settle if a player keeps moving. Neither
+        // the countdown nor input/collision waits for this presentation decision.
         if (now - state.firstHudFrame >= ARRIVAL_HOLD_LIMIT_NS) return true;
-        boolean sceneReady = state.confirmed && cameraReady && (!withinTerrain
-                || (hasNearbyColumns(state.destination, chunkX, chunkZ) && client.levelRenderer.hasRenderedAllSections()));
-        int loadedColumns = state.destination.getChunkSource().getLoadedChunksCount();
-        if (!sceneReady || loadedColumns != state.lastLoadedColumns) {
-            state.lastLoadedColumns = loadedColumns;
-            state.quietSince = 0;
-        }
-        if (sceneReady && state.quietSince == 0) state.quietSince = now;
-        if (sceneReady && now - state.quietSince >= SCENE_QUIET_NS) {
-            instantReadyReturns++;
-            return true;
+        var block = camera.blockPos;
+        boolean localData = !withinTerrain
+                || hasNearbyColumns(state.destination, block.getX() >> 4, block.getZ() >> 4);
+        boolean sceneReady = state.confirmed && cameraReady && localData;
+        if (!state.instant) {
+            // Count the packet quiet interval while native meshes are compiling.
+            // A complete native scene is still required; never reveal a clear
+            // nearby landing over obviously missing farther visible terrain.
+            boolean full = sceneReady && (!withinTerrain || client.levelRenderer.hasRenderedAllSections());
+            state.completeSceneFrames = full ? state.completeSceneFrames + 1 : 0;
+            state.stillRendering = !full;
+            if (state.completeSceneFrames == 1)
+                state.overlappedPacketQuiet = now - state.lastNearbyArrival >= SCENE_QUIET_NS;
+            if (state.completeSceneFrames >= 2 && now - state.lastNearbyArrival >= SCENE_QUIET_NS) {
+                instantReadyReturns++;
+                return true;
+            }
+        } else {
+            sceneReady &= !withinTerrain || client.levelRenderer.hasRenderedAllSections();
+            int loadedColumns = state.destination.getChunkSource().getLoadedChunksCount();
+            if (!sceneReady || loadedColumns != state.lastLoadedColumns) {
+                state.lastLoadedColumns = loadedColumns;
+                state.quietSince = 0;
+            }
+            if (sceneReady && state.quietSince == 0) state.quietSince = now;
+            if (sceneReady && now - state.quietSince >= SCENE_QUIET_NS) {
+                instantReadyReturns++;
+                return true;
+            }
         }
         instantWaitingForSceneFrames++;
         return false;
@@ -177,9 +210,12 @@ public final class PortalTransitions {
         var position = client.player.blockPosition();
         int dx = Math.abs(chunkX - (position.getX() >> 4));
         int dz = Math.abs(chunkZ - (position.getZ() >> 4));
-        int radius = kind == VisualArrival.CHUNK ? client.options.getEffectiveRenderDistance() : 2;
+        int radius = kind == VisualArrival.CHUNK
+                ? (state.instant ? client.options.getEffectiveRenderDistance() : 2) : 2;
         if (dx > radius || dz > radius) return;
         state.quietSince = 0;
+        state.lastNearbyArrival = System.nanoTime();
+        state.completeSceneFrames = 0;
         switch (kind) {
             case CHUNK -> nearbyChunkArrivals++;
             case BLOCK -> nearbyBlockArrivals++;
@@ -250,6 +286,7 @@ public final class PortalTransitions {
             if (state.frame == null) return false;
             ArrivalOverlay.draw(state.frame, graphics, 255);
             if (state.instant) instantPreviewFrames++;
+            else survivalSnapshotLoadingFrames++;
             return true;
         }
         int[] confirmedColors = state.confirmed && !state.rejectPreview ? state.pixels : null;
@@ -259,9 +296,18 @@ public final class PortalTransitions {
         return true;
     }
 
-    public static boolean hideLoadingText(Minecraft client, LevelLoadingScreen.Reason reason) {
+    public static boolean replaceLoadingForeground(Minecraft client, GuiGraphicsExtractor graphics,
+                                                   LevelLoadingScreen.Reason reason) {
         Crossing state = loadingState(client, reason);
         if (state == null || state.instant) return false;
+        if (state.snapshot != null) {
+            if (state.frame == null) return false;
+            if (System.nanoTime() - state.committed >= STATUS_GRACE_NS) {
+                graphics.text(client.font, Component.translatable("client_side_portals.arrival.preparing"),
+                        8, 8, 0xffdadada);
+            }
+            return true;
+        }
         boolean hide = System.nanoTime() - state.committed < LOADING_TEXT_NS;
         if (hide) quietLoadingFrames++;
         else nativeLoadingTextFrames++;
@@ -297,6 +343,7 @@ public final class PortalTransitions {
             }
         } else {
             state.confirmed = true;
+            state.firstAuthoritative = System.nanoTime();
         }
     }
 
@@ -304,6 +351,7 @@ public final class PortalTransitions {
         Crossing state = crossing;
         if (state == null || client.level != state.destination || client.gui.screen() != null) return;
         long now = System.nanoTime();
+        if (state.firstInteractive == 0) state.firstInteractive = now;
         if (state.ready == 0 && (state.instant || state.snapshot != null)) {
             if (state.firstHudFrame == 0) state.firstHudFrame = now;
             if (now - state.firstHudFrame >= ARRIVAL_HOLD_LIMIT_NS) state.ready = now;
@@ -315,16 +363,30 @@ public final class PortalTransitions {
                 if (state.frame == null) return;
                 ArrivalOverlay.draw(state.frame, graphics, 255);
                 if (state.instant) instantPreviewFrames++;
-            } else pixels(graphics, 0, state.confirmed && !state.rejectPreview ? state.pixels : null);
-            if (!state.instant && elapsed >= LOADING_TEXT_NS)
-                graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
-                        graphics.guiWidth() / 2, graphics.guiHeight() / 2, 0xffffffff);
+                else if (state.stillRendering && now - state.firstInteractive >= STATUS_GRACE_NS) {
+                    graphics.text(client.font, Component.translatable("client_side_portals.arrival.finishing"),
+                            8, 8, 0xffdadada);
+                    survivalBackgroundCueFrames++;
+                }
+            } else {
+                pixels(graphics, 0, state.confirmed && !state.rejectPreview ? state.pixels : null);
+                if (elapsed >= LOADING_TEXT_NS)
+                    graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
+                            graphics.guiWidth() / 2, graphics.guiHeight() / 2, 0xffffffff);
+            }
             deferredHudCoverFrames++;
             return;
         }
         if (state.snapshot != null) {
             int alpha = state.frame == null ? 0 : state.blend.sample(state.ready, now);
             if (alpha == 0) {
+                if (!state.instant && state.firstAuthoritative != 0) {
+                    lastSurvivalArrival = new SurvivalArrivalTiming(
+                            (state.firstAuthoritative - state.committed) / 1_000_000,
+                            (state.firstInteractive - state.committed) / 1_000_000,
+                            (state.ready - state.committed) / 1_000_000,
+                            (now - state.committed) / 1_000_000, state.overlappedPacketQuiet);
+                }
                 replace(null);
                 completed++;
                 return;
@@ -388,6 +450,10 @@ public final class PortalTransitions {
     public static long instantReadyReturnCount() { return instantReadyReturns; }
     public static long instantWaitingForSceneFrameCount() { return instantWaitingForSceneFrames; }
 
+    public static long survivalNativeFallbackCount() { return survivalNativeFallbacks; }
+    public static long survivalSnapshotLoadingFrameCount() { return survivalSnapshotLoadingFrames; }
+    public static long survivalBackgroundCueFrameCount() { return survivalBackgroundCueFrames; }
+    public static SurvivalArrivalTiming lastSurvivalArrivalTiming() { return lastSurvivalArrival; }
     public static long nearbyBlockArrivalCount() { return nearbyBlockArrivals; }
     public static long nearbyEntityArrivalCount() { return nearbyEntityArrivals; }
     public static long nearbyChunkArrivalCount() { return nearbyChunkArrivals; }
@@ -401,6 +467,12 @@ public final class PortalTransitions {
         final NetherLanding expected;
         final boolean instant;
         long firstHudFrame;
+        long firstAuthoritative;
+        long firstInteractive;
+        long lastNearbyArrival;
+        int completeSceneFrames;
+        boolean stillRendering;
+        boolean overlappedPacketQuiet;
         long quietSince;
         int lastLoadedColumns = -1;
         long ready;
@@ -416,6 +488,7 @@ public final class PortalTransitions {
         Crossing(ClientLevel destination, long now, NetherLanding expected, boolean instant) {
             this.destination = destination;
             this.committed = now;
+            this.lastNearbyArrival = now;
             this.expected = expected;
             this.instant = instant;
         }
