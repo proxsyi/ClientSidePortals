@@ -129,6 +129,8 @@ Review the generated clips and original frames for visible seams, patches of mis
 
 ### LOD compatibility gates (not yet supported)
 
+Stage the pinned development artifacts with Python 3.11+ using `python3 tools/prepare-lod-fixture.py voxy` or `python3 tools/prepare-lod-fixture.py distant-horizons`. The script checks publisher SHA-512 hashes and writes each profile to its own ignored `build/portal-lod-*/mods/`, without opening Minecraft or changing the playtest. Use the project’s existing Fabric API when actually wiring the disposable test launcher.
+
 Keep these separate from the installed Sodium playtest. After the Iris smoke check, start with [Voxy 0.2.21 beta](https://modrinth.com/mod/voxy/version/5tsTC1sY) and Sodium 0.9.4 without Iris on a native OpenGL 4.6 GPU. That Voxy build declares Iris 1.12 and newer incompatible, so do not force a shared loader profile. Apple's bundled Voxy natives do not change macOS's OpenGL version; treat the optional [GLA bridge](https://modrinth.com/mod/gla/version/3y0lo8dU) as a separate experiment. Use [Distant Horizons 3.4.1 for 26.3](https://modrinth.com/mod/distanthorizons/version/IhoXrCRh) independently, starting without shaders.
 
 Check a disposable confirmed portal pair with a near occluder and a landmark beyond native view distance but within the LOD distance. First prove the provider is drawing outside the aperture. Then look for the far marker inside the aperture from multiple poses, without a leak, frame freeze, or lower-detail replacement of the original snapshot. Host coexistence is not proof of destination LOD. Test each provider separately before trying a combined profile; don't claim a mode that the provider disabled.
