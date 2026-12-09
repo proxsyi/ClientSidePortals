@@ -575,14 +575,25 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         } catch (IOException failure) {
             throw new UncheckedIOException(failure);
         } finally {
-            reloadPacksAndPortal(context, portal, originalPacks, "");
             try {
+                reloadPacksAndPortal(context, portal, originalPacks, "");
+                var restored = new CompletableFuture<int[]>();
+                context.runOnClient(client -> readPortalCenter(client, restored));
+                context.waitFor(client -> restored.isDone(), 100);
+                long stalePixels = cyanPixels(restored.join()) - cyanPixels(originalPixels);
+                if (stalePixels >= 100)
+                    throw new AssertionError("Removed resource-pack colors still visible in the cached portal: " + stalePixels);
+                LoggerFactory.getLogger("client_side_portals_test")
+                        .info("Restored original resource-pack colors in the cached portal (cyan delta {})", stalePixels);
+            } finally {
                 for (var file : List.of(texture, texture.getParent(), folder.resolve("assets/minecraft/textures"),
                         folder.resolve("assets/minecraft"), folder.resolve("assets"), metadata, folder)) {
-                    Files.deleteIfExists(file);
+                    try {
+                        Files.deleteIfExists(file);
+                    } catch (IOException failure) {
+                        throw new UncheckedIOException(failure);
+                    }
                 }
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
             }
         }
     }
@@ -601,9 +612,14 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         });
         context.waitFor(client -> reload.isDone(), 360);
         reload.join();
+        // A ready near section does not prove that the reloaded landmark has
+        // reached the framebuffer. Gate the readback on a new complete portal
+        // composition containing the actual crimson-wall section.
+        var wall = SectionPos.of(0, 3, 1);
         context.waitFor(client -> client.gui.screen() == null
                 && PreviewSession.isPreparedFor(client.level, portal)
-                && PreviewSession.frameCount() > frames + 3, 240);
+                && PreviewSession.frameCount() > frames + 3
+                && PreviewSession.lastNativeCompositeIncluded(wall), 240);
     }
 
     private static long cyanPixels(int[] pixels) {
