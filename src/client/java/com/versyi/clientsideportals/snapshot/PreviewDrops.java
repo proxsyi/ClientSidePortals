@@ -71,13 +71,8 @@ final class PreviewDrops {
             visible.add(new Quad(pos, side, sprite));
         }
         if (visible.isEmpty()) return 0;
-        var heap = encoder.transientMemory();
-        GpuBufferSlice vertices;
-        GpuBufferSlice view;
-        int count = visible.size() * TRIANGLES.length;
-        try (var mapped = heap.allocateGpuMapped(count * 20, 16, GpuBuffer.USAGE_VERTEX)) {
+        drawAtlas(encoder, target, atlas, clip, hiddenPlane, visible.size() * TRIANGLES.length, data -> {
             int offset = 0;
-            var data = mapped.data();
             for (var quad : visible) {
                 for (int index : TRIANGLES) {
                     boolean right = index == 1 || index == 2;
@@ -91,6 +86,17 @@ final class PreviewDrops {
                     offset += 20;
                 }
             }
+        });
+        return visible.size();
+    }
+
+    static void drawAtlas(CommandEncoder encoder, RenderTarget target, TextureAtlas atlas, Matrix4f clip,
+                          Vector4f hiddenPlane, int count, java.util.function.Consumer<java.nio.ByteBuffer> write) {
+        var heap = encoder.transientMemory();
+        GpuBufferSlice vertices;
+        GpuBufferSlice view;
+        try (var mapped = heap.allocateGpuMapped(count * 20, 16, GpuBuffer.USAGE_VERTEX)) {
+            write.accept(mapped.data());
             vertices = mapped.slice();
         }
         int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
@@ -99,7 +105,7 @@ final class PreviewDrops {
             hiddenPlane.get(64, mapped.data());
             view = mapped.slice();
         }
-        try (var pass = encoder.createRenderPass(() -> "Snapshot item sprites", target.getColorTextureView(), Optional.empty(),
+        try (var pass = encoder.createRenderPass(() -> "Snapshot atlas geometry", target.getColorTextureView(), Optional.empty(),
                 target.getDepthTextureView(), OptionalDouble.empty())) {
             pass.setPipeline(RenderSystem.getCompiledPipeline(PIPELINE));
             pass.setUniform("DropView", view);
@@ -108,7 +114,6 @@ final class PreviewDrops {
             pass.setVertexBuffer(0, vertices);
             pass.draw(count, 1, 0, 0);
         }
-        return visible.size();
     }
 
     private record Quad(Vec3 center, Vec3 side, TextureAtlasSprite sprite) {}

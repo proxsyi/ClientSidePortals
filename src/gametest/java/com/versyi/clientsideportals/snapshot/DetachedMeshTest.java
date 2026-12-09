@@ -51,6 +51,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var opaqueColors = new CompletableFuture<int[]>();
             var glassColors = new CompletableFuture<int[]>();
             var dropColors = new CompletableFuture<int[]>();
+            var chestColors = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
                 var level = client.level;
                 var player = client.player;
@@ -68,6 +69,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     var opaqueProbe = new PreviewTarget(160, 90);
                     var glassProbe = new PreviewTarget(160, 90);
                     var dropProbe = new PreviewTarget(160, 90);
+                    var chestProbe = new PreviewTarget(160, 90);
                     var glass = compiled.renderedLayers.get(ChunkSectionLayer.TRANSLUCENT);
                     if (glass == null || compiled.transparencyState == null)
                         throw new AssertionError("Native compiler omitted the stained-glass layer");
@@ -83,6 +85,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     if (sprites != 1) throw new AssertionError("Native item atlas did not contain the saved apple sprite");
                     dropEncoder.submit();
                     colorsBack(dropProbe, dropColors);
+                    var chests = PreviewChests.capture(snapshot);
+                    if (chests.size() != 1 || !chests.getFirst().position().equals(new BlockPos(6, 50, 7)))
+                        throw new AssertionError("Detached chest selection accepted a stale marker or missed the confirmed chest");
+                    chestProbe.draw(client, meshes, projection, noClip);
+                    var chestEncoder = RenderSystem.getDevice().createCommandEncoder();
+                    int rendered = PreviewChests.draw(client, chestEncoder, chestProbe.target(), chests,
+                            new net.minecraft.world.phys.Vec3(0, 48, 0), new net.minecraft.world.phys.Vec3(4.5, 2.5, 11),
+                            projection, noClip);
+                    if (rendered != 1) throw new AssertionError("Native chest atlas or model did not draw");
+                    chestEncoder.submit();
+                    colorsBack(chestProbe, chestColors);
                     colorsBack(opaqueProbe, opaqueColors);
                     colorsBack(glassProbe, glassColors);
                     shown.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
@@ -135,7 +148,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             });
             context.waitFor(client -> visible.isDone() && clipped.isDone()
                     && aperture.isDone() && blocked.isDone() && dissolving.isDone() && tileSamples.isDone()
-                    && opaqueColors.isDone() && glassColors.isDone() && dropColors.isDone(), 300);
+                    && opaqueColors.isDone() && glassColors.isDone() && dropColors.isDone() && chestColors.isDone(), 300);
             int blended = 0;
             var withoutGlass = opaqueColors.join();
             var withGlass = glassColors.join();
@@ -149,6 +162,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             if (dropPixels < 5 || dropPixels > 400)
                 throw new AssertionError("Saved drop did not produce a bounded native sprite: " + dropPixels);
             LoggerFactory.getLogger("client_side_portals_test").info("Saved apple changed {} offscreen GPU pixels", dropPixels);
+            var withChest = chestColors.join();
+            int chestPixels = 0;
+            for (int i = 0; i < withChest.length; i++) if (withChest[i] != withoutGlass[i]) chestPixels++;
+            if (chestPixels < 30 || chestPixels > 1_200)
+                throw new AssertionError("Saved chest did not produce bounded native model pixels: " + chestPixels);
+            LoggerFactory.getLogger("client_side_portals_test").info("Saved closed chest changed {} offscreen GPU pixels", chestPixels);
             if (!tileSamples.join()) throw new AssertionError("Multi-tile mask covered a hole or missed a lit tile");
             long pixels = visible.join();
             if (pixels < 30 || clipped.join() != 0) {
@@ -682,6 +701,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         states.set(rotated ? 1 : 6, 1, 6, Blocks.GLOWSTONE.defaultBlockState());
         states.set(3, 0, 6, Blocks.NETHERRACK.defaultBlockState());
         states.set(4, 2, 8, Blocks.STAINED_GLASS.red().defaultBlockState());
+        states.set(6, 2, 7, Blocks.CHEST.defaultBlockState());
 
         var section = new CompoundTag();
         section.putInt("x", 0);
@@ -734,6 +754,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         var drops = new ListTag();
         drops.add(drop);
         tag.put("items", drops);
+        var marker = new CompoundTag();
+        marker.putString("type", "minecraft:chest");
+        marker.putInt("x", 6);
+        marker.putInt("y", 50);
+        marker.putInt("z", 7);
+        var markers = new ListTag();
+        markers.add(marker);
+        var staleMarker = marker.copy();
+        staleMarker.putInt("x", 7);
+        markers.add(staleMarker);
+        tag.put("blockEntities", markers);
         try {
             var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");
             try {

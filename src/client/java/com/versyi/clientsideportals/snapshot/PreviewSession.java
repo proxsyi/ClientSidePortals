@@ -101,6 +101,7 @@ final class PreviewSession {
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
         session.decor = region.decor();
+        session.chests = PreviewChests.capture(region);
         SectionPos root = session.anchor;
         // Keep candidates for the entire capture, not a nearest-N slice. Geometry is compiled
         // only when it is relevant to the aperture (or its hidden look-ahead margin).
@@ -156,6 +157,8 @@ final class PreviewSession {
             current.terrainCache.invalidate();
             current.target.drawUploaded(client, encoder, layers, clip, plane, eye);
             PreviewDrops.draw(client, encoder, current.target.target(), current.decor, sectionOrigin(current.anchor),
+                    eye, clip, plane);
+            PreviewChests.draw(client, encoder, current.target.target(), current.chests, sectionOrigin(current.anchor),
                     eye, clip, plane);
             encoder.submit();
             landingFrames++;
@@ -363,6 +366,7 @@ final class PreviewSession {
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
+        List<PreviewChests.Chest> chests = List.of();
         final TerrainFrameCache terrainCache = new TerrainFrameCache();
         Matrix4f lastProjection;
         Plan plan;
@@ -476,6 +480,7 @@ final class PreviewSession {
             }
             target.drawUploaded(client, encoder, layers, clip, plane, eye);
             dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
+            PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
             terrainCache.capture(clip, plane, layers, now);
         }
 
