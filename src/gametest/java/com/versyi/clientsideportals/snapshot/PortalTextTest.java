@@ -45,7 +45,7 @@ public final class PortalTextTest implements FabricClientGameTest {
             server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
             server.runCommand("fill 0 81 2 1 83 2 minecraft:nether_portal[axis=x]");
             server.runCommand("fill 0 81 7 1 83 7 minecraft:red_concrete");
-            server.runCommand("tp @a 1 81 -2 0 0");
+            server.runCommand("tp @a 1.0 81 -2.0 0 0");
             server.runCommand("weather clear");
             server.runCommand("time set noon");
             context.waitFor(client -> client.player != null
@@ -56,7 +56,7 @@ public final class PortalTextTest implements FabricClientGameTest {
                 start(context, plain, viewer);
                 int[] baseline = frame(context);
 
-                server.runCommand("summon minecraft:text_display 1 82.55 1.2 {Tags:[\"csp_front\"],billboard:\"center\","
+                server.runCommand("summon minecraft:text_display 1.0 82.55 1.2 {Tags:[\"csp_front\"],billboard:\"center\","
                         + "text:{text:\"WWWWWW\",color:\"white\"},background:1610612736,brightness:{block:15,sky:15}}");
                 context.waitTicks(14);
                 int[] foreground = frame(context);
@@ -75,7 +75,7 @@ public final class PortalTextTest implements FabricClientGameTest {
                 PortalShowcaseCapture.still(context, "portal-text-foreground-blended");
 
                 server.runCommand("kill @e[tag=csp_front]");
-                server.runCommand("summon minecraft:text_display 1 82.55 4.0 {Tags:[\"csp_back\"],billboard:\"center\","
+                server.runCommand("summon minecraft:text_display 1.0 82.55 4.0 {Tags:[\"csp_back\"],billboard:\"center\","
                         + "text:{text:\"WWWWWW\",color:\"light_purple\"},background:16777215,brightness:{block:15,sky:15}}");
                 context.waitTicks(14);
                 int[] behind = frame(context);
@@ -85,7 +85,7 @@ public final class PortalTextTest implements FabricClientGameTest {
                 if (leakedRear != 0) throw new AssertionError("Host text drew through the portal: " + leakedRear);
 
                 server.runCommand("kill @e[tag=csp_back]");
-                server.runCommand("summon minecraft:text_display 1 82.55 1.2 {Tags:[\"csp_front\"],billboard:\"center\","
+                server.runCommand("summon minecraft:text_display 1.0 82.55 1.2 {Tags:[\"csp_front\"],billboard:\"center\","
                         + "text:{text:\"WWWWWW\",color:\"light_purple\"},background:0,brightness:{block:15,sky:15}}");
                 server.runCommand("fill 0 82 0 1 83 0 minecraft:blue_concrete");
                 context.waitFor(client -> client.level != null
