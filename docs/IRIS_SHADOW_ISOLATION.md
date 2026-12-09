@@ -17,6 +17,15 @@ Sildur’s Enhanced Default 1.20 Fast with Iris 1.11.7 and Sodium 0.9.2 casts a 
 3. At the translucent **shadow** submission only, use a separate index list or disjoint shared-index runs that omit the identified quads. A sorted/indexed backend needs an independently owned buffer with its own allocation and lifetime; a shared-index backend may submit contiguous retained quad runs. Normal camera draws, other translucent casters, opaque/cutout terrain, and uncached opening behavior must remain unchanged. Each renderer adapter is optional and must leave the original draw untouched when its ABI, allocation, or provenance is unknown.
 4. Keep the first prototype pinned to the verified Iris/Sodium pair. Prove same-section cyan glass still casts, a stock portal without a complete preview still casts, an eligible aperture no longer casts purple, shader reload/relink/near-plane motion restores fallback promptly, and regular view/foreground pixels are unchanged. Profile warm and moving p95 frame times plus shadow-draw counts before enabling it. No runtime suppression is implemented or enabled by this document.
 
+The separate Rust prototype in `native/src/shadow_indices.rs` tests step 3 using
+final draw-order ownership and a current-frame permit supplied as inputs.
+It does not create either input. It returns the original index slice for
+normal renders, stale frame/mesh identifiers, missing or inconsistent
+provenance, and batches that contain no matching film. A successful filter
+only omits whole six-index quads owned by the permitted opening, without
+changing the order or contents of glass, unknown geometry, or other portal
+quads. No renderer calls it yet.
+
 The glass/no-preview floor fixture is in `IrisShaderActivationTest.verifySildurStockShadow`, exercised by the pinned Sildur profile and `-PportalIrisShadowDiagnostic`. The global pack toggle is deliberately a **test-only negative control**. Use the contrasting glass footprint to reject an adapter that accidentally removes a whole layer or section.
 
 References: [Iris API v0](https://github.com/IrisShaders/Iris/blob/26.1/common/src/api/java/net/irisshaders/iris/api/v0/IrisApi.java) and the pinned fixture JARs from [Iris 1.11.7](https://modrinth.com/mod/iris/version/vTN4NRGW) and [Sodium 0.9.2](https://modrinth.com/mod/sodium/version/bAZQdGpg).
