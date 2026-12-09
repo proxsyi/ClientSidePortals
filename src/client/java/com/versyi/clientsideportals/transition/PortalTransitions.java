@@ -21,6 +21,7 @@ import net.minecraft.resources.Identifier;
 
 /** Developer-only destination view; never changes the server teleport or collision state. */
 public final class PortalTransitions {
+    private static final long TIMED_PEEL_NS = 220_000_000L;
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final long LOADING_TEXT_NS = 1_000_000_000L;
@@ -58,6 +59,7 @@ public final class PortalTransitions {
     private static long survivalSnapshotLoadingFrames;
     private static long survivalBackgroundCueFrames;
     private static long survivalPixelFadeFrames;
+    private static long survivalTerrainBlendFrames;
     private static SurvivalArrivalTiming lastSurvivalArrival;
 
     public record SurvivalArrivalTiming(long poseMs, long inputMs, long blendMs, long finishedMs,
@@ -286,7 +288,7 @@ public final class PortalTransitions {
         if (state == null) return false;
         if (state.snapshot != null) {
             if (state.frame == null) return false;
-            ArrivalOverlay.draw(state.frame, graphics, 255);
+            drawSnapshot(state, graphics, 255, System.nanoTime());
             if (state.instant) instantPreviewFrames++;
             else survivalSnapshotLoadingFrames++;
             return true;
@@ -363,7 +365,7 @@ public final class PortalTransitions {
             if (elapsed >= TIMEOUT_NS) return;
             if (state.snapshot != null) {
                 if (state.frame == null) return;
-                ArrivalOverlay.draw(state.frame, graphics, 255);
+                drawSnapshot(state, graphics, 255, now);
                 if (state.instant) instantPreviewFrames++;
                 else if (state.stillRendering && now - state.firstInteractive >= STATUS_GRACE_NS) {
                     graphics.text(client.font, Component.translatable("client_side_portals.arrival.finishing"),
@@ -393,13 +395,9 @@ public final class PortalTransitions {
                 completed++;
                 return;
             }
-            if (state.instant) {
-                ArrivalOverlay.draw(state.frame, graphics, alpha);
-                instantPreviewBlends++;
-            } else {
-                ArrivalOverlay.drawTimedPixels(state.frame, graphics, alpha);
-                if (alpha < 255) survivalPixelFadeFrames++;
-            }
+            drawSnapshot(state, graphics, alpha, now);
+            if (state.instant) instantPreviewBlends++;
+            else if (alpha < 255) survivalTerrainBlendFrames++;
             return;
         }
         long elapsed = now - state.ready;
@@ -413,6 +411,21 @@ public final class PortalTransitions {
         pixels(graphics, t * t * (3 - 2 * t), state.pixels);
         revealFrames++;
         if (state.pixels != null) frozenRevealFrames++;
+    }
+
+    private static void drawSnapshot(Crossing state, GuiGraphicsExtractor graphics, int alpha, long now) {
+        ArrivalOverlay.draw(state.frame, graphics, alpha);
+        if (state.instant) return;
+        int remaining = timedPeelRemaining(state.committed, now);
+        if (remaining > 0) {
+            ArrivalOverlay.drawTimedPixels(state.frame, graphics, remaining);
+            if (state.ready == 0) survivalPixelFadeFrames++;
+        }
+    }
+
+    static int timedPeelRemaining(long committed, long now) {
+        long elapsed = Math.clamp(now - committed, 0, TIMED_PEEL_NS);
+        return (int) ((TIMED_PEEL_NS - elapsed) * 255 / TIMED_PEEL_NS);
     }
 
     private static void pixels(GuiGraphicsExtractor graphics, float reveal, int[] frozenColors) {
@@ -457,6 +470,7 @@ public final class PortalTransitions {
     public static long instantReadyReturnCount() { return instantReadyReturns; }
     public static long instantWaitingForSceneFrameCount() { return instantWaitingForSceneFrames; }
 
+    public static long survivalTerrainBlendFrameCount() { return survivalTerrainBlendFrames; }
     public static long survivalPixelFadeFrameCount() { return survivalPixelFadeFrames; }
     public static long survivalNativeFallbackCount() { return survivalNativeFallbacks; }
     public static long survivalSnapshotLoadingFrameCount() { return survivalSnapshotLoadingFrames; }

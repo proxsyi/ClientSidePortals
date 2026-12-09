@@ -39,10 +39,9 @@ final class ArrivalOverlay {
         draw(target, graphics, alpha, RenderPipelines.GUI_TEXTURED);
     }
 
-    static void drawTimedPixels(RenderTarget target, GuiGraphicsExtractor graphics, int alpha) {
-        // Keep the untouched endpoint pixel-for-pixel identical to the moving
-        // snapshot. The shader is only needed while there is a dissolve.
-        draw(target, graphics, alpha, alpha < 255 ? TIMED_PIXELS : RenderPipelines.GUI_TEXTURED);
+    static void drawTimedPixels(RenderTarget target, GuiGraphicsExtractor graphics, int remaining) {
+        // The veil is independent of the terrain underneath it and never controls its opacity.
+        draw(target, graphics, remaining, TIMED_PIXELS);
     }
 
     private static void draw(RenderTarget target, GuiGraphicsExtractor graphics, int alpha, RenderPipeline pipeline) {

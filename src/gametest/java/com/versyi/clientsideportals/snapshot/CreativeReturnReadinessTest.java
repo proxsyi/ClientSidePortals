@@ -96,6 +96,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             long snapshotFrames = context.computeOnClient(client -> PortalTransitions.snapshotFrameCount());
             long earlyInput = context.computeOnClient(client -> PortalTransitions.earlySnapshotInputCount());
             long statusFrames = context.computeOnClient(client -> PortalTransitions.survivalBackgroundCueFrameCount());
+            long survivalBlends = context.computeOnClient(c -> PortalTransitions.survivalTerrainBlendFrameCount());
             long nativeScreenFrames = context.computeOnClient(client -> PortalTransitions.survivalSnapshotLoadingFrameCount());
             try {
                 System.setProperty(HOLD_SCENE, "true");
@@ -106,6 +107,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
                             && client.gui.screen() instanceof LevelLoadingScreen
                             && PortalTransitions.survivalSnapshotLoadingFrameCount() > nativeScreenFrames, 120);
+                    if (context.computeOnClient(c -> PortalTransitions.survivalPixelFadeFrameCount()) <= firstTimedPixels)
+                        throw new AssertionError("Timed veil did not start peeling at dimension switch");
+                    PortalShowcaseCapture.clip(context, "survival-pullaway-before-live", 8, 1);
                     PortalShowcaseCapture.still(context, "survival-committed-snapshot-loading");
                     System.clearProperty(HOLD_LEVEL);
                 } else server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
@@ -130,8 +134,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                         && (timedReturn ? PortalTransitions.snapshotFrameCount() > snapshotFrames
                                 : PortalTransitions.instantPreviewFrameCount() > previewFrames), 50);
                 if (context.computeOnClient(c -> PortalTransitions.instantPreviewBlendCount()) != blendFrames
-                        || context.computeOnClient(c -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels)
-                    throw new AssertionError("Arrival started fading while terrain was held unready");
+                        || context.computeOnClient(c -> PortalTransitions.survivalTerrainBlendFrameCount()) != survivalBlends)
+                    throw new AssertionError("Snapshot terrain faded before the live scene was ready");
                 var arrival = context.computeOnClient(client -> client.player.position());
                 long movingFrames = context.computeOnClient(client -> PortalTransitions.movingSnapshotFrameCount());
                 context.getInput().holdKeyFor(options -> options.keyDown, 4);
@@ -174,10 +178,12 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             long timedFrames = context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount())
                     - firstTimedPixels;
             if (timedReturn ? timedFrames < 2 : timedFrames != 0) {
-                throw new AssertionError("Only a timed crossing should reveal across staggered pixel phases; counted "
+                throw new AssertionError("Only a timed crossing should peel the translucent veil before live readiness; counted "
                         + timedFrames + " timed frames");
             }
             if (timedReturn) {
+                if (context.computeOnClient(c -> PortalTransitions.survivalTerrainBlendFrameCount()) <= survivalBlends)
+                    throw new AssertionError("Timed arrival did not fade into live terrain independently of its veil");
                 var timing = context.computeOnClient(client -> PortalTransitions.lastSurvivalArrivalTiming());
                 if (timing == null || timing.poseMs() > timing.inputMs()
                         || timing.inputMs() > timing.blendMs() || timing.blendMs() > timing.finishedMs()) {
