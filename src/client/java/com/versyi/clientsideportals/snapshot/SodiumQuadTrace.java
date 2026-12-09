@@ -209,35 +209,39 @@ public final class SodiumQuadTrace {
             for (var candidate : meshes.values()) {
                 if (!(candidate instanceof Parts mesh) || mesh.traceSplitWrites() <= 0 || mesh.traceOwners() == null)
                     continue;
-                inspectLocalIndices(sorter.getClass().getSimpleName(), mesh, view);
+                inspectLocalIndices(output, sorter, mesh, view);
             }
         } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
             // Unvalidated index stream: no attribution.
         }
     }
 
-    private static void inspectLocalIndices(String sorter, Parts mesh, ByteBuffer view) {
+    private static void inspectLocalIndices(Object output, Object sorter, Parts mesh, ByteBuffer view) {
         readouts.incrementAndGet();
         var read = view.asReadOnlyBuffer().order(ByteOrder.nativeOrder()).asIntBuffer();
         if (read.remaining() == 0 || read.remaining() % 6 != 0) return;
         var owners = mesh.traceOwners();
         int ordinal = 0, portal = 0, glass = 0, unknown = 0, reordered = 0;
         var seen = new BitSet(owners.size());
+        var orderedSlots = new ArrayList<Integer>();
         while (read.hasRemaining()) {
             int base = read.get(), b = read.get(), c = read.get(), d = read.get(), e = read.get(), f = read.get();
             if (base < 0 || base % 4 != 0 || base / 4 >= owners.size() || b != base + 1
                     || c != base + 2 || d != c || e != base + 3 || f != base || seen.get(base / 4)) return;
             int slot = base / 4;
             seen.set(slot);
+            orderedSlots.add(slot);
             if (slot != ordinal++) reordered++;
             Owner owner = owners.get(slot);
             if (owner == null) unknown++;
             else if (owner.kind == Kind.PORTAL) portal++;
             else if (owner.kind == Kind.GLASS) glass++;
         }
-        if (unknown == 0 && portal > 0 && glass > 0 && reordered > 0)
-            indexSample = new IndexSample(sorter, owners.size(), ordinal, portal, glass, unknown,
+        if (unknown == 0 && portal > 0 && glass > 0 && reordered > 0) {
+            indexSample = new IndexSample(sorter.getClass().getSimpleName(), owners.size(), ordinal, portal, glass, unknown,
                     mesh.traceSplitWrites(), reordered, owners.size() - seen.cardinality());
+            SodiumShadowIndexCandidate.prepared(output, sorter, owners, List.copyOf(orderedSlots));
+        }
     }
 
     private static final class Merge {

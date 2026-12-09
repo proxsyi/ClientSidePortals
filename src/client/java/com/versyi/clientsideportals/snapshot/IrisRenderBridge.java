@@ -78,6 +78,8 @@ public final class IrisRenderBridge {
         if (entry) {
             irisEntry = trace;
             tracedEntry++;
+            SodiumShadowIndexCandidate.observeShadowEntry(
+                    permit != null && levelEntry != null && levelEntry.exact(trace) ? permit : null);
         } else {
             irisRestore = trace;
             tracedRestore++;
@@ -142,6 +144,7 @@ public final class IrisRenderBridge {
     static boolean hasPendingShadowPermit() { return MEASURE && permit != null && !accounted; }
 
     static void shadowComposition(PreviewSession.ShadowProof after) {
+        SodiumShadowIndexCandidate.finishFrame(after);
         if (!hasPendingShadowPermit()) return;
         accounted = true;
         if (permit.equals(after) && levelEntry != null && levelEntry.exact(irisEntry) && levelEntry.exact(irisRestore)) {

@@ -471,6 +471,8 @@ final class PreviewSession {
                        long geometryRevision, RenderTarget host,
                        int width, int height, Vec3 position, float yaw, float pitch, Matrix4f viewProjection,
                        ExactSelection exactSelection, List<SectionPos> sections, double side) {
+        PortalOpening sourceOpening() { return session.viewer; }
+
         String describeMismatch(ShadowProof other) {
             if (other == null) return "no exact proof after submission";
             return "session=" + (session == other.session) + ", snapshot=" + (snapshot == other.snapshot)

@@ -267,7 +267,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                     || shadowOff.cyan() > stock.cyan() * 0.2)
                 throw new AssertionError("Control did not isolate independent stained-glass shadows");
             if (Boolean.getBoolean("clientSidePortals.measureSodiumSplitLineage"))
-                verifySplitLineage(context, server);
+                verifySplitLineage(context, server, opening);
         } finally {
             SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
             server.runCommand("fill 9 81 2 10 86 2 minecraft:air");
@@ -284,11 +284,18 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                 && PreviewSession.hidePortalOutline(opening.corner()), 240);
     }
 
-    private static void verifySplitLineage(ClientGameTestContext context, TestServerContext server) {
+    private static void verifySplitLineage(ClientGameTestContext context, TestServerContext server, PortalOpening opening) {
         if (!SodiumQuadTrace.enabled()) throw new AssertionError("Pinned Sodium lineage instrumentation unavailable");
         if (!context.computeOnClient(client -> client.getResourcePackRepository().getSelectedIds()
                 .contains("file/csp-split-fixture")))
             throw new AssertionError("Intersecting geometry fixture pack did not load");
+        boolean candidate = SodiumShadowIndexCandidate.enabled();
+        if (candidate) {
+            setSildurColoredShadows(context, true);
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening)
+                    && PreviewSession.hidePortalOutline(opening.corner()), 240);
+        }
         SodiumQuadTrace.phase(SodiumQuadTrace.Phase.SPLIT);
         server.runCommand("setblock 2 83 1 minecraft:purple_stained_glass");
         server.runCommand("setblock 5 83 1 minecraft:purple_stained_glass");
@@ -296,12 +303,34 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             context.waitFor(client -> SodiumQuadTrace.indexedSample() != null, 180);
             LoggerFactory.getLogger("client_side_portals_test").info("Sodium split and local index provenance: {}",
                     SodiumQuadTrace.indexedSample());
+            if (candidate) verifyShadowIndexCandidate(context);
         } finally {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Sodium split-stage counters: {}", SodiumQuadTrace.splitCounters());
             SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
             server.runCommand("setblock 2 83 1 minecraft:air");
             server.runCommand("setblock 5 83 1 minecraft:air");
+        }
+    }
+
+    private static void verifyShadowIndexCandidate(ClientGameTestContext context) {
+        try {
+            context.waitFor(client -> SodiumShadowIndexCandidate.counts().matched() >= 8, 140);
+            var preview = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts());
+            if (preview.offered() != preview.matched() || preview.removed() != 96 || preview.retained() != 64
+                    || preview.glassKept() != 64)
+                throw new AssertionError("Detached CPU candidate did not exactly match intended owners: " + preview);
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
+            context.waitTicks(16);
+            var stock = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts());
+            if (stock.offered() != preview.offered() || stock.denied() <= preview.denied())
+                throw new AssertionError("Stock-only frame offered an alternate index candidate: " + stock);
+        } finally {
+            LoggerFactory.getLogger("client_side_portals_test").info("Detached CPU shadow index candidate: {}",
+                    context.computeOnClient(client -> SodiumShadowIndexCandidate.counts()));
         }
     }
 
