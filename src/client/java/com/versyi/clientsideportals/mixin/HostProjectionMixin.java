@@ -20,7 +20,10 @@ abstract class HostProjectionMixin {
         return projection;
     }
 
-    @Inject(method = "renderLevel", at = @At("TAIL"))
+    // Iris resolves the shader pack inside LevelRenderer.render. GameRenderer then
+    // clears the main depth attachment for its 3D HUD, so TAIL has lost terrain depth.
+    @Inject(method = "renderLevel", at = @At(value = "INVOKE", shift = At.Shift.AFTER, target =
+            "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"))
     private void csp$renderAfterIrisResolve(CallbackInfo ci) {
         IrisRenderBridge.afterLevelRender();
     }

@@ -101,7 +101,7 @@ Use the separate Iris 1.11.7 / Sodium 0.9.2 profile for Minecraft 26.3. It leave
 ./tools/record-portal-regression.sh --offline -PportalIrisSmoke -PportalBetaFixtureOnly
 ```
 
-The setup verifies the two publisher JAR hashes. A real-world test fails if Iris's public API says the repository-authored shader pack is inactive. The bridge draws the detached portal after Iris resolves the host world. This is experimental: a terrain-capable Iris fixture exposed incorrect foreground depth, so do not use it for playtesting yet. It does not apply the shader pack's materials, lighting, shadows, or postprocessing inside the detached destination. Test the stock renderer separately.
+The setup verifies the two publisher JAR hashes. A real-world test fails if Iris's public API says the repository-authored shader pack is inactive. The bridge draws the detached portal after Iris resolves the host world. The focused terrain-capable fixture verifies that host ground stays visible and a foreground pillar occludes the preview. The portal composites after Iris resolves the scene but before Minecraft clears depth for the hand pass. This is an isolated beta check with one pack, not general shader-pack compatibility. It does not apply the shader pack's materials, lighting, shadows, or postprocessing inside the detached destination. Test the stock renderer separately.
 
 Iris 1.12.3 / Sodium 0.9.3 crashed on a Mac OpenGL Nether transition, including in a control without Client Side Portals; see [Iris issue #3529](https://github.com/IrisShaders/Iris/issues/3529) for the matching native stack. Don't replace any normal playtest with this fixture or infer support for other shader packs or backends.
 

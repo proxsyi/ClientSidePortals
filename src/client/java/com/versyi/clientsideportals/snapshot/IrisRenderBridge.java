@@ -25,13 +25,13 @@ public final class IrisRenderBridge {
         return true;
     }
 
-    /** Camera, target and their scene depth remain from this same world frame. */
+    /** Iris resolved the host scene, but Minecraft has not yet cleared depth for the 3D HUD. */
     public static void afterLevelRender() {
         var view = camera;
         var host = target;
         camera = null;
         target = null;
-        if (view != null && host != null) PreviewSession.draw(view, host);
+        if (view != null && host != null && host.getDepthTextureView() != null) PreviewSession.draw(view, host);
     }
 
     private record Api(Object receiver, Method shaderPackInUse, Method renderingShadows) {
