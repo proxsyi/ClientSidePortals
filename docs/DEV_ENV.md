@@ -5,7 +5,7 @@ Keep local agent configuration and private project notes outside the published r
 - Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3, Loom 1.19.7, Gradle Wrapper 9.8.2.
 - Java 25; use the bundled IntelliJ JetBrains Runtime 25 for enhanced class redefinition on macOS. Use an OS/architecture-appropriate JBR on other machines.
 - Local run mods: Sodium 0.9.4, Hotwire 0.9.7.3 beta, Hotwire MCP 1.0.0, Mod Menu 21.0.2, and its dependency Text Placeholder API 3.2.0+26.3. See `dev-mods.lock.json` for artifact provenance. They are not release dependencies.
-- Rust/Cargo 1.94.0 available locally. `native/` is a dependency-free scaffold, currently not linked to Java.
+- Rust/Cargo 1.94.0 available locally. `native/` has a dependency-free geometry core and standalone tests. The tested client still uses Java for the runtime bridge.
 - The per-project `run/` folder is isolated from personal gameplay. Use a disposable save. Keep `run/`, `.mcp.json`, and credentials out of Git. Player preferences belong only in the local run directory; do not copy saves, server lists, account data, pack assets, or other mods from a gameplay profile.
 
 Example on macOS with IntelliJ installed, from the repository root:
@@ -26,7 +26,7 @@ Read the project’s development rules, inspect the working tree, and reuse the 
 
 First meaningful check: launch an isolated world, confirm the scaffold appears in the client log, and verify a benign code change reloads in place. The baseline is not proof of portal behavior.
 
-Verified locally: Gradle build passed; Fabric 26.3 launched with the scaffold, Sodium, and Hotwire; the loopback MCP returned its tool list and reported the new client build active without a restart. The Rust scaffold compiled (no tests implemented). No portal-world validation or native bridge has been performed.
+Verified locally: Gradle builds, the Sodium client gametests, and the Rust unit suite pass. The loopback Hotwire MCP responded and a Java build reloaded without a client restart. The Rust geometry is not yet called by the game client.
 
 ## Nether snapshot checks
 
@@ -34,17 +34,17 @@ Run `./gradlew checkPortalSnapshots` for a headless Minecraft palette and block-
 
 Use a disposable Creative world with an ordinary lit Nether portal. Cross, spend long enough outside the exit to clear vanilla's cooldown, then cross back. The dev log should report an opening confirmed in each direction; the save holds one compressed cache entry for viewing from each observed opening. These caches are local test artifacts, not source files. Do not use accelerated tick sprint as the baseline for observing crossings.
 
-The viewer key is the world save directory plus dimension, aperture corner, axis, and size. Snapshots distinguish absent columns from loaded empty sections. Vanilla timing and rendering remain unchanged. The light adapter reconstructs native block light and Overworld skylight from detached block state. A roof and chunk-boundary check run headlessly; live parity and biome tint remain open.
+The viewer key is the world save directory plus dimension, aperture corner, axis, and size. Snapshots distinguish absent columns from loaded empty sections. Vanilla timing and rendering remain unchanged. The light adapter reconstructs native block light and Overworld skylight from detached block state. The detached light values matched six live block/skylight samples across a roof and a chunk boundary in the fixture. Saved biome tint also matched the fixture. Full visual parity across dimensions, lighting conditions, and packs is not established.
 
 ## Detached preview prototype
 
 Run `./gradlew runClientGameTest` to test real Minecraft section meshing and offscreen composition in an isolated test world under `build/portal-client-test/`. For the Sodium compatibility pass, place the pinned Sodium JAR from `dev-mods.lock.json` in that test directory's `mods/` before launch. Do not copy personal saves or account data. The test checks native mesh output, isolated color/depth targets, aperture clipping, foreground occlusion, actual in-world pixel changes, and immediate invalidation when the source opening is broken.
 
-In a regular dev build, cross a linked Nether portal in both directions, then look at the opening from nearby. The preview activates automatically from the saved destination once prepared. Use `/cspmesh preview` to force the nearest linked preview for debugging, `/cspmesh stop` to turn it off, or `/cspmesh auto` to re-enable detection. This proof starts with the exit section, then considers the full saved terrain and incrementally meshes sections within the view and a hidden look-ahead margin. The resident cache limits sections and GPU buffers independently; equal-size Nether openings can use either aligned or rotated axes. It retains vanilla portal behavior, runs in development only, and is not a release feature. Rapid-turn coverage and frame-time measurement, live lighting parity, accurate biome tint, fluid and block-entity fidelity, and seamless-transition parity are pending.
+In a regular dev build, cross a linked Nether portal in both directions, then look at the opening from nearby. The preview activates automatically from the saved destination once prepared. Use `/cspmesh preview` to force the nearest linked preview for debugging, `/cspmesh stop` to turn it off, or `/cspmesh auto` to re-enable detection. This proof starts with the exit section, then considers the full saved terrain and incrementally meshes sections within the view and a hidden look-ahead margin. The resident cache limits sections and GPU buffers independently; equal-size Nether openings can use either aligned or rotated axes. It retains vanilla portal behavior, runs in development only, and is not a release feature. Sodium tests cover rapid turns, real rotate/relink paths, portal depth and clipping, block/sky light comparisons, and representative biome tint. Broad fluid and shader fidelity and frame-exact transition parity remain unverified.
 
 ### Nether crossing proof
 
-The Sodium client gametest backs out before a Survival teleport commits, then re-enters and verifies the post-arrival pixel reveal. The dwell cue is reduced only for a locally prepared Nether preview; a missing preview or exhausted loading timeout restores stock behavior. Creative transfers keep vanilla timing and presentation. The loading veil uses color tiles sampled once from the last rendered destination preview in memory; generated violet tiles are the fallback when GPU readback is unavailable. This tests a visual hold and dissolve, not exact live camera alignment.
+The Sodium client gametest backs out before a Survival teleport commits, then re-enters and verifies the post-arrival pixel reveal. The dwell cue is reduced only for a locally prepared Nether preview; a missing preview or exhausted loading timeout restores stock behavior. Creative transfers keep vanilla timing and presentation. The loading veil samples the predicted landing camera once and uses violet fallback until the server confirms the pose. A stale destination stays on fallback. The native progress foreground is withheld briefly and returns after one second if a controlled readiness delay holds the crossing. This tests continuity behavior, not pixel-identical live arrival.
 
 ### End route proof
 
@@ -74,6 +74,8 @@ Use `-PportalMediaDir=run/showcase` with the isolated client gametest to record 
 
 ### Snapshot decorations
 
-Cached drops with available item-atlas sprites render as bounded, depth-tested billboards. The preview does not instantiate or tick any entity. Captured block entities currently retain only type and position; they do not render their native dynamic models, inventory data, or text. Unknown item models fall back to omission rather than invented geometry. The Survival return fixture verifies live apple/chest capture and an offscreen draw verifies the apple sprite pixels.
+Cached drops with available item-atlas sprites render as bounded, depth-tested billboards. The preview does not instantiate or tick any entity. Captured block entities retain only type and position. A regular single chest with a matching saved block state uses the native closed model and atlas texture. Dynamic models, open lids, inventories, and text are not restored. Unknown item models fall back to omission rather than invented geometry. The Survival return fixture verifies live apple/chest capture and offscreen readbacks verify the apple and native closed chest pixels.
 
 Stationary previews reuse their detached terrain texture for up to 48 ms, while composing the aperture and optional animated swirl every frame. Camera, clipping, target-size, or loaded-mesh changes bypass reuse. The bounded refresh allows native atlas textures to keep updating. The two-visible-portal regression compares full wall-clock render intervals with one preview and with no previews; those intervals include display pacing and GPU waits, not isolated GPU timing.
+
+The larger stationary fixture uses 631 saved sections and builds a view-dependent subset. Changing Minecraft’s render distance can admit new sections without opening the entire capture. The offscreen terrain pass uses a conservative raster window and checks identical final pixels for a 512×288 asymmetric aperture. Combined wall-frame results vary across runs; these tests do not guarantee refresh-rate or GPU timing on other systems.

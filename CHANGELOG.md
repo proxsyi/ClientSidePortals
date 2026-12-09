@@ -10,4 +10,9 @@
 - Detect visible linked Nether portals automatically in dev builds, with safe fallback for missing or occluded views.
 - Preview equal-size openings with either aligned or rotated axes, and rebuild detached Overworld skylight.
 - Add a reversible preview dissolve and a developer-only Survival crossing veil that reveals the destination after it renders.
-- Full-region rendering, End portals, and multiplayer are not implemented yet.
+- Add horizontal End entrance and return previews using exact source tiles and the observed landing.
+- Verify a real unmodified loopback server without sending or receiving portal data from peers.
+- Render known dropped item sprites and regular closed single chests from safe snapshot metadata.
+- Bound terrain selection by camera coverage and Minecraft's current render distance; skip settled scans and reuse stationary frames between native texture ticks.
+- Preserve the source view on a pre-commit turn. Hold the arrival dissolve until Minecraft reports the destination ready; show native progress text during longer waits.
+- Peer synchronization, shader support, and release packaging remain out of scope for these changes.
