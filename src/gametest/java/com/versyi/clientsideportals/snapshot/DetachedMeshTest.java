@@ -484,6 +484,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 if (context.computeOnClient(client -> PreviewSession.lastNativeCompositeIncluded(opposite)))
                     throw new AssertionError("Opposite-face prefetch was drawn through the wrong side");
                 long priorFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+                // Keep the player at portal height through the timed hold/expiry proof.
+                server.runCommand("fill 0 79 6 2 79 8 minecraft:stone");
                 server.runCommand("tp @a 1.0 80 7.5 180 0");
                 context.waitFor(client -> client.player.getZ() > 7
                         && PreviewSession.frameCount() > priorFrames
@@ -498,6 +500,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 if (green < 100) throw new AssertionError("Opposite portal face omitted the saved green wall: " + green);
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Opposite portal face revealed the actual full-detail saved green wall ({} pixels)", green);
+                assertNoFilmFlashOnCoverageGap(context);
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -1025,6 +1028,40 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             throw new AssertionError("Reverse rotated return never rendered and revealed its real cached route");
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Reverse rotated survival portal used its actual captured route and landed at {} with vanilla yaw", landed);
+    }
+
+    private static void assertNoFilmFlashOnCoverageGap(ClientGameTestContext context) {
+        String flag = "clientSidePortals.testHoldPortalCoverage";
+        long[] start = new long[2];
+        try {
+            context.runOnClient(client -> {
+                start[0] = PreviewSession.heldContinuityFrameCount();
+                start[1] = PreviewSession.frameCount();
+                System.setProperty(flag, "true");
+                client.player.setYRot(client.player.getYRot() + 2.0f);
+            });
+            context.waitFor(client -> PreviewSession.heldContinuityFrameCount() > start[0], 5);
+            var held = new CompletableFuture<int[]>();
+            context.runOnClient(client -> readPortalCenter(client, held));
+            context.waitFor(client -> held.isDone(), 100);
+            long green = java.util.Arrays.stream(held.join()).filter(pixel -> {
+                int r = (pixel >>> 16) & 255, g = (pixel >>> 8) & 255, b = pixel & 255;
+                return g > r * 1.3 && g > b * 1.3;
+            }).count();
+            if (green < 100 || context.computeOnClient(client -> PreviewSession.frameCount()) != start[1]) {
+                throw new AssertionError("Vanilla film or a partial scene replaced the exact held view: " + green);
+            }
+            context.waitTicks(6);
+            long expired = context.computeOnClient(client -> PreviewSession.heldContinuityFrameCount());
+            context.waitTicks(4);
+            if (expired != context.computeOnClient(client -> PreviewSession.heldContinuityFrameCount()))
+                throw new AssertionError("An obsolete portal view did not expire");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Small moving coverage gap kept {} green destination pixels instead of flashing vanilla film", green);
+        } finally {
+            System.clearProperty(flag);
+        }
+        context.waitFor(client -> PreviewSession.frameCount() > start[1], 40);
     }
 
     private static void readPortalCenter(net.minecraft.client.Minecraft client, CompletableFuture<int[]> result) {

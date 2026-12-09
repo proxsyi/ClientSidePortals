@@ -5,7 +5,11 @@ uniform sampler2D PortalColor;
 layout(std140) uniform ApertureView {
     mat4 ClipFromLocal;
     vec4 TargetSize;
+    mat4 PreviousClipFromLocal;
+    vec4 PreviousWindow;
 };
+layout(location = 0) in vec4 currentClip;
+layout(location = 1) in vec4 previousClip;
 layout(location = 0) out vec4 fragColor;
 
 void main() {
@@ -17,6 +21,15 @@ void main() {
         h = (h ^ (h >> 15u)) * 0x846ca68bu;
         h ^= h >> 16u;
         if (float(h & 1023u) / 1024.0 < TargetSize.z) discard;
+    }
+    if (TargetSize.w > 0.5) {
+        vec2 ndc = currentClip.xy / currentClip.w;
+        vec2 oldNdc = previousClip.xy / max(previousClip.w, 0.0001);
+        // Relative NDC displacement, keeping the host backend's pixel-center
+        // and Y-origin convention. Clamp to pixels actually rendered last frame.
+        float yAxis = dFdy(ndc.y) < 0.0 ? -1.0 : 1.0;
+        uv = clamp(uv + 0.5 * (oldNdc - ndc) * vec2(1.0, yAxis),
+                   PreviousWindow.xy, PreviousWindow.zw);
     }
     fragColor = texture(PortalColor, uv);
 }

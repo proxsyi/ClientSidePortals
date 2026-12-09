@@ -2,6 +2,6 @@
   "required": true,
   "package": "com.versyi.clientsideportals.snapshot.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["HeldLevelReadiness", "HeldSectionVisibility"],
+  "client": ["HeldLevelReadiness", "HeldSectionVisibility", "HeldPortalCoverage"],
   "injectors": {"defaultRequire": 1}
 }

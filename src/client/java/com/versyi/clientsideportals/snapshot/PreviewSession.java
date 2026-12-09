@@ -64,6 +64,7 @@ final class PreviewSession {
     private static long candidateChecks;
     private static long sourceSideFrames;
     private static long pendingCoverageFrames;
+    private static long heldContinuityFrames;
     private static long fineOverworldFrames;
 
     static void register() {
@@ -226,6 +227,7 @@ final class PreviewSession {
         try {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
+            current.heldFrame = null; // The landing render overwrites the aperture texture.
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
             var clock = current.observeOverworld(client, eye, System.nanoTime());
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
@@ -266,6 +268,7 @@ final class PreviewSession {
     static long candidateCheckCount() { return candidateChecks; }
     static long sourceSideFrameCount() { return sourceSideFrames; }
     static long pendingCoverageFrameCount() { return pendingCoverageFrames; }
+    static long heldContinuityFrameCount() { return heldContinuityFrames; }
     static long fineOverworldFrameCount() { return fineOverworldFrames; }
 
     static boolean lastOverworldCompositeIncluded(SectionPos section) {
@@ -343,6 +346,8 @@ final class PreviewSession {
             crossing = new ApertureTraversal.Sample(crossing.entrySide(), 0);
         }
         session.lastTraversal = crossing;
+        if (crossing.reveal() > 0 || session.heldFrame != null && session.heldFrame.side() != crossing.entrySide())
+            session.heldFrame = null;
         if (crossing.entrySide() == 0 || crossing.reveal() >= 1) return;
         var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
         if (signed * crossing.entrySide() < 0) {
@@ -397,7 +402,22 @@ final class PreviewSession {
             session.pumpNative();
             if (session.geometryChanged)
                 layers = session.select(clip, bounds, localEye, Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
-            if ((layers.isEmpty() && !session.hasTerrain()) || !session.readyToComposite()) return;
+            if ((layers.isEmpty() && !session.hasTerrain()) || !session.readyToComposite()) {
+                var held = session.heldFrame;
+                if (held != null && session.target != null && crossing.reveal() == 0
+                        && signed * sign > PORTAL_FACE + PORTAL_DEPTH_BIAS) {
+                    var previous = held.projectionFrom(position, direction, sign, System.nanoTime(), host.width, host.height);
+                    if (previous != null) {
+                        var encoder = RenderSystem.getDevice().createCommandEncoder();
+                        PortalComposite.drawHeld(encoder, session.target.target(), host, common, faces, previous, held.safeWindow());
+                        if (session.unequal())
+                            PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025, 0, false);
+                        encoder.submit();
+                        heldContinuityFrames++;
+                    }
+                }
+                return;
+            }
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points);
@@ -414,6 +434,10 @@ final class PreviewSession {
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
+            session.heldFrame = crossing.reveal() == 0 && signed * sign > PORTAL_FACE + PORTAL_DEPTH_BIAS
+                    ? HeldPortalFrame.capture(common, position, direction, sign, System.nanoTime(), host.width, host.height,
+                        session.terrainCache.rasterWindow())
+                    : null;
             session.lastNativeSections = session.selectedNativeSections;
             if (session.overworldView) fineOverworldFrames++;
             frames++;
@@ -477,11 +501,16 @@ final class PreviewSession {
     }
 
     static List<List<Vector3fc>> maskFaces(PortalOpening opening, Vec3 eye, double signed, double entrySide) {
-        double toward = Math.abs(signed) < 1.0e-5 ? entrySide : Math.copySign(1, signed);
-        // Offset each plane just toward the camera, so the nearest valid fragment
-        // covers the corresponding vanilla film without moving it out of the frame.
-        return List.of(mask(opening, eye, -PORTAL_FACE + PORTAL_DEPTH_BIAS * toward),
-                mask(opening, eye, PORTAL_FACE + PORTAL_DEPTH_BIAS * toward));
+        // The two planes need separate biases when the camera is between them.
+        // Biasing both from the slab center puts one behind its original film.
+        return List.of(mask(opening, eye, towardCamera(-PORTAL_FACE, signed, entrySide)),
+                mask(opening, eye, towardCamera(PORTAL_FACE, signed, entrySide)));
+    }
+
+    private static double towardCamera(double plane, double signed, double entrySide) {
+        double distance = signed - plane;
+        double bias = Math.min(PORTAL_DEPTH_BIAS, Math.abs(distance) * 0.5);
+        return plane + Math.copySign(bias, distance == 0 ? entrySide : distance);
     }
 
     static List<List<Vector3fc>> maskFacesForView(PortalOpening opening, Vec3 eye, double signed, double entrySide,
@@ -642,6 +671,7 @@ final class PreviewSession {
         long lastPropsDrawNanos;
         boolean propFailureLogged;
         Matrix4f lastProjection;
+        HeldPortalFrame heldFrame;
         Plan plan;
 
         Active(ClientLevel level, PortalOpening viewer, PortalOpening destination,
@@ -1257,6 +1287,7 @@ final class PreviewSession {
             }
             target = new PreviewTarget(w, h, lighting);
             terrainCache.invalidate();
+            heldFrame = null;
         }
 
         @Override public void close() {

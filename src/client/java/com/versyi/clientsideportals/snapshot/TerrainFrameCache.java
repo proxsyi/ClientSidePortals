@@ -33,6 +33,8 @@ final class TerrainFrameCache {
         updated = now;
     }
 
+    PortalRasterWindow rasterWindow() { return window; }
+
     void invalidate() {
         updated = 0;
         geometry = List.of();

@@ -124,6 +124,18 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || !PreviewSession.withinOpening(LARGE, new Vec3(7.95, 82, 2.4))
                 || PreviewSession.withinOpening(LARGE, new Vec3(8.05, 82, 2.4)))
             throw new AssertionError("Native face pair or horizontal aperture footprint is incorrect");
+        var interior = PreviewSession.maskFaces(LARGE, Vec3.ZERO, 0.04, 1);
+        if (interior.get(0).getFirst().z() <= LARGE.corner().getZ() + 0.375
+                || interior.get(1).getFirst().z() >= LARGE.corner().getZ() + 0.625)
+            throw new AssertionError("A film plane was offset away from an inside viewer");
+        Vec3 forward = new Vec3(0, 0, 1);
+        var held = HeldPortalFrame.capture(new Matrix4f(), Vec3.ZERO, forward, -1, 1, 800, 600, null);
+        if (held.projectionFrom(new Vec3(0.25, 0, 0), forward, -1, 50_000_001, 800, 600) == null
+                || held.projectionFrom(Vec3.ZERO, forward, 1, 50_000_001, 800, 600) != null
+                || held.projectionFrom(Vec3.ZERO, forward, -1, HeldPortalFrame.MAX_AGE_NS + 2, 800, 600) != null
+                || held.projectionFrom(Vec3.ZERO, forward, -1, 2, 801, 600) != null
+                || held.projectionFrom(new Vec3(2, 0, 0), forward, -1, 2, 800, 600) != null)
+            throw new AssertionError("A stale, wrong-face, or mismatched held frame could be shown");
         verifyInsideSlabNearPlane();
         verifyDiagonalFrameBypass();
         if (!LARGE.contains(LARGE.corner()) || LARGE.contains(LARGE.corner().above(LARGE.height()))
