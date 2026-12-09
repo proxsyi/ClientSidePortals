@@ -148,6 +148,7 @@ final class PortalProjectiles {
         camera.pos = sourceCamera.position();
         camera.initialized = true;
         var outgoing = new NativePreviewProps.Geometry(client, true);
+        int drawTally = 0, modelTally = 0, itemTally = 0, customTally = 0;
         for (var iterator = cues.iterator(); iterator.hasNext();) {
             var cue = iterator.next();
             long elapsed = now - cue.created;
@@ -172,10 +173,10 @@ final class PortalProjectiles {
                 int quadsBefore = outgoing.quads;
                 renderer.submit(cue.state, pose, outgoing, camera);
                 if (outgoing.quads > quadsBefore) {
-                    cuesDrawn++;
-                    if (outgoing.modelQuads > modelsBefore) modelDraws++;
-                    if (outgoing.customQuads > customBefore) customDraws++;
-                    if (outgoing.quads - quadsBefore > outgoing.modelQuads - modelsBefore) itemDraws++;
+                    drawTally++;
+                    if (outgoing.modelQuads > modelsBefore) modelTally++;
+                    if (outgoing.customQuads > customBefore) customTally++;
+                    if (outgoing.quads - quadsBefore > outgoing.modelQuads - modelsBefore) itemTally++;
                 }
             } catch (RuntimeException unsupported) {
                 // Unsupported renderers must not disable the portal or be retried every frame.
@@ -185,6 +186,10 @@ final class PortalProjectiles {
         try {
             outgoing.draw(encoder, target, clip, plane);
             outgoing.drawBoats(encoder, target, clip, plane, netherLighting, lightmap);
+            cuesDrawn += drawTally;
+            modelDraws += modelTally;
+            itemDraws += itemTally;
+            customDraws += customTally;
         } catch (RuntimeException failure) {
             renderFailed = true;
             cues.clear();
