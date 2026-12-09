@@ -417,7 +417,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         verifyProjectileCue(context, server, "egg", false);
         verifyProjectileCue(context, server, "ender_pearl", false);
 
-        verifyProjectileCue(context, server, "breeze_wind_charge", true);
+        verifyProjectileCue(context, server, "wither_skull", true);
 
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         server.runCommand("setblock 6 84 1 minecraft:stone");
@@ -448,9 +448,21 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                     .fromNamespaceAndPath("client_side_portals", "item/projectile_trace"));
             if (sprite == atlas.missingSprite()) throw new AssertionError("Neutral projectile trace missing from item atlas");
         });
-        server.runCommand("summon minecraft:" + entityId
-                + (needsTrace ? " 4.3 84 1.2" : " 4.3 84 0.2")
-                + " {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+        if (needsTrace) {
+            // Use an actual inert projectile with no matching item, then have
+            // the server move it across the plane between client observations.
+            // This tests observed movement without relying on summon-time inertia.
+            server.runCommand("summon minecraft:" + entityId
+                    + " 4.3 84 1.7 {Tags:[csp_trace_fixture],NoGravity:1b,acceleration_power:0.0d}");
+            context.waitFor(client -> !client.level.getEntitiesOfClass(
+                    net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull.class,
+                    new net.minecraft.world.phys.AABB(4, 83, 1, 5, 85, 2)).isEmpty(), 50);
+            context.waitTicks(3);
+            server.runCommand("tp @e[tag=csp_trace_fixture,limit=1] 4.3 84 3.3");
+        } else {
+            server.runCommand("summon minecraft:" + entityId
+                    + " 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
+        }
         if (PortalShowcaseCapture.enabled() && (needsTrace || entityId.equals("snowball")))
             PortalShowcaseCapture.clip(context, "beta-projectile-" + entityId, 22, 1);
         try {
@@ -470,6 +482,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         context.waitTicks(6);
         if (context.computeOnClient(client -> PortalProjectiles.drawCount()) != finalDraws)
             throw new AssertionError("Render-only " + entityId + " cue did not expire");
+        if (needsTrace) server.runCommand("kill @e[tag=csp_trace_fixture]");
     }
 
     private static void assertRigidMask(PortalOpening here, PortalOpening there) {

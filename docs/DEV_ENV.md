@@ -96,7 +96,7 @@ The larger stationary fixture uses 631 saved sections and builds a view-dependen
 
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame and projectile test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.
 
-The local projectile cue works from the common Minecraft projectile type, not an entity allowlist. Use an entity's own item sprite or a matching item atlas entry when available; otherwise draw a neutral purple trace. This is an aperture-clipped, brief visual prediction, not an exact native model for every projectile or proof that one arrived. It creates no entity, collision, damage, or network traffic. The fixture covers normal item sprites, a Breeze wind charge without an item sprite, and rejection of obstructed and out-of-aperture predictions.
+The local projectile cue works from the common Minecraft projectile type, not an entity allowlist. Use an entity's own item sprite or a matching item atlas entry when available; otherwise draw a neutral purple trace. This is an aperture-clipped, brief visual prediction, not an exact native model for every projectile or proof that one arrived. It creates no entity, collision, damage, or network traffic. The fixture covers normal item sprites, an observed Wither skull without an item sprite, and rejection of obstructed and out-of-aperture predictions.
 
 ### Manual preview quality checks
 
