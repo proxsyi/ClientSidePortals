@@ -32,7 +32,9 @@ void main() {
     if (texel.a <= 0.01) discard;
     fragColor = vec4(texel.rgb * terrainColor.rgb, texel.a * terrainColor.a);
 #else
+#ifdef PORTAL_CUTOUT
     if (texel.a < 0.5) discard;
+#endif
     fragColor = vec4(texel.rgb * terrainColor.rgb, 1.0);
 #endif
     float fog = max(fogRamp(fogDistance.x, FogDistances.xy), fogRamp(fogDistance.y, FogDistances.zw));

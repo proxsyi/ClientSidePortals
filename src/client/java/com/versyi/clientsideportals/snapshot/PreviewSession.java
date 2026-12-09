@@ -81,11 +81,11 @@ final class PreviewSession {
             if (session == null) return;
             if (client.level != session.level || !stillLit(session)
                     || session.ambientOcclusion != client.options.ambientOcclusion().get()
-                    || session.cutoutLeaves != client.options.cutoutLeaves().get()
                     || session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
                 stop();
                 return;
             }
+            if (!refreshLeafSetting(client, session)) return;
             if (session.viewer != null && session.view != null && System.nanoTime() - session.lastVisibleNs < 160_000_000L)
                 session.projectiles.tick(session.level, session.viewer, session.destination);
             if (session.view != null && System.nanoTime() - session.lastVisibleNs < 250_000_000L)
@@ -154,6 +154,7 @@ final class PreviewSession {
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
         session.configureSnapshot(client, region);
+        session.snapshotLight = light;
         if (session.destination != null && !session.unequal()) {
             session.frameInnerFaces = PortalFrameCaps.innerFaces(session.destination, session.frameCaps, light);
             session.terrainCache.invalidate();
@@ -172,6 +173,33 @@ final class PreviewSession {
         } else {
             session.plan = new Plan(candidates, PreviewMeshProbe.terrainCompiler(client),
                     new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
+        }
+    }
+
+    private static boolean refreshLeafSetting(Minecraft client, Active session) {
+        boolean cutout = client.options.cutoutLeaves().get();
+        if (session.cutoutLeaves == cutout) return true;
+        if (session.snapshotForDisplay == null || session.snapshotLight == null) {
+            stop();
+            return false;
+        }
+        try {
+            // The compiler only changes the output layer for LeavesBlock; the
+            // retained snapshots, native light, and other meshes remain valid.
+            session.cutoutLeaves = cutout;
+            session.removeLeafMeshes();
+            var region = session.snapshotForDisplay;
+            var light = session.snapshotLight;
+            if (session.endOpening != null && !session.resident.containsKey(session.anchor)) {
+                PreviewMeshProbe.compileWithSprites(client, session.level, region, light,
+                        compiled -> session.append(session.anchor, compiled));
+            }
+            queueNearby(client, region, light);
+            return true;
+        } catch (RuntimeException failure) {
+            LoggerFactory.getLogger("client_side_portals").warn("Could not refresh detached leaves graphics", failure);
+            stop();
+            return false;
         }
     }
 
@@ -367,8 +395,9 @@ final class PreviewSession {
     private static void draw(LevelRenderContext context) {
         worldFrames++;
         Active session = active;
-        // A respawn can change worlds before the next preview cleanup tick.
-        if (session == null || session.level != Minecraft.getInstance().level) return;
+        // A respawn or settings edit can occur before the next cleanup tick.
+        var client = Minecraft.getInstance();
+        if (session == null || session.level != client.level || !refreshLeafSetting(client, session)) return;
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
@@ -525,10 +554,17 @@ final class PreviewSession {
             var plane = new Vector4f(0, 0, 0, 1);
             var layers = session.select(target, ApertureSectionCull.fromMask(source, points), destinationEye,
                     Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
-            if (layers.isEmpty() || !session.readyToComposite()) return;
+            var refreshing = session.firstViewShown ? session.visibleLeafRefresh() : List.<SectionPos>of();
+            if ((layers.isEmpty() && refreshing.isEmpty()) || !session.readyToComposite()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
+            if (!refreshing.isEmpty()) session.terrainCache.invalidate();
             session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points);
+            if (!refreshing.isEmpty()) {
+                UnreadySections.draw(encoder, session.target.target(), session.anchor, refreshing, target, plane,
+                        session.terrainCache.rasterWindow());
+                session.terrainCache.invalidate();
+            }
             PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
             long submit = PreviewTiming.start();
             encoder.submit();
@@ -674,6 +710,7 @@ final class PreviewSession {
         final Vec3 localOpeningCenter;
         final AABB endBounds;
         final LinkedHashMap<SectionPos, Resident> resident = new LinkedHashMap<>();
+        final Set<SectionPos> refreshingLeaves = new java.util.HashSet<>();
         long residentBytes;
         int gpuResidentCount;
         SectionPos rejectedAtCapacity;
@@ -716,7 +753,7 @@ final class PreviewSession {
         int warmed;
         boolean geometryChanged;
         final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
-        final boolean cutoutLeaves = Minecraft.getInstance().options.cutoutLeaves().get();
+        boolean cutoutLeaves = Minecraft.getInstance().options.cutoutLeaves().get();
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
@@ -726,6 +763,7 @@ final class PreviewSession {
         PreviewTarget target;
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
         SnapshotRegion snapshotForDisplay;
+        SnapshotBlockLight snapshotLight;
         SnapshotNetherFog netherFog;
         int lastTerrainRenderDistance = -1;
         SnapshotLighting lighting;
@@ -786,6 +824,38 @@ final class PreviewSession {
             models = client.getModelManager().getBlockStateModelSet();
         }
 
+        void removeLeafMeshes() {
+            // Drain completed buffers without allowing old-setting worker results
+            // to enter the resident map after a rapid series of toggles.
+            finishPlan();
+            for (var it = resident.entrySet().iterator(); it.hasNext(); ) {
+                var entry = it.next();
+                if (!snapshotForDisplay.hasLeaves(entry.getKey())) continue;
+                Resident old = entry.getValue();
+                if (endOpening != null) refreshingLeaves.add(entry.getKey());
+                it.remove();
+                residentBytes -= old.bytes;
+                if (!old.layers.isEmpty()) gpuResidentCount--;
+                RenderSystem.queueFencedTask(old::close);
+            }
+            geometryRevision++;
+            geometryChanged = true;
+            terrainCache.invalidate();
+            blockingSection = null;
+            rejectedAtCapacity = null;
+            coverageLimited = false;
+            nextCandidate = 0;
+            scannedWithoutCandidate = 0;
+            lookingAhead = false;
+            warmExhausted = false;
+            warmed = 0;
+        }
+
+        List<SectionPos> visibleLeafRefresh() {
+            if (refreshingLeaves.isEmpty() || view == null) return List.of();
+            return refreshingLeaves.stream().filter(section -> view.includes(anchor, section, false)).toList();
+        }
+
         boolean unequal() {
             return viewer != null && (viewer.width() != destination.width() || viewer.height() != destination.height());
         }
@@ -811,9 +881,10 @@ final class PreviewSession {
                     layers.add(new PreviewTarget.Layer(buffer.slice(), source.drawState().indexCount(),
                             (section.x() - anchor.x()) * 16f,
                             (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f,
-                            layer.translucent() ? mesh.transparencyState : null));
+                            layer.translucent() ? mesh.transparencyState : null, false, layer));
                 }
                 resident.put(section, new Resident(buffers, layers, compiled.sprites(), bytes));
+                refreshingLeaves.remove(section);
                 residentBytes += bytes;
                 if (!layers.isEmpty()) gpuResidentCount++;
                 geometryRevision++;

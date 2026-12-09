@@ -256,6 +256,12 @@ final class SnapshotRegion {
         if (palette != null) palette.getAll(each);
     }
 
+    boolean hasLeaves(net.minecraft.core.SectionPos section) {
+        var palette = blocks.get(new SectionKey(section.x(), section.y(), section.z()));
+        return palette != null && palette.maybeHas(
+                state -> net.minecraft.client.renderer.block.ModelBlockRenderer.forceOpaque(false, state));
+    }
+
     boolean hasSection(int x, int y, int z) {
         return blocks.containsKey(new SectionKey(x, y, z));
     }

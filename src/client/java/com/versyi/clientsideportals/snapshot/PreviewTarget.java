@@ -31,11 +31,12 @@ import java.util.OptionalDouble;
 
 final class PreviewTarget implements AutoCloseable {
     private static final Identifier SHADER = Identifier.fromNamespaceAndPath("client_side_portals", "core/snapshot_terrain");
-    private static final RenderPipeline TERRAIN = terrain(false);
-    private static final RenderPipeline TRANSLUCENT = terrain(true);
+    private static final RenderPipeline SOLID = terrain(ChunkSectionLayer.SOLID);
+    private static final RenderPipeline CUTOUT = terrain(ChunkSectionLayer.CUTOUT);
+    private static final RenderPipeline TRANSLUCENT = terrain(ChunkSectionLayer.TRANSLUCENT);
 
-    private static RenderPipeline terrain(boolean transparent) {
-        var layer = transparent ? ChunkSectionLayer.TRANSLUCENT : ChunkSectionLayer.SOLID;
+    private static RenderPipeline terrain(ChunkSectionLayer layer) {
+        boolean transparent = layer.translucent();
         var builder = RenderPipeline.builder()
                 .withLocation(Identifier.fromNamespaceAndPath("client_side_portals", "pipeline/snapshot_" + layer.label()))
                 .withVertexShader(SHADER).withFragmentShader(SHADER)
@@ -52,7 +53,10 @@ final class PreviewTarget implements AutoCloseable {
         if (transparent) builder.withShaderDefine("PORTAL_TRANSLUCENT")
                 .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                 .withDepthStencilState(new DepthStencilState(DepthStencilState.DEFAULT.depthTest(), false));
-        else builder.withColorTargetState(ColorTargetState.DEFAULT).withDepthStencilState(DepthStencilState.DEFAULT);
+        else {
+            if (layer == ChunkSectionLayer.CUTOUT) builder.withShaderDefine("PORTAL_CUTOUT");
+            builder.withColorTargetState(ColorTargetState.DEFAULT).withDepthStencilState(DepthStencilState.DEFAULT);
+        }
         return RenderPipelines.register(builder.build());
     }
 
@@ -110,7 +114,8 @@ final class PreviewTarget implements AutoCloseable {
         var heap = encoder.transientMemory();
         var layers = new java.util.ArrayList<Layer>();
         for (MeshData mesh : opaqueMeshes) layers.add(new Layer(
-                heap.uploadGpu(mesh.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX), mesh.drawState().indexCount()));
+                heap.uploadGpu(mesh.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX), mesh.drawState().indexCount(),
+                0, 0, 0, null, false, ChunkSectionLayer.CUTOUT));
         if (transparentMesh != null && sort != null) layers.add(new Layer(
                 heap.uploadGpu(transparentMesh.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX),
                 transparentMesh.drawState().indexCount(), 0, 0, 0, sort));
@@ -131,7 +136,6 @@ final class PreviewTarget implements AutoCloseable {
     void drawUploaded(Minecraft client, CommandEncoder encoder, Collection<Layer> layers, Matrix4f clip,
                       Vector4f exitPlane, Vec3 eye, PortalRasterWindow window, SnapshotAtmosphere atmosphere) {
         var heap = encoder.transientMemory();
-        var shader = RenderSystem.getCompiledPipeline(TERRAIN);
         var atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
         var sample = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
         // The native nearest-style shader helper computes coverage before sampling
@@ -139,7 +143,7 @@ final class PreviewTarget implements AutoCloseable {
         var terrainSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true);
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var order = new java.util.ArrayList<>(layers);
-        order.sort(java.util.Comparator.comparing((Layer layer) -> layer.sort != null)
+        order.sort(java.util.Comparator.comparingInt((Layer layer) -> layer.kind().ordinal())
                 .thenComparingDouble(layer -> layer.sort == null ? 0
                         : -eye.distanceToSqr(layer.x + 8, layer.y + 8, layer.z + 8)));
         int opaqueIndices = order.stream().filter(layer -> layer.sort == null).mapToInt(Layer::indices).max().orElse(0);
@@ -196,22 +200,22 @@ final class PreviewTarget implements AutoCloseable {
                 target.getColorTextureView(), hasSky ? Optional.empty() : Optional.of(atmosphere.clearColor()),
                 target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {
             if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
-            boolean transparent = false;
-            pass.setPipeline(shader);
-            pass.setUniform("Sampler0", atlas, terrainSampler);
-            pass.setUniform("Sampler2", destinationLightmap, sample);
-            if (opaqueIndices != 0) pass.setIndexBuffer(sequential.getBuffer(), sequential.type());
+            ChunkSectionLayer bound = null;
             for (Draw draw : draws) {
                 Layer layer = draw.layer;
-                if (draw.indices != null) {
-                    if (!transparent) {
-                        transparent = true;
-                        pass.setPipeline(RenderSystem.getCompiledPipeline(TRANSLUCENT));
-                        pass.setUniform("Sampler0", atlas, terrainSampler);
-                        pass.setUniform("Sampler2", destinationLightmap, sample);
-                    }
-                    pass.setIndexBuffer(draw.indices.buffer(), layer.sort.indexType());
+                if (bound != layer.kind()) {
+                    bound = layer.kind();
+                    var pipeline = switch (bound) {
+                        case SOLID -> SOLID;
+                        case CUTOUT -> CUTOUT;
+                        case TRANSLUCENT -> TRANSLUCENT;
+                    };
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
+                    pass.setUniform("Sampler0", atlas, terrainSampler);
+                    pass.setUniform("Sampler2", destinationLightmap, sample);
+                    if (!bound.translucent()) pass.setIndexBuffer(sequential.getBuffer(opaqueIndices), sequential.type());
                 }
+                if (draw.indices != null) pass.setIndexBuffer(draw.indices.buffer(), layer.sort.indexType());
                 pass.setUniform("PortalView", draw.uniforms);
                 pass.setVertexBuffer(0, layer.vertices());
                 int first = draw.indices == null ? 0 : Math.toIntExact(draw.indices.offset() / layer.sort.indexType().bytes);
@@ -221,7 +225,12 @@ final class PreviewTarget implements AutoCloseable {
     }
 
     record Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort,
-                 boolean frameBridge) {
+                 boolean frameBridge, ChunkSectionLayer kind) {
+        Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort, boolean frameBridge) {
+            this(vertices, indices, x, y, z, sort, frameBridge,
+                    sort == null ? ChunkSectionLayer.SOLID : ChunkSectionLayer.TRANSLUCENT);
+        }
+
         Layer(GpuBufferSlice vertices, int indices, float x, float y, float z, MeshData.SortState sort) {
             this(vertices, indices, x, y, z, sort, false);
         }
