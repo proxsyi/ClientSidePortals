@@ -655,7 +655,14 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             int settled = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
             var enabled = FramePacing.measure(context);
             context.runOnClient(client -> PreviewTiming.startOrRead());
+            long payloadsBefore = context.computeOnClient(c -> PreviewSession.reusedSelectionPayloadCount());
             var movingEnabled = FramePacing.measure(context, () -> strafeFixture(context));
+            long reusedPayloads = context.computeOnClient(c -> PreviewSession.reusedSelectionPayloadCount()) - payloadsBefore;
+            if (reusedPayloads < 2)
+                throw new AssertionError("Portal strafe failed to reuse unchanged exact section selections: " + reusedPayloads);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Broad fixture reused {} exact geometry payloads during strafe without reusing camera pixels",
+                    reusedPayloads);
             var movingSections = context.computeOnClient(client -> PreviewTiming.startOrRead());
             LoggerFactory.getLogger("client_side_portals_test").info("Broad fixture moving stages: {}", movingSections);
             server.runCommand("tp @a 1.0 80 -3.5 180 0");

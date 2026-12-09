@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse unchanged section draw lists and animated-sprite sets after exact portal culling, while moving views still render at their current camera pose.
+
+
 - Set up the Minecraft 26.3 Fabric client and Rust library scaffolds.
 - Documented reproducible local development with Sodium, Hotwire, and Mod Menu.
 - Capture local Nether crossing snapshots in both directions and validate their version, block palettes, and portal identity before replacing the cache.

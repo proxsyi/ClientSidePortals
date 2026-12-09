@@ -109,7 +109,17 @@ final class ApertureSectionCull {
     }
 
     static boolean inFrontOfExit(Vector4f exit, float x, float y, float z) {
-        return !new Plane(exit.x, exit.y, exit.z, exit.w).inflate(MODEL_MARGIN).outside(x, y, z);
+        return compileExit(exit).includes(x, y, z);
+    }
+
+    static ExitPlane compileExit(Vector4f exit) {
+        return new ExitPlane(new Plane(exit.x, exit.y, exit.z, exit.w).inflate(MODEL_MARGIN));
+    }
+
+    record ExitPlane(Plane plane) {
+        boolean includes(float x, float y, float z) {
+            return !plane.outside(x, y, z);
+        }
     }
 
     static Planes compile(Matrix4fc clip, Bounds aperture) {

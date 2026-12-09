@@ -66,6 +66,7 @@ final class PreviewSession {
     private static long landingFrames;
     private static long dropDraws;
     private static long reusedTerrainFrames;
+    private static long reusedSelectionPayloads;
     private static long candidateChecks;
     private static long sourceSideFrames;
     private static long precommitDissolveFrames;
@@ -344,6 +345,7 @@ final class PreviewSession {
     static long landingFrameCount() { return landingFrames; }
     static long dropDrawCount() { return dropDraws; }
     static long reusedTerrainFrameCount() { return reusedTerrainFrames; }
+    static long reusedSelectionPayloadCount() { return reusedSelectionPayloads; }
 
     private static Vec3 sectionOrigin(SectionPos section) {
         return new Vec3(section.x() * 16.0, section.y() * 16.0, section.z() * 16.0);
@@ -717,7 +719,14 @@ final class PreviewSession {
 
     private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
                              Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
-                             ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes) {
+                             ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes,
+                             ApertureSectionCull.ExitPlane exitPlane) {
+        Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
+                  Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
+                  ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes) {
+            this(clip, bounds, chunkX, chunkZ, distance, exit, visiblePlanes, firstWarmPlanes, warmPlanes,
+                    ApertureSectionCull.compileExit(exit));
+        }
         boolean sameView(Matrix4f otherClip, ApertureSectionCull.Bounds otherBounds, int x, int z, int radius,
                          Vector4f otherExit) {
             return chunkX == x && chunkZ == z && distance == radius && bounds.equals(otherBounds)
@@ -737,8 +746,7 @@ final class PreviewSession {
             float x = (section.x() - anchor.x()) * 16f;
             float y = (section.y() - anchor.y()) * 16f;
             float z = (section.z() - anchor.z()) * 16f;
-            return ApertureSectionCull.inFrontOfExit(exit, x, y, z)
-                    && planes.intersects(x, y, z);
+            return exitPlane.includes(x, y, z) && planes.intersects(x, y, z);
         }
     }
 
@@ -801,6 +809,8 @@ final class PreviewSession {
         boolean coverageLimited;
         List<PreviewTarget.Layer> visible = List.of();
         Set<Identifier> visibleSprites = Set.of();
+        final ArrayList<SectionPos> nextVisibleSections = new ArrayList<>();
+        List<SectionPos> publishedVisibleSections = List.of();
         int warmed;
         boolean geometryChanged;
         final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
@@ -998,15 +1008,27 @@ final class PreviewSession {
         // Uploads must not resample a duplicate camera pose: that would turn the
         // wider moving margin back off within the same rendered frame.
         List<PreviewTarget.Layer> refreshResidentLayers() {
+            nextVisibleSections.clear();
+            for (var section : resident.keySet()) {
+                if (view.includes(anchor, section, false)) nextVisibleSections.add(section);
+            }
+            // Small camera moves still run exact culling and redraw at their
+            // real pose. Only the immutable layer/sprite selection is reused,
+            // never framebuffer pixels or a margin-expanded selection.
+            if (!geometryChanged && nextVisibleSections.equals(publishedVisibleSections)) {
+                reusedSelectionPayloads++;
+                return visible;
+            }
             var selected = new ArrayList<PreviewTarget.Layer>();
             var selectedSections = viewer != null ? new LinkedHashSet<SectionPos>() : null;
             var sprites = new LinkedHashSet<Identifier>();
-            for (var entry : resident.entrySet()) {
-                if (!view.includes(anchor, entry.getKey(), false)) continue;
-                selected.addAll(entry.getValue().layers);
-                if (selectedSections != null && !entry.getValue().layers.isEmpty()) selectedSections.add(entry.getKey());
-                sprites.addAll(entry.getValue().sprites);
+            for (var section : nextVisibleSections) {
+                var mesh = resident.get(section);
+                selected.addAll(mesh.layers);
+                if (selectedSections != null && !mesh.layers.isEmpty()) selectedSections.add(section);
+                sprites.addAll(mesh.sprites);
             }
+            publishedVisibleSections = List.copyOf(nextVisibleSections);
             visibleSprites = Set.copyOf(sprites);
             visible = List.copyOf(selected);
             if (selectedSections != null) selectedNativeSections = Set.copyOf(selectedSections);
