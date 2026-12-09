@@ -4,7 +4,7 @@
 
 - Reuse unchanged section draw lists and animated-sprite sets after exact portal culling, while moving views still render at their current camera pose.
 - Rebuild cached portal meshes against the current resource pack after a reload, without requiring another crossing.
-- Preview nearby snowballs, eggs, and ender pearls with native item sprites, without predicting paths through solid blocks.
+- Preview nearby Minecraft projectile types through one bounded renderer. Prefer native item sprites and use a neutral trace when no matching sprite is available.
 
 
 

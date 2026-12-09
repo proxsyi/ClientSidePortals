@@ -7,12 +7,10 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.projectile.ItemSupplier;
 import net.minecraft.world.entity.projectile.Projectile;
-import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
-import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrowableItemProjectile;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
@@ -25,57 +23,32 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Short visual continuation of a locally observed vanilla projectile. It never creates or controls an entity. */
+/** Short visual continuation of a locally observed projectile. It never creates or controls an entity. */
 final class PortalProjectiles {
     private static final int MAX_SAMPLES = 24;
     private static final int MAX_CUES = 8;
     private static final long LIFETIME_NS = 360_000_000L;
     private static final int[] TRIANGLES = {0, 1, 2, 0, 2, 3};
-    enum Kind {
-        ARROW("arrow", 0.25),
-        SNOWBALL("snowball", 0.17),
-        EGG("egg", 0.17),
-        BLUE_EGG("blue_egg", 0.17),
-        BROWN_EGG("brown_egg", 0.17),
-        PEARL("ender_pearl", 0.17);
-
-        final Identifier sprite;
-        final double half;
-
-        Kind(String texture, double half) {
-            this.sprite = Identifier.withDefaultNamespace("item/" + texture);
-            this.half = half;
-        }
-    }
-
-    private static long cuesStarted, cuesDrawn;
-    private static final long[] startedByKind = new long[Kind.values().length];
-    private static final long[] drawnByKind = new long[Kind.values().length];
+    private static final Identifier TRACE = Identifier.fromNamespaceAndPath("client_side_portals", "item/projectile_trace");
+    private static long cuesStarted, cuesDrawn, fallbackDrawn;
     private Map<Integer, Vec3> last = Map.of();
     private final Map<Integer, Long> recent = new HashMap<>();
     private final ArrayList<Cue> cues = new ArrayList<>();
 
     static long startedCount() { return cuesStarted; }
     static long drawCount() { return cuesDrawn; }
-    static long startedCount(Kind kind) { return startedByKind[kind.ordinal()]; }
-    static long drawCount(Kind kind) { return drawnByKind[kind.ordinal()]; }
+    static long fallbackDrawCount() { return fallbackDrawn; }
 
-    private static boolean supported(Projectile entity) {
-        var type = entity.getType();
-        return entity instanceof AbstractArrow || type == EntityTypes.SNOWBALL
-                || type == EntityTypes.EGG || type == EntityTypes.ENDER_PEARL;
-    }
-
-    private static Kind kind(Projectile entity) {
-        if (entity.getType() == EntityTypes.SNOWBALL) return Kind.SNOWBALL;
-        if (entity.getType() == EntityTypes.ENDER_PEARL) return Kind.PEARL;
-        if (entity instanceof ThrowableItemProjectile thrown && entity.getType() == EntityTypes.EGG) {
-            var item = thrown.getItem();
-            if (item.is(Items.BLUE_EGG)) return Kind.BLUE_EGG;
-            if (item.is(Items.BROWN_EGG)) return Kind.BROWN_EGG;
-            return Kind.EGG;
-        }
-        return Kind.ARROW;
+    private static Identifier itemSprite(Projectile projectile) {
+        // Discover the visual by capability, not a registry allowlist. A mod
+        // may expose an ItemStack, or put its namesake item in the item atlas.
+        Identifier key;
+        var displayedItem = projectile instanceof ItemSupplier source ? source.getItem() : null;
+        if (displayedItem != null && !displayedItem.isEmpty())
+            key = BuiltInRegistries.ITEM.getKey(displayedItem.getItem());
+        else
+            key = BuiltInRegistries.ENTITY_TYPE.getKey(projectile.getType());
+        return key == null ? TRACE : Identifier.fromNamespaceAndPath(key.getNamespace(), "item/" + key.getPath());
     }
 
     void tick(ClientLevel level, PortalOpening opening, PortalOpening destination) {
@@ -87,7 +60,7 @@ final class PortalProjectiles {
         var area = new AABB(base, base.add(normalZ ? opening.width() : 1, opening.height(),
                 normalZ ? 1 : opening.width())).inflate(2.5);
         var next = new HashMap<Integer, Vec3>();
-        for (var projectile : level.getEntitiesOfClass(Projectile.class, area, PortalProjectiles::supported)) {
+        for (var projectile : level.getEntitiesOfClass(Projectile.class, area, p -> !p.isInvisible())) {
             if (next.size() >= MAX_SAMPLES) break;
             if (projectile.isRemoved()) continue;
             Vec3 at = projectile.position();
@@ -96,23 +69,26 @@ final class PortalProjectiles {
             if (cues.size() >= MAX_CUES || recent.containsKey(id)) continue;
             Vec3 previous = last.get(id);
             Vec3 motion = projectile.getDeltaMovement();
-            if (motion.lengthSqr() < 0.0144 && previous != null) motion = at.subtract(previous);
+            Vec3 displacement = previous == null ? Vec3.ZERO : at.subtract(previous);
+            Vec3 hit = displacement.lengthSqr() > 0 && displacement.lengthSqr() <= 16 * 16
+                    ? intersection(opening, previous, at) : null;
+            if (hit != null || motion.lengthSqr() < 0.0144 && previous != null) motion = displacement;
             double speed = motion.length();
-            if (!Double.isFinite(speed) || speed < 0.12 || speed > 6) continue;
-            Vec3 hit = previous == null ? null : intersection(opening, previous, at);
+            if (!Double.isFinite(speed) || speed < 1e-5) continue;
             // A projectile may leave the local level before the next observed tick. Predict only
             // a short, unobstructed path to the aperture, never hits or destination interactions.
             if (hit == null) {
+                if (speed < 0.025 || speed > 6) continue;
                 hit = intersection(opening, at, at.add(motion.scale(Math.min(2, 1.3 / speed))));
                 if (hit == null || level.clip(new ClipContext(at, hit, ClipContext.Block.COLLIDER,
                         ClipContext.Fluid.NONE, projectile)).getType() != HitResult.Type.MISS) continue;
             }
-            Kind kind = kind(projectile);
             var direction = transform.mapVector(motion.normalize());
-            cues.add(new Cue(transform.mapPoint(hit), direction, Math.min(0.52, speed), now, kind));
+            double half = 0.12 + Math.min(0.2, projectile.getBoundingBox().getSize() * 0.22);
+            cues.add(new Cue(transform.mapPoint(hit), direction, Math.min(0.52, speed), now,
+                    itemSprite(projectile), half));
             recent.put(id, now);
             cuesStarted++;
-            startedByKind[kind.ordinal()]++;
         }
         last = next;
     }
@@ -152,14 +128,17 @@ final class PortalProjectiles {
         for (var cue : cues) {
             double age = Math.max(0, now - cue.created) / (double) LIFETIME_NS;
             if (age >= 1) continue;
-            var sprite = atlas.getSprite(cue.kind.sprite);
+            var sprite = atlas.getSprite(cue.sprite);
+            boolean missing = sprite == atlas.missingSprite();
+            boolean fallback = missing || cue.sprite.equals(TRACE);
+            if (missing) sprite = atlas.getSprite(TRACE);
             if (sprite == atlas.missingSprite()) continue;
             Vec3 center = cue.origin.subtract(origin).add(cue.direction.scale(0.23 + age * 7 * cue.speed));
             if (center.distanceToSqr(eye) > 40 * 40) continue;
-            double half = cue.kind.half * (1 - age * 0.6);
+            double half = cue.half * (1 - age * 0.6);
             Vec3 side = new Vec3(eye.z - center.z, 0, center.x - eye.x).normalize().scale(half);
             if (side.lengthSqr() < 1e-5) side = new Vec3(half, 0, 0);
-            sparks.add(new Spark(center, side, half, sprite, cue.kind));
+            sparks.add(new Spark(center, side, half, sprite, fallback));
         }
         if (sparks.isEmpty()) return;
         PreviewDrops.drawAtlas(encoder, target, atlas, clip, plane, sparks.size() * 6, data -> {
@@ -178,9 +157,9 @@ final class PortalProjectiles {
             }
         });
         cuesDrawn += sparks.size();
-        for (var spark : sparks) drawnByKind[spark.kind.ordinal()]++;
+        for (var spark : sparks) if (spark.fallback) fallbackDrawn++;
     }
 
-    private record Cue(Vec3 origin, Vec3 direction, double speed, long created, Kind kind) {}
-    private record Spark(Vec3 center, Vec3 side, double half, TextureAtlasSprite sprite, Kind kind) {}
+    private record Cue(Vec3 origin, Vec3 direction, double speed, long created, Identifier sprite, double half) {}
+    private record Spark(Vec3 center, Vec3 side, double half, TextureAtlasSprite sprite, boolean fallback) {}
 }

@@ -96,7 +96,7 @@ The larger stationary fixture uses 631 saved sections and builds a view-dependen
 
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame and projectile test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.
 
-The projectile cue observes an actual nearby arrow, snowball, egg, or ender pearl approaching or crossing an aperture and continues the corresponding item sprite briefly in the detached preview. The cue is not a destination entity, collision, damage calculation, or proof of remote arrival. It carries no cross-client data. Out-of-aperture paths and projected paths already blocked in the real source world do not start a cue. The camera can still see only the local aperture.
+The local projectile cue works from the common Minecraft projectile type, not an entity allowlist. Use an entity's own item sprite or a matching item atlas entry when available; otherwise draw a neutral purple trace. This is an aperture-clipped, brief visual prediction, not an exact native model for every projectile or proof that one arrived. It creates no entity, collision, damage, or network traffic. The fixture covers normal item sprites, a Wither skull without an item sprite, and rejection of obstructed and out-of-aperture predictions.
 
 ### Manual preview quality checks
 

@@ -413,11 +413,13 @@ public final class UnequalFrameTest implements FabricClientGameTest {
     }
 
     private static void verifyThrownProjectiles(ClientGameTestContext context, TestServerContext server) {
-        verifyThrownCue(context, server, "snowball", PortalProjectiles.Kind.SNOWBALL);
-        verifyThrownCue(context, server, "egg", PortalProjectiles.Kind.EGG);
-        verifyThrownCue(context, server, "ender_pearl", PortalProjectiles.Kind.PEARL);
+        verifyProjectileCue(context, server, "snowball", false);
+        verifyProjectileCue(context, server, "egg", false);
+        verifyProjectileCue(context, server, "ender_pearl", false);
 
-        long started = context.computeOnClient(client -> PortalProjectiles.startedCount(PortalProjectiles.Kind.SNOWBALL));
+        verifyProjectileCue(context, server, "wither_skull", true);
+
+        long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         server.runCommand("setblock 6 84 1 minecraft:stone");
         try {
             // Both travel toward the plane: the first hits a solid block before reaching it,
@@ -425,31 +427,34 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             server.runCommand("summon minecraft:snowball 6.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
             server.runCommand("summon minecraft:snowball 8.35 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
             context.waitTicks(20);
-            if (context.computeOnClient(client -> PortalProjectiles.startedCount(PortalProjectiles.Kind.SNOWBALL)) != started)
+            if (context.computeOnClient(client -> PortalProjectiles.startedCount()) != started)
                 throw new AssertionError("Thrown preview admitted an obstructed or outside-aperture trajectory");
         } finally {
             server.runCommand("setblock 6 84 1 minecraft:air");
         }
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Local throwable cues used item sprites, expired, and rejected obstructed and outside trajectories");
+                "Generic projectile previews used native item sprites or a neutral trace, expired, and rejected obstructed and outside trajectories");
     }
 
-    private static void verifyThrownCue(ClientGameTestContext context, TestServerContext server,
-            String entityId, PortalProjectiles.Kind kind) {
-        long started = context.computeOnClient(client -> PortalProjectiles.startedCount(kind));
-        long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount(kind));
+    private static void verifyProjectileCue(ClientGameTestContext context, TestServerContext server,
+            String entityId, boolean needsTrace) {
+        long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
+        long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
+        long fallback = context.computeOnClient(client -> PortalProjectiles.fallbackDrawCount());
         server.runCommand("summon minecraft:" + entityId
                 + " 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
-        if (PortalShowcaseCapture.enabled() && kind == PortalProjectiles.Kind.SNOWBALL)
-            PortalShowcaseCapture.clip(context, "beta-thrown-snowball", 22, 1);
-        context.waitFor(client -> PortalProjectiles.startedCount(kind) == started + 1
-                && PortalProjectiles.drawCount(kind) > drawn, 100);
+        if (PortalShowcaseCapture.enabled() && (needsTrace || entityId.equals("snowball")))
+            PortalShowcaseCapture.clip(context, "beta-projectile-" + entityId, 22, 1);
+        context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
+                && PortalProjectiles.drawCount() > drawn, 100);
+        if (context.computeOnClient(client -> PortalProjectiles.fallbackDrawCount() > fallback) != needsTrace)
+            throw new AssertionError("Unexpected projectile sprite policy for " + entityId);
         if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
             throw new AssertionError("Render-only " + entityId + " cue moved the observer");
         context.waitTicks(12);
-        long finalDraws = context.computeOnClient(client -> PortalProjectiles.drawCount(kind));
+        long finalDraws = context.computeOnClient(client -> PortalProjectiles.drawCount());
         context.waitTicks(6);
-        if (context.computeOnClient(client -> PortalProjectiles.drawCount(kind)) != finalDraws)
+        if (context.computeOnClient(client -> PortalProjectiles.drawCount()) != finalDraws)
             throw new AssertionError("Render-only " + entityId + " cue did not expire");
     }
 
