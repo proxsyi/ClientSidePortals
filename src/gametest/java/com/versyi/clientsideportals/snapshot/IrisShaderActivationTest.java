@@ -18,6 +18,10 @@ import org.slf4j.LoggerFactory;
 public final class IrisShaderActivationTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("clientSidePortals.testSodiumWithoutShaders")) {
+            verifyNoShaders(context);
+            return;
+        }
         if (!Boolean.getBoolean("clientSidePortals.requireIrisShader")) return;
         final var loader = FabricLoader.getInstance();
         final var iris = loader.getModContainer("iris").orElseThrow(
@@ -303,7 +307,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
             context.waitFor(client -> SodiumQuadTrace.indexedSample() != null, 180);
             LoggerFactory.getLogger("client_side_portals_test").info("Sodium split and local index provenance: {}",
                     SodiumQuadTrace.indexedSample());
-            if (candidate) verifyShadowIndexCandidate(context);
+            if (candidate) verifyShadowIndexCandidate(context, server, opening);
         } finally {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Sodium split-stage counters: {}", SodiumQuadTrace.splitCounters());
@@ -313,7 +317,7 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         }
     }
 
-    private static void verifyShadowIndexCandidate(ClientGameTestContext context) {
+    private static void verifyShadowIndexCandidate(ClientGameTestContext context, TestServerContext server, PortalOpening opening) {
         try {
             context.waitFor(client -> SodiumShadowIndexCandidate.counts().matched() >= 8, 140);
             if (Boolean.getBoolean("clientSidePortals.measureSodiumShadowGlWitness"))
@@ -360,13 +364,81 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
                         || context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws())
                             != alternateBeforeStock)
                     throw new AssertionError("Alternate-index floor color or stock fallback differed from its contract");
+                if (Boolean.getBoolean("clientSidePortals.testSodiumShadowLifetime"))
+                    verifyLiveLifetime(context, server, opening);
             }
         } finally {
             context.runOnClient(client -> SodiumShadowIndexCandidate.setFixtureSubstitution(false));
+            if (Boolean.getBoolean("clientSidePortals.testSodiumShadowLifetime")) {
+                context.waitFor(client -> {
+                    var count = SodiumShadowIndexCandidate.liveCounts();
+                    return count.fencedRetirements() > 0 && count.fencedCompletions() == count.fencedRetirements();
+                }, 100);
+                var finalLifetime = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
+                LoggerFactory.getLogger("client_side_portals_test").info("All GL alternate buffers retired after fence: {}", finalLifetime);
+            }
             LoggerFactory.getLogger("client_side_portals_test").info("Detached CPU shadow index candidate: {}",
                     context.computeOnClient(client -> SodiumShadowIndexCandidate.counts()).toString());
             LoggerFactory.getLogger("client_side_portals_test").info("Read-only final GL draw witness: {}",
                     context.computeOnClient(client -> SodiumShadowIndexCandidate.witness()).toString());
+        }
+    }
+
+    private static void verifyLiveLifetime(ClientGameTestContext context, TestServerContext server, PortalOpening opening) {
+        var pre = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
+        context.runOnClient(client -> AutomaticPreviews.enable(true));
+        context.waitFor(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws() > pre.alternateDraws(), 100);
+        var beforeMove = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws());
+        context.getInput().holdKeyFor(options -> options.keyLeft, 5);
+        context.waitFor(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws() > beforeMove, 70);
+        server.runCommand("tp @a 4.0 82 -6.0 180 -6");
+        context.waitFor(client -> Math.abs(client.player.getYRot()) > 175, 100);
+        var away = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
+        context.waitTicks(12);
+        if (context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws()) != away.alternateDraws())
+            throw new AssertionError("Looking away retained a stale shadow permit");
+        server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+        context.waitFor(client -> SodiumShadowIndexCandidate.liveCounts().alternateDraws() > away.alternateDraws(), 100);
+        var beforeRebuild = context.computeOnClient(client -> SodiumShadowIndexCandidate.counts().published());
+        var oldLifetime = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
+        server.runCommand("setblock 12 85 7 minecraft:stone");
+        context.waitFor(client -> SodiumShadowIndexCandidate.counts().published() > beforeRebuild
+                && SodiumShadowIndexCandidate.liveCounts().fencedCompletions() > oldLifetime.fencedCompletions()
+                && SodiumShadowIndexCandidate.liveCounts().alternateDraws() > oldLifetime.alternateDraws(), 150);
+        server.runCommand("setblock 12 85 7 minecraft:air");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "GL lifetime fixture observed walking, look-away denial, real section rebuild, and fenced resource replacement");
+    }
+
+    private static void verifyNoShaders(ClientGameTestContext context) {
+        if (!SodiumShadowIndexCandidate.liveFixture() || irisShaderActive())
+            throw new AssertionError("No-shader control must have live fixture armed and shader pack disabled");
+        try (var game = context.worldBuilder().create()) {
+            var server = game.getServer();
+            server.runCommand("fill -6 81 -9 13 89 8 minecraft:air");
+            server.runCommand("fill -6 80 -9 13 80 8 minecraft:stone");
+            server.runCommand("fill -1 80 2 8 87 2 minecraft:obsidian");
+            server.runCommand("fill 0 81 2 7 86 2 minecraft:nether_portal[axis=x]");
+            server.runCommand("tp @a 4.0 82 -6.0 0 -6");
+            game.getConnection().waitForChunksRender();
+            SodiumQuadTrace.phase(SodiumQuadTrace.Phase.SPLIT);
+            context.runOnClient(client -> SodiumShadowIndexCandidate.setFixtureSubstitution(true));
+            server.runCommand("fill 9 81 2 10 86 2 minecraft:cyan_stained_glass");
+            server.runCommand("setblock 2 83 1 minecraft:purple_stained_glass");
+            server.runCommand("setblock 5 83 1 minecraft:purple_stained_glass");
+            try {
+                context.waitFor(client -> SodiumShadowIndexCandidate.witness().regularCommands() >= 8, 180);
+                PortalShowcaseCapture.clip(context, "sodium-shaders-off-original", 12, 1);
+                var actual = context.computeOnClient(client -> SodiumShadowIndexCandidate.witness());
+                var live = context.computeOnClient(client -> SodiumShadowIndexCandidate.liveCounts());
+                if (actual.shadowCommands() != 0 || live.alternateDraws() != 0 || live.fencedRetirements() != 0)
+                    throw new AssertionError("No-shader fixture did not keep the original rendering");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "No-shader direct GL stock control: {}, {}", actual, live);
+            } finally {
+                context.runOnClient(client -> SodiumShadowIndexCandidate.setFixtureSubstitution(false));
+                SodiumQuadTrace.phase(SodiumQuadTrace.Phase.OFF);
+            }
         }
     }
 

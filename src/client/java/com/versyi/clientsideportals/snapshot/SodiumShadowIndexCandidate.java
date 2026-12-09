@@ -31,7 +31,7 @@ public final class SodiumShadowIndexCandidate {
             && System.getProperty("clientSidePortals.expectedIrisPack", "").equals("Sildur's Enhanced Default v1.20 Fast.zip");
     private static boolean substitute;
     private static LiveBuffer isolatedBuffer;
-    private static long alternateDraws, fencedRetirements;
+    private static long alternateDraws, fencedRetirements, fencedCompletions;
     private static Publication active;
 
     public static boolean liveFixture() { return ENABLED && WITNESS && LIVE_FIXTURE; }
@@ -42,8 +42,8 @@ public final class SodiumShadowIndexCandidate {
         if (!enabled) retire();
     }
 
-    public record LiveCounts(long alternateDraws, long fencedRetirements) {}
-    public static LiveCounts liveCounts() { return new LiveCounts(alternateDraws, fencedRetirements); }
+    public record LiveCounts(long alternateDraws, long fencedRetirements, long fencedCompletions) {}
+    public static LiveCounts liveCounts() { return new LiveCounts(alternateDraws, fencedRetirements, fencedCompletions); }
     private record LiveBuffer(Publication publication, PortalOpening opening, int[] indices, GpuBuffer buffer) {}
 
     private static void retire() {
@@ -52,7 +52,10 @@ public final class SodiumShadowIndexCandidate {
         if (old != null) {
             // The GL encoder inserts an OpenGL completion fence; destruction
             // is polled on the render thread after earlier submitted draws.
-            RenderSystem.queueFencedTask(old.buffer::close);
+            RenderSystem.queueFencedTask(() -> {
+                old.buffer.close();
+                fencedCompletions++;
+            });
             fencedRetirements++;
         }
     }

@@ -143,7 +143,11 @@ loom.runs.named('clientGameTest') {
 
 tasks.named('runClientGameTest', JavaExec) {
     if (irisSmoke) {
-        systemProperty 'clientSidePortals.requireIrisShader', 'true'
+        if (!providers.gradleProperty('portalSodiumNoShadersFixture').isPresent())
+            systemProperty 'clientSidePortals.requireIrisShader', 'true'
+        else systemProperty 'clientSidePortals.testSodiumWithoutShaders', 'true'
+        if (providers.gradleProperty('portalSodiumShadowLifetime').isPresent())
+            systemProperty 'clientSidePortals.testSodiumShadowLifetime', 'true'
         systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
         if (providers.gradleProperty('portalIrisShadowPreflight').isPresent())
             systemProperty 'clientSidePortals.measureIrisShadowPreflight', 'true'
