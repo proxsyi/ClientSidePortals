@@ -1,0 +1,58 @@
+package com.versyi.clientsideportals.snapshot;
+
+import java.util.Arrays;
+import java.util.Locale;
+
+/** Opt-in CPU instrumentation. It never blocks the renderer or waits for the GPU. */
+final class PreviewTiming {
+    private static final int WINDOW = 256;
+    private static final PreviewTiming TIMER = new PreviewTiming();
+    private final Samples draw = new Samples();
+    private final Samples compile = new Samples();
+    private final Samples effect = new Samples();
+    private boolean enabled;
+
+    private PreviewTiming() {}
+
+    static long start() {
+        return TIMER.enabled ? System.nanoTime() : 0;
+    }
+
+    static void draw(long start) { TIMER.draw.add(start); }
+    static void section(long start) { TIMER.compile.add(start); }
+    static void effect(long start) { TIMER.effect.add(start); }
+
+    static String startOrRead() {
+        if (!TIMER.enabled) {
+            TIMER.draw.clear();
+            TIMER.compile.clear();
+            TIMER.effect.clear();
+            TIMER.enabled = true;
+            return "Collecting portal CPU timings. Run the command again to read and stop.";
+        }
+        TIMER.enabled = false;
+        return "Portal CPU only — draw " + TIMER.draw.report() + ", section " + TIMER.compile.report()
+                + ", pixel overlay " + TIMER.effect.report();
+    }
+
+    private static final class Samples {
+        private final long[] values = new long[WINDOW];
+        private long written;
+
+        void add(long start) {
+            if (start == 0) return;
+            values[(int) (written++ % WINDOW)] = System.nanoTime() - start;
+        }
+
+        void clear() { written = 0; }
+
+        String report() {
+            int count = (int) Math.min(written, WINDOW);
+            if (count == 0) return "no samples";
+            long[] sorted = Arrays.copyOf(values, count);
+            Arrays.sort(sorted);
+            long p95 = sorted[Math.max(0, (int) Math.ceil(count * 0.95) - 1)];
+            return String.format(Locale.ROOT, "%d samples, p95 %.2f ms", count, p95 / 1_000_000.0);
+        }
+    }
+}

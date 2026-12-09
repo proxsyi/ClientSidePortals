@@ -147,7 +147,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             }
             LoggerFactory.getLogger("client_side_portals_test")
                     .info("GPU snapshot test drew {} terrain pixels; aperture and foreground clipping passed", pixels);
+            context.runOnClient(client -> PreviewTiming.startOrRead());
             assertWorldPreview(context, singleplayer.getServer(), fixture.tag(), false);
+            String profile = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            if (profile.contains("no samples")) throw new AssertionError("Portal CPU timing did not capture draw, mesh, and overlay");
+            LoggerFactory.getLogger("client_side_portals_test").info(profile);
             assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
             assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag());
         }
@@ -164,7 +168,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
-        server.runCommand("fill -4 79 -6 5 79 5 minecraft:stone");
+        server.runCommand("fill -4 79 -6 7 79 5 minecraft:stone");
         server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
         server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
         server.runCommand("setblock 0 81 2 minecraft:fire");
@@ -230,6 +234,14 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 } finally {
                     context.runOnClient(client -> PortalPixelSwirl.toggle());
                 }
+            }
+            if (!rotated) {
+                server.runCommand("tp @a 6.0 80 -3.5 40 -7");
+                context.waitFor(client -> client.player.getX() > 5.5 && PreviewSession.meshedSectionCount() >= 3, 100);
+                if (context.computeOnClient(client -> PreviewSession.meshedSectionCount()) != 3)
+                    throw new AssertionError("An unrelated section loaded during the rapid camera shift");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Rapid sidestep and turn streamed its newly visible third section without loading the unrelated fourth");
             }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
@@ -457,6 +469,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         outside.putInt("x", 4);
         outside.putInt("z", 0);
         sections.add(outside);
+        if (!rotated) {
+            var onTurn = far.copy();
+            onTurn.putInt("x", -2);
+            sections.add(onTurn);
+        }
         var tag = new CompoundTag();
         tag.putInt("schema", SnapshotRegion.SCHEMA);
         tag.putInt("dataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
@@ -464,7 +481,9 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         tag.put("destination", dest.toTag());
         tag.putInt("minSectionY", 0);
         tag.putInt("maxSectionY", 16);
-        tag.putLongArray("loadedColumns", new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(rotated ? -1 : 0, rotated ? 0 : 1), ChunkPos.pack(4, 0)});
+        tag.putLongArray("loadedColumns", rotated
+                ? new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(-1, 0), ChunkPos.pack(4, 0)}
+                : new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(0, 1), ChunkPos.pack(4, 0), ChunkPos.pack(-2, 1)});
         tag.put("sections", sections);
         try {
             var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");

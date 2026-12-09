@@ -60,6 +60,11 @@ public final class PreviewMeshProbe {
                         .executes(context -> run(context.getSource(), false))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("preview")
                                 .executes(context -> run(context.getSource(), true)))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("stats")
+                                .executes(context -> {
+                                    context.getSource().sendFeedback(Component.literal(PreviewTiming.startOrRead()));
+                                    return 1;
+                                }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("pixels")
                                 .executes(context -> {
                                     boolean active = PortalPixelSwirl.toggle();

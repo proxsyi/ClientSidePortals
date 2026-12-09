@@ -211,12 +211,14 @@ final class PreviewSession {
                     p.getZ() + (normalZ ? 1 : local.width()));
             if (!camera.cullFrustum.isVisible(box)) return;
         }
+        long start = PreviewTiming.start();
         try {
             var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon));
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
             session.target.drawUploaded(Minecraft.getInstance(), layers, clip, plane, localEye);
             PortalComposite.draw(session.target.target(), host, common, polygon, crossing.reveal());
+            PreviewTiming.draw(start);
             PortalPixelSwirl.draw(Minecraft.getInstance(), host, common, local, position, surfaceBias, sign,
                     crossing.reveal());
             frames++;
@@ -245,6 +247,7 @@ final class PreviewSession {
             return List.of(vector(x, y, z), vector(x + 1, y, z),
                     vector(x + 1, y, z + 1), vector(x, y, z + 1));
         }).toList();
+        long start = PreviewTiming.start();
         try {
             var points = quads.stream().flatMap(List::stream).toList();
             var layers = session.select(target, ApertureSectionCull.fromMask(source, points));
@@ -254,6 +257,7 @@ final class PreviewSession {
             PortalComposite.drawTiles(session.target.target(), host, source, quads, 0);
             frames++;
             endFrames++;
+            PreviewTiming.draw(start);
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("End preview disabled after render error", failure);
             stop();
@@ -397,12 +401,14 @@ final class PreviewSession {
                 residentBytes -= old.bytes;
                 RenderSystem.queueFencedTask(old::close);
             }
+            long start = PreviewTiming.start();
             var mesh = work.compiler.compile(candidate, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers);
             try {
                 append(candidate, mesh);
             } finally {
                 mesh.release();
                 work.buffers.clearAll();
+                PreviewTiming.section(start);
             }
         }
 

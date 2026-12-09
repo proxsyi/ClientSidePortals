@@ -61,6 +61,7 @@ final class PortalPixelSwirl {
                      Vec3 eye, double surfaceBias, double side, float reveal) {
         if (!enabled || reveal >= 1 || !(client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS)
                 instanceof TextureAtlas atlas)) return;
+        long start = PreviewTiming.start();
         var sprite = atlas.getSprite(SPRITE);
         if (sprite == atlas.missingSprite()) return;
         var p = opening.corner();
@@ -106,5 +107,6 @@ final class PortalPixelSwirl {
         }
         encoder.submit();
         drawCount++;
+        PreviewTiming.effect(start);
     }
 }
