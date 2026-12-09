@@ -259,7 +259,7 @@ final class PreviewSession {
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye);
+            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, polygon);
             PortalComposite.drawTiles(encoder, session.target.target(), host, common, List.of(polygon), crossing.reveal());
             boolean decorated = PortalPixelSwirl.draw(Minecraft.getInstance(), encoder, host, common, local, position,
                     surfaceBias, sign, crossing.reveal());
@@ -301,7 +301,7 @@ final class PreviewSession {
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             var plane = new Vector4f(0, 0, 0, 1);
-            session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye);
+            session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points);
             PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
             encoder.submit();
             frames++;
@@ -472,16 +472,18 @@ final class PreviewSession {
         }
 
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
-                     List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye) {
+                     List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
+                     Matrix4f sourceClip, List<? extends Vector3fc> mask) {
             long now = System.nanoTime();
-            if (terrainCache.usable(clip, plane, layers, now)) {
+            var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
+            if (terrainCache.usable(clip, plane, layers, window, now)) {
                 reusedTerrainFrames++;
                 return;
             }
-            target.drawUploaded(client, encoder, layers, clip, plane, eye);
+            target.drawUploaded(client, encoder, layers, clip, plane, eye, window);
             dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, sectionOrigin(anchor), eye, clip, plane);
             PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
-            terrainCache.capture(clip, plane, layers, now);
+            terrainCache.capture(clip, plane, layers, window, now);
         }
 
         void target(int width, int height) {

@@ -52,6 +52,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var glassColors = new CompletableFuture<int[]>();
             var dropColors = new CompletableFuture<int[]>();
             var chestColors = new CompletableFuture<int[]>();
+            var fullTerrain = new CompletableFuture<int[]>();
+            var limitedTerrain = new CompletableFuture<int[]>();
+            var fullAperture = new CompletableFuture<int[]>();
+            var limitedAperture = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
                 var level = client.level;
                 var player = client.player;
@@ -100,6 +104,30 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     colorsBack(glassProbe, glassColors);
                     shown.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
                     hidden.draw(client, meshes, projection, new Vector4f(0, 0, 0, -1));
+                    var offCenter = List.<org.joml.Vector3fc>of(
+                            new Vector3f(-0.46f, -0.12f, 0.5f), new Vector3f(0.33f, -0.12f, 0.5f),
+                            new Vector3f(0.33f, 0.36f, 0.5f), new Vector3f(-0.46f, 0.36f, 0.5f));
+                    var full = new PreviewTarget(512, 288);
+                    var limited = new PreviewTarget(512, 288);
+                    var fullHost = new PreviewTarget(512, 288);
+                    var limitedHost = new PreviewTarget(512, 288);
+                    var eye = new net.minecraft.world.phys.Vec3(4.5, 2.5, 11);
+                    var window = PortalRasterWindow.fromMask(new Matrix4f(), offCenter, 512, 288);
+                    if (window == null || window.width() * window.height() > 512 * 288 / 3)
+                        throw new AssertionError("Off-center aperture did not constrain the raster pass");
+                    if (PortalRasterWindow.fromMask(new Matrix4f().setPerspective(0.9f, 1f, 0.1f, 50f),
+                            offCenter, 512, 288) != null)
+                        throw new AssertionError("Unbounded projection must not constrain a near-plane crossing");
+                    full.draw(client, meshes, glass, compiled.transparencyState, projection, noClip, eye);
+                    limited.draw(client, meshes, glass, compiled.transparencyState, projection, noClip, eye, window);
+                    clearHost(fullHost, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+                    clearHost(limitedHost, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+                    PortalComposite.draw(full.target(), fullHost.target(), new Matrix4f(), offCenter);
+                    PortalComposite.draw(limited.target(), limitedHost.target(), new Matrix4f(), offCenter);
+                    colorsBack(full, fullTerrain);
+                    colorsBack(limited, limitedTerrain);
+                    colorsBack(fullHost, fullAperture);
+                    colorsBack(limitedHost, limitedAperture);
                     var host = new PreviewTarget(160, 90);
                     var foreground = new PreviewTarget(160, 90);
                     var half = new PreviewTarget(160, 90);
@@ -148,7 +176,15 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             });
             context.waitFor(client -> visible.isDone() && clipped.isDone()
                     && aperture.isDone() && blocked.isDone() && dissolving.isDone() && tileSamples.isDone()
-                    && opaqueColors.isDone() && glassColors.isDone() && dropColors.isDone() && chestColors.isDone(), 300);
+                    && opaqueColors.isDone() && glassColors.isDone() && dropColors.isDone() && chestColors.isDone()
+                    && fullTerrain.isDone() && limitedTerrain.isDone() && fullAperture.isDone() && limitedAperture.isDone(), 300);
+            int culledPixels = 0;
+            int[] fullPixels = fullTerrain.join(), limitedPixels = limitedTerrain.join();
+            for (int i = 0; i < fullPixels.length; i++) if (fullPixels[i] != limitedPixels[i]) culledPixels++;
+            if (culledPixels < 500 || !java.util.Arrays.equals(fullAperture.join(), limitedAperture.join()))
+                throw new AssertionError("Raster scissor changed the composed aperture or culled too little: " + culledPixels);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Raster scissor omitted {} raw pixels at 512x288 without changing any composed pixels", culledPixels);
             int blended = 0;
             var withoutGlass = opaqueColors.join();
             var withGlass = glassColors.join();

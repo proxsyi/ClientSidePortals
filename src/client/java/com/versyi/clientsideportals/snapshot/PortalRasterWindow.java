@@ -1,0 +1,38 @@
+package com.versyi.clientsideportals.snapshot;
+
+import org.joml.Matrix4fc;
+import org.joml.Vector3fc;
+import org.joml.Vector4f;
+
+import java.util.List;
+
+/** Conservative offscreen scissor; the full aperture is still composited at native depth. */
+record PortalRasterWindow(int x, int y, int width, int height) {
+    private static final int GUARD = 2;
+
+    static PortalRasterWindow fromMask(Matrix4fc view, List<? extends Vector3fc> corners, int width, int height) {
+        if (corners.isEmpty()) return null;
+        float left = 1, right = -1, vertical = 0;
+        var p = new Vector4f();
+        for (var corner : corners) {
+            p.set(corner.x(), corner.y(), corner.z(), 1).mul(view);
+            if (!p.isFinite() || p.w <= 0.0001f) return null;
+            float x = p.x / p.w, y = p.y / p.w;
+            if (!Float.isFinite(x) || !Float.isFinite(y)) return null;
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            // Keep the union of the two possible Y origins for backend-independent coverage.
+            vertical = Math.max(vertical, Math.abs(y));
+        }
+        int x0 = edge(left, width, false), x1 = edge(right, width, true);
+        int y0 = edge(-vertical, height, false), y1 = edge(vertical, height, true);
+        if (x1 <= x0 || y1 <= y0 || (x1 - x0 == width && y1 - y0 == height)) return null;
+        return new PortalRasterWindow(x0, y0, x1 - x0, y1 - y0);
+    }
+
+    private static int edge(float ndc, int size, boolean ceil) {
+        double pixels = (Math.clamp(ndc, -1f, 1f) + 1.0) * size * 0.5;
+        int rounded = ceil ? (int) Math.ceil(pixels) + GUARD : (int) Math.floor(pixels) - GUARD;
+        return Math.clamp(rounded, 0, size);
+    }
+}

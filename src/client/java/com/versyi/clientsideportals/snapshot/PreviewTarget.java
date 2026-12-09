@@ -73,6 +73,11 @@ final class PreviewTarget implements AutoCloseable {
 
     void draw(Minecraft client, Collection<MeshData> opaqueMeshes, MeshData transparentMesh,
               MeshData.SortState sort, Matrix4f clip, Vector4f exitPlane, Vec3 eye) {
+        draw(client, opaqueMeshes, transparentMesh, sort, clip, exitPlane, eye, null);
+    }
+
+    void draw(Minecraft client, Collection<MeshData> opaqueMeshes, MeshData transparentMesh,
+              MeshData.SortState sort, Matrix4f clip, Vector4f exitPlane, Vec3 eye, PortalRasterWindow window) {
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         var heap = encoder.transientMemory();
         var layers = new java.util.ArrayList<Layer>();
@@ -81,12 +86,17 @@ final class PreviewTarget implements AutoCloseable {
         if (transparentMesh != null && sort != null) layers.add(new Layer(
                 heap.uploadGpu(transparentMesh.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX),
                 transparentMesh.drawState().indexCount(), 0, 0, 0, sort));
-        drawUploaded(client, encoder, layers, clip, exitPlane, eye);
+        drawUploaded(client, encoder, layers, clip, exitPlane, eye, window);
         encoder.submit();
     }
 
     void drawUploaded(Minecraft client, CommandEncoder encoder,
-                            Collection<Layer> layers, Matrix4f clip, Vector4f exitPlane, Vec3 eye) {
+                      Collection<Layer> layers, Matrix4f clip, Vector4f exitPlane, Vec3 eye) {
+        drawUploaded(client, encoder, layers, clip, exitPlane, eye, null);
+    }
+
+    void drawUploaded(Minecraft client, CommandEncoder encoder, Collection<Layer> layers,
+                      Matrix4f clip, Vector4f exitPlane, Vec3 eye, PortalRasterWindow window) {
         var heap = encoder.transientMemory();
         var shader = RenderSystem.getCompiledPipeline(TERRAIN);
         var atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
@@ -120,6 +130,7 @@ final class PreviewTarget implements AutoCloseable {
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
                 target.getColorTextureView(), Optional.of(new Vector4f(0.1f, 0.04f, 0.2f, 1.0f)),
                 target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {
+            if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
             boolean transparent = false;
             pass.setPipeline(shader);
             pass.setUniform("Sampler0", atlas, sample);
