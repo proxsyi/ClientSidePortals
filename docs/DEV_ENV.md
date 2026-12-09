@@ -51,3 +51,7 @@ The Sodium client gametest backs out before a Survival teleport commits, then re
 The isolated client test crosses an End entrance and an eight-tile return opening with a bedrock hole. End previews use the exact lit source tiles and the observed arrival position and direction, not an assumed matching frame. The destination terrain goes through the native section compiler; vanilla is retained until the route is available and after a tile changes. To try it in a throwaway dev save, visit the End, return normally, then look down into the entrance from above. The first return still uses the normal credits flow. This is not live remote terrain or a released feature.
 
 The detached terrain pass draws opaque geometry before translucent layers. It depth-tests sorted translucent quads without writing their depth; the Sodium test checks actual stained-glass GPU pixels against the same scene without glass. Large overlapping translucent scenes, fluids, and shader packs still need separate checks.
+
+### Experimental Nether pixels
+
+Run `/cspmesh pixels` in the dev instance to toggle an optional Nether overlay. It gives sampled texels depth using a single instanced cube draw and the currently animated vanilla portal sprite. The grid is scaled and capped for large openings. The effect is off by default; profiling it and checking more viewing angles and renderer combinations are still open.

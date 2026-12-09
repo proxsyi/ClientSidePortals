@@ -48,6 +48,7 @@ public final class PreviewMeshProbe {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
         PreviewTarget.register();
         PortalComposite.register();
+        PortalPixelSwirl.register();
         PreviewSession.register();
         AutomaticPreviews.register();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
@@ -55,6 +56,12 @@ public final class PreviewMeshProbe {
                         .executes(context -> run(context.getSource(), false))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("preview")
                                 .executes(context -> run(context.getSource(), true)))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("pixels")
+                                .executes(context -> {
+                                    boolean active = PortalPixelSwirl.toggle();
+                                    context.getSource().sendFeedback(Component.literal("Portal pixel prototype " + (active ? "on" : "off")));
+                                    return 1;
+                                }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("auto")
                                 .executes(context -> { AutomaticPreviews.enable(true); return 1; }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("stop")

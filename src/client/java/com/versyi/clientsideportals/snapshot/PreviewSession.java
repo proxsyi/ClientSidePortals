@@ -211,6 +211,8 @@ final class PreviewSession {
             session.target(host.width, host.height);
             session.target.drawUploaded(Minecraft.getInstance(), layers, clip, plane, localEye);
             PortalComposite.draw(session.target.target(), host, common, polygon, crossing.reveal());
+            PortalPixelSwirl.draw(Minecraft.getInstance(), host, common, local, position, surfaceBias, sign,
+                    crossing.reveal());
             frames++;
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("Preview prototype disabled after render error", failure);

@@ -212,6 +212,25 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test")
                     .info("Automatically activated {} two-section portal preview changed {} of {} sampled pixels",
                             rotated ? "rotated" : "aligned", changed, before.length);
+            if (!rotated) {
+                long beforeSwirl = context.computeOnClient(client -> PortalPixelSwirl.drawCount());
+                var withSwirl = new CompletableFuture<int[]>();
+                try {
+                    context.runOnClient(client -> PortalPixelSwirl.toggle());
+                    context.waitFor(client -> PortalPixelSwirl.drawCount() > beforeSwirl + 3, 100);
+                    context.runOnClient(client -> readPortalCenter(client, withSwirl));
+                    context.waitFor(client -> withSwirl.isDone(), 100);
+                    int altered = 0;
+                    for (int i = 0; i < after.length; i++) {
+                        if (after[i] != withSwirl.join()[i]) altered++;
+                    }
+                    if (altered < 24) throw new AssertionError("Instanced portal pixels were not visible: " + altered);
+                    LoggerFactory.getLogger("client_side_portals_test")
+                            .info("Opt-in portal cube swirl changed {} center pixels in the live view", altered);
+                } finally {
+                    context.runOnClient(client -> PortalPixelSwirl.toggle());
+                }
+            }
             // Breaking one portal block invalidates the developer preview on the next tick.
             server.runCommand("setblock 0 81 2 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(portal.corner()).isAir(), 120);
