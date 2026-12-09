@@ -182,20 +182,30 @@ public final class EndRouteTest implements FabricClientGameTest {
                     && client.level.getBlockState(blocker).is(Blocks.CONCRETE.white()), 100);
             context.waitTicks(10);
             int[] foreground = sampleCenter(context);
+            context.waitTicks(8);
+            int[] control = sampleCenter(context); // Unchanged scene, temporal shader history may still drift.
             long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, entrance)
                     && PreviewSession.endFrameCount() > frames + 3, 200);
             int[] withPreview = sampleCenter(context);
-            int stable = 0;
-            for (int i = 0; i < foreground.length; i++)
-                if (foreground[i] == withPreview[i]) stable++;
+            int exact = 0, withinControl = 0, maxDrift = 0;
+            for (int i = 0; i < foreground.length; i++) {
+                int idleDrift = irisColorDistance(foreground[i], control[i]);
+                int activeDrift = irisColorDistance(control[i], withPreview[i]);
+                maxDrift = Math.max(maxDrift, idleDrift);
+                if (activeDrift == 0) exact++;
+                // A small rounding or temporal shader change cannot hide a surface overdraw.
+                // Bound the per-pixel control so an unstable pack cannot mask a real change.
+                if (activeDrift <= Math.clamp(idleDrift + 1, 2, 7)) withinControl++;
+            }
+            int stable = IrisShaderActivationTest.usesSyntheticPack() ? exact : withinControl;
             if (stable < foreground.length * 0.97)
-                throw new AssertionError("Iris End preview painted over its opaque foreground block: "
-                        + stable + "/" + foreground.length);
+                throw new AssertionError("Iris End preview changed its opaque foreground beyond measured drift: "
+                        + stable + "/" + foreground.length + ", exact=" + exact + ", max idle=" + maxDrift);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Iris End foreground remained in front of the composed portal: {}/{} pixels preserved",
-                    stable, foreground.length);
+                    "Iris End foreground remained in front of the composed portal: {}/{} preserved, {} exact, max idle RGB drift {}",
+                    stable, foreground.length, exact, maxDrift);
             PortalShowcaseCapture.still(context, "iris-end-foreground");
         } finally {
             server.runCommand("setblock 4 81 4 minecraft:air");
@@ -205,6 +215,13 @@ public final class EndRouteTest implements FabricClientGameTest {
         context.waitFor(client -> client.level.getBlockState(blocker).isAir()
                 && client.player.getY() > 88.5, 100);
         context.waitTicks(10);
+    }
+
+    private static int irisColorDistance(int left, int right) {
+        int distance = 0;
+        for (int shift = 0; shift <= 16; shift += 8)
+            distance = Math.max(distance, Math.abs(((left >>> shift) & 255) - ((right >>> shift) & 255)));
+        return distance;
     }
 
     private static void assertTint(ClientGameTestContext context, SnapshotRegion saved) {

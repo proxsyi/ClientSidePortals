@@ -101,6 +101,74 @@ public final class IrisShaderActivationTest implements FabricClientGameTest {
         });
     }
 
+    static void verifySildurStockShadow(ClientGameTestContext context, PortalOpening opening) {
+        if (!Boolean.getBoolean("clientSidePortals.irisShadowDiagnostic")) return;
+        if (!expectedPack().startsWith("Sildur's Enhanced Default"))
+            throw new AssertionError("This fixture toggles an option specific to the pinned Sildur pack");
+        context.waitTicks(12);
+        int preview = floorPurplePixels(context);
+        PortalShowcaseCapture.still(context, "sildur-floor-preview");
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        try {
+            context.waitTicks(16);
+            int stock = floorPurplePixels(context);
+            PortalShowcaseCapture.still(context, "sildur-floor-stock");
+            setSildurColoredShadows(context, false);
+            int shadowOff = floorPurplePixels(context);
+            PortalShowcaseCapture.still(context, "sildur-floor-colored-shadow-disabled");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Sildur floor shadow diagnostic: preview {}, stock {}, stock with colored shadows off {} purple pixels",
+                    preview, stock, shadowOff);
+            if (preview < 150 || stock < preview * 0.8 || shadowOff > stock * 0.2)
+                throw new AssertionError("Control did not isolate stock portal from Sildur colored shadows");
+        } finally {
+            setSildurColoredShadows(context, true);
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+        }
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, opening), 240);
+    }
+
+    private static void setSildurColoredShadows(ClientGameTestContext context, boolean enabled) {
+        context.runOnClient(client -> {
+            try {
+                var iris = Class.forName("net.irisshaders.iris.Iris");
+                var options = new java.util.Properties();
+                options.setProperty("Colored_Shadows", Boolean.toString(enabled));
+                iris.getMethod("queueShaderPackOptionsFromProperties", java.util.Properties.class).invoke(null, options);
+                iris.getMethod("reload").invoke(null);
+                verifyActivePack();
+            } catch (ReflectiveOperationException | LinkageError failure) {
+                throw new AssertionError("Could not change the disposable Sildur fixture option", failure);
+            }
+        });
+        context.waitFor(client -> client.gui.screen() == null, 240);
+        context.waitTicks(24);
+    }
+
+    private static int floorPurplePixels(ClientGameTestContext context) {
+        var result = new CompletableFuture<Integer>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                int count = 0;
+                for (int y = image.getHeight() * 77 / 100; y < image.getHeight() * 81 / 100; y++) {
+                    for (int x = image.getWidth() * 35 / 100; x < image.getWidth() * 60 / 100; x++) {
+                        int color = image.getPixel(x, y);
+                        int r = (color >>> 16) & 255, g = (color >>> 8) & 255, b = color & 255;
+                        if (b > r + 10 && r > g + 7 && b > g + 22) count++;
+                    }
+                }
+                result.complete(count);
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
+    }
+
     static boolean usesSyntheticPack() {
         return "csp-iris-fixture".equals(expectedPack());
     }
