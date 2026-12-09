@@ -45,6 +45,8 @@ final class PreviewSession {
     private static final int FULL_FIRST_VIEW_SECTIONS = 64;
     private static final int DENSE_FIRST_VIEW_CORE = 12;
     private static final double STREAM_REPRIORITIZE_SQ = 0.03 * 0.03;
+    private static final float OVERWORLD_WARM_MARGIN = 0.38f;
+    private static final float OVERWORLD_MOVING_WARM_MARGIN = 0.55f;
     // Vanilla Nether portal quads are at 6/16 and 10/16 of the block.
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
@@ -82,7 +84,8 @@ final class PreviewSession {
                     session.buildNext();
                 } catch (RuntimeException failure) {
                     LoggerFactory.getLogger("client_side_portals").warn("Preview extension disabled after mesh failure", failure);
-                    session.finishPlan();
+                    if (session.overworldView) stop(); // Failed builds must not certify partial Overworld terrain.
+                    else session.finishPlan();
                 }
             }
         });
@@ -153,7 +156,8 @@ final class PreviewSession {
     static boolean hidePortalOutline(BlockPos selected) {
         Active current = active;
         return current != null && current.viewer != null && current.viewer.contains(selected) && current.hasTerrain()
-                && (current.plan == null || current.firstViewShown || current.coverageLimited)
+                && (current.overworldView ? current.lastOverworldComplete
+                        : current.plan == null || current.firstViewShown || current.coverageLimited)
                 && current.level.getBlockState(selected).is(Blocks.NETHER_PORTAL)
                 && (current.lastTraversal == null || current.lastTraversal.reveal() < 1);
     }
@@ -253,6 +257,10 @@ final class PreviewSession {
     static long sourceSideFrameCount() { return sourceSideFrames; }
     static long pendingCoverageFrameCount() { return pendingCoverageFrames; }
 
+    static boolean lastOverworldCompositeIncluded(SectionPos section) {
+        return active != null && active.lastOverworldSections.contains(section);
+    }
+
     static ApertureTraversal.Sample lastTraversal() {
         return active == null ? null : active.lastTraversal;
     }
@@ -290,7 +298,8 @@ final class PreviewSession {
     private static void draw(LevelRenderContext context) {
         worldFrames++;
         Active session = active;
-        if (session == null) return;
+        // A respawn can change worlds before the next preview cleanup tick.
+        if (session == null || session.level != Minecraft.getInstance().level) return;
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
@@ -313,8 +322,8 @@ final class PreviewSession {
         var crossing = session.traversal.sample(signed, withinOpening(local, position));
         session.lastTraversal = crossing;
         if (crossing.entrySide() == 0 || crossing.reveal() >= 1) return;
+        var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
         if (signed * crossing.entrySide() < 0) {
-            var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
             double towardEntry = (normalZ ? direction.z : direction.x) * crossing.entrySide();
             if (towardEntry > 0.02) {
                 // A player who turns back mid-step is still in the actual source world.
@@ -343,7 +352,7 @@ final class PreviewSession {
         // camera distance alone flickers at grazing angles: close to the plane is
         // not the same as close to every point on the opening along the view ray.
         // Keep the depth test for frame, terrain and hand occlusion.
-        var faces = maskFaces(local, position, signed, sign);
+        var faces = maskFacesForView(local, position, signed, sign, direction, common);
         var points = faces.stream().flatMap(List::stream).toList();
         double surfaceBias = maskDepth(signed, sign);
         if (camera.cullFrustum != null) {
@@ -351,7 +360,7 @@ final class PreviewSession {
             var box = new net.minecraft.world.phys.AABB(p.getX(), p.getY(), p.getZ(),
                     p.getX() + (normalZ ? local.width() : 1), p.getY() + local.height(),
                     p.getZ() + (normalZ ? 1 : local.width()));
-            if (!camera.cullFrustum.isVisible(box)) {
+            if (faces.size() == 2 && !camera.cullFrustum.isVisible(box)) {
                 // Already-loaded cache only. While looking away, prepare the
                 // direction the player would see if they turned toward this opening.
                 session.predictTurn(Minecraft.getInstance(), position, camera.projectionMatrix);
@@ -379,6 +388,7 @@ final class PreviewSession {
             if (session.lastProjection == null) session.lastProjection = new Matrix4f();
             // The independent arrival camera should not inherit the old world's transient view bob.
             session.lastProjection.set(camera.projectionMatrix);
+            if (session.overworldView) session.lastOverworldSections = session.selectedOverworldSections;
             frames++;
         } catch (RuntimeException failure) {
             LoggerFactory.getLogger("client_side_portals").warn("Preview prototype disabled after render error", failure);
@@ -447,6 +457,34 @@ final class PreviewSession {
                 mask(opening, eye, PORTAL_FACE + PORTAL_DEPTH_BIAS * toward));
     }
 
+    static List<List<Vector3fc>> maskFacesForView(PortalOpening opening, Vec3 eye, double signed, double entrySide,
+                                                  Vec3 direction, org.joml.Matrix4fc clip) {
+        var physical = maskFaces(opening, eye, signed, entrySide);
+        boolean normalZ = opening.axis() == Direction.Axis.X;
+        double departure = -entrySide;
+        if (Math.abs(signed) > PORTAL_FACE + PORTAL_DEPTH_BIAS || !withinOpening(opening, eye)
+                || (normalZ ? direction.z : direction.x) * departure <= 0.3) return physical;
+
+        // When approaching the far face from inside the film, both physical
+        // faces can fall behind the GPU near plane for a single render frame.
+        // Preserve the exact aperture footprint, but only for that missing draw.
+        var projected = new Vector4f();
+        for (var face : physical) {
+            for (var corner : face) {
+                projected.set(corner, 1).mul(clip);
+                if (!projected.isFinite() || (projected.w > 0.0001f && projected.z <= projected.w)) return physical;
+            }
+        }
+        var eyeClip = new Vector4f(0, 0, 0, 1).mul(clip);
+        var normalClip = new Vector4f(normalZ ? 0 : (float) departure, 0,
+                normalZ ? (float) departure : 0, 0).mul(clip);
+        float slope = normalClip.w - normalClip.z;
+        if (!eyeClip.isFinite() || !normalClip.isFinite() || slope <= 0.001f) return physical;
+        float offset = Math.max(0.015f, (eyeClip.z - eyeClip.w + 0.008f) / slope);
+        if (!Float.isFinite(offset) || offset > 0.25f) return physical;
+        return List.of(physical.get(0), physical.get(1), mask(opening, eye, signed + departure * offset));
+    }
+
     static double maskDepth(double signed, double entrySide) {
         double towardEntry = signed * entrySide;
         // Avoid projecting a face behind the near plane from inside the vanilla portal slab.
@@ -506,10 +544,19 @@ final class PreviewSession {
         final EndPortalPatch endOpening;
         final SnapshotRegion.EndArrival endArrival;
         final SectionPos anchor;
+        final boolean overworldView;
         final Vec3 localOpeningCenter;
         final AABB endBounds;
         final LinkedHashMap<SectionPos, Resident> resident = new LinkedHashMap<>();
         long residentBytes;
+        int gpuResidentCount;
+        SectionPos rejectedAtCapacity;
+        long geometryRevision;
+        long verifiedCoverageRevision = -1;
+        Selection verifiedCoverageView;
+        boolean lastOverworldComplete;
+        Set<SectionPos> selectedOverworldSections = Set.of();
+        Set<SectionPos> lastOverworldSections = Set.of();
         Selection view;
         int ticksWithoutView;
         long lastVisibleNs;
@@ -570,6 +617,7 @@ final class PreviewSession {
             this.endOpening = endOpening;
             this.endArrival = endArrival;
             this.anchor = SectionPos.of(destination == null ? endArrival.region().destinationAnchor() : destination.corner());
+            this.overworldView = destination != null && destination.dimension().equals("minecraft:overworld");
             this.localOpeningCenter = (destination == null ? endArrival.position() : NetherViewTransform.center(destination))
                     .subtract(sectionOrigin(anchor));
             this.endBounds = endOpening == null ? null : endOpening.tiles().stream().map(AABB::new)
@@ -605,6 +653,8 @@ final class PreviewSession {
                 }
                 resident.put(section, new Resident(buffers, layers, compiled.sprites(), bytes));
                 residentBytes += bytes;
+                if (!layers.isEmpty()) gpuResidentCount++;
+                geometryRevision++;
                 geometryChanged = true;
             } catch (RuntimeException e) {
                 buffers.forEach(GpuBuffer::close);
@@ -630,14 +680,17 @@ final class PreviewSession {
             lastVisibleNs = System.nanoTime();
             if (!changed && !geometryChanged) return visible;
             if (changed) {
+                float warmMargin = overworldView ? (movingNearby ? OVERWORLD_MOVING_WARM_MARGIN : OVERWORLD_WARM_MARGIN)
+                        : movingNearby ? 0.38f : 0.23f;
                 view = new Selection(clip, bounds, x, z, dist, new Vector4f(exit),
                         ApertureSectionCull.compile(clip, bounds),
-                        ApertureSectionCull.compile(clip, bounds.expand(movingNearby ? 0.38f : 0.23f)));
+                        ApertureSectionCull.compile(clip, bounds.expand(warmMargin)));
                 // Per-frame exact culling does not restart the background cursor. Rescan
                 // on a material movement/turn, not on ordinary bobbing every frame.
                 if (scanView == null || scanEye.distanceToSqr(eye) > STREAM_REPRIORITIZE_SQ
                         || scanView.chunkX != x || scanView.chunkZ != z || scanView.distance != dist
                         || !scanView.exit.equals(exit) || previousMargin != movingNearby
+                        || overworldView && materiallyTurned(scanView.clip, clip)
                         || Math.abs(scanView.bounds.left() - bounds.left()) > 0.08f
                         || Math.abs(scanView.bounds.right() - bounds.right()) > 0.08f
                         || Math.abs(scanView.bounds.bottom() - bounds.bottom()) > 0.08f
@@ -650,16 +703,28 @@ final class PreviewSession {
                 }
             }
             var selected = new ArrayList<PreviewTarget.Layer>();
+            var selectedSections = overworldView ? new LinkedHashSet<SectionPos>() : null;
             var sprites = new LinkedHashSet<Identifier>();
             for (var entry : resident.entrySet()) {
                 if (!view.includes(anchor, entry.getKey(), false)) continue;
                 selected.addAll(entry.getValue().layers);
+                if (selectedSections != null && !entry.getValue().layers.isEmpty()) selectedSections.add(entry.getKey());
                 sprites.addAll(entry.getValue().sprites);
             }
             visibleSprites = Set.copyOf(sprites);
             visible = List.copyOf(selected);
+            if (selectedSections != null) selectedOverworldSections = Set.copyOf(selectedSections);
             geometryChanged = false;
             return visible;
+        }
+
+        private static boolean materiallyTurned(Matrix4f before, Matrix4f after) {
+            // The world-facing W row is unchanged by position and responds to
+            // rotations even when a near opening fills the same screen bounds.
+            float x = before.m03() - after.m03();
+            float y = before.m13() - after.m13();
+            float z = before.m23() - after.m23();
+            return x * x + y * y + z * z > 0.04f * 0.04f;
         }
 
         void predictTurn(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection) {
@@ -713,7 +778,33 @@ final class PreviewSession {
             return true;
         }
 
+        private boolean hasCompleteOverworldAperture() {
+            if (plan == null) return lastOverworldComplete = true;
+            if (verifiedCoverageView == view && verifiedCoverageRevision == geometryRevision) {
+                if (!lastOverworldComplete) pendingCoverageFrames++;
+                return lastOverworldComplete;
+            }
+            verifiedCoverageView = view;
+            verifiedCoverageRevision = geometryRevision;
+            // Keep the proof tied to the exact draw frustum and revision; a
+            // completed earlier pose must not release a newly exposed sky hole.
+            if (blockingSection == null || resident.containsKey(blockingSection)
+                    || !view.includes(anchor, blockingSection, false)) {
+                blockingSection = null;
+                for (SectionPos section : plan.candidates) {
+                    if (!resident.containsKey(section) && view.includes(anchor, section, false)) {
+                        blockingSection = section;
+                        break;
+                    }
+                }
+            }
+            lastOverworldComplete = blockingSection == null;
+            if (!lastOverworldComplete) pendingCoverageFrames++;
+            return lastOverworldComplete;
+        }
+
         boolean readyToComposite() {
+            if (overworldView) return hasCompleteOverworldAperture();
             if (firstViewShown || plan == null) return true;
             if (coverageLimited) {
                 firstViewShown = true;
@@ -780,11 +871,12 @@ final class PreviewSession {
             for (int built = 0; built < MAX_BUILD_BATCH && (built == 0 || System.nanoTime() < deadline); built++) {
                 SectionPos candidate = nextRelevant(work, selection);
                 if (candidate == null) return;
-                boolean atCapacity = resident.size() >= MAX_RESIDENT_SECTIONS || residentBytes >= MAX_RESIDENT_BYTES;
+                int residentSlots = overworldView ? gpuResidentCount : resident.size();
+                boolean atCapacity = residentSlots >= MAX_RESIDENT_SECTIONS || residentBytes >= MAX_RESIDENT_BYTES;
                 if (atCapacity) {
                     SectionPos evict = null;
                     for (SectionPos section : resident.keySet()) {
-                        if (section.equals(anchor)) continue;
+                        if (section.equals(anchor) || overworldView && resident.get(section).layers.isEmpty()) continue;
                         if (!selection.includes(anchor, section, true)) {
                             evict = section;
                             break;
@@ -794,6 +886,12 @@ final class PreviewSession {
                             evict = section;
                     }
                     if (evict == null) {
+                        // A native mesh with no layers is still a valid coverage
+                        // proof and needs no GPU slot. Probe an unknown candidate once.
+                        if (overworldView && !candidate.equals(rejectedAtCapacity)) {
+                            if (buildSection(work, candidate, true)) continue;
+                            rejectedAtCapacity = candidate;
+                        }
                         // Arbitrarily wide views cannot fit the fixed mesh budget.
                         // Never keep the whole opening masked waiting for that case.
                         if (!lookingAhead && selection.includes(anchor, candidate, false)) coverageLimited = true;
@@ -801,6 +899,9 @@ final class PreviewSession {
                     }
                     Resident old = resident.remove(evict);
                     residentBytes -= old.bytes;
+                    if (!old.layers.isEmpty()) gpuResidentCount--;
+                    rejectedAtCapacity = null;
+                    geometryRevision++;
                     geometryChanged = true;
                     RenderSystem.queueFencedTask(old::close);
                 }
@@ -810,7 +911,7 @@ final class PreviewSession {
 
         private SectionPos nextRelevant(Plan work, Selection selection) {
             // Finish the first coverage check before speculative uploads.
-            if (!firstViewShown && blockingSection != null && !resident.containsKey(blockingSection)
+            if ((overworldView || !firstViewShown) && blockingSection != null && !resident.containsKey(blockingSection)
                     && selection.includes(anchor, blockingSection, false)) {
                 lookingAhead = false;
                 return blockingSection;
@@ -835,11 +936,22 @@ final class PreviewSession {
         }
 
         private void buildSection(Plan work, SectionPos section) {
+            buildSection(work, section, false);
+        }
+
+        private boolean buildSection(Plan work, SectionPos section, boolean emptyOnly) {
             long start = PreviewTiming.start();
             var compiled = PreviewAnimatedSprites.capture(models, work.region, section,
                     () -> work.compiler.compile(section, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers));
             try {
+                if (emptyOnly) {
+                    for (var layer : ChunkSectionLayer.values()) {
+                        if (compiled.mesh().renderedLayers.get(layer) != null
+                                && (!layer.translucent() || compiled.mesh().transparencyState != null)) return false;
+                    }
+                }
                 append(section, compiled);
+                return true;
             } finally {
                 compiled.mesh().release();
                 work.buffers.clearAll();

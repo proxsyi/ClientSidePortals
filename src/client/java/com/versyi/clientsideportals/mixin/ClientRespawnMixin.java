@@ -41,6 +41,8 @@ abstract class ClientRespawnMixin {
                 && PreviewMeshProbe.preparedLocalCrossing(client)) {
             var landing = PreviewMeshProbe.predictedNetherLanding(client);
             PortalTransitions.commit(destination, PreviewMeshProbe.preparedNetherFrame(client, landing), landing);
+        } else if (PreviewMeshProbe.localCreativeNetherReturn(client, destination)) {
+            PortalTransitions.commitCreativeReturn(destination);
         }
         NetherSnapshots.beforeRespawn(client, destination);
     }

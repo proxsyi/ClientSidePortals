@@ -123,6 +123,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || !PreviewSession.withinOpening(LARGE, new Vec3(7.95, 82, 2.4))
                 || PreviewSession.withinOpening(LARGE, new Vec3(8.05, 82, 2.4)))
             throw new AssertionError("Native face pair or horizontal aperture footprint is incorrect");
+        verifyInsideSlabNearPlane();
         if (!LARGE.contains(LARGE.corner()) || LARGE.contains(LARGE.corner().above(LARGE.height()))
                 || LARGE.contains(LARGE.corner().north()) || LARGE.contains(LARGE.corner().west()))
             throw new AssertionError("Portal interior permits an edge, frame, or neighboring depth");
@@ -171,6 +172,30 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                     || PreviewSession.hidePortalOutline(LARGE.corner().west()))
                 throw new AssertionError("Suppress only the live portal film's outline, never obsidian");
         });
+    }
+
+    private static void verifyInsideSlabNearPlane() {
+        var projection = new Matrix4f().perspective((float) Math.toRadians(70), 1.8f, 128, 0.05f, true);
+        var facing = new Matrix4f(projection).rotateY((float) Math.PI);
+        var eye = new Vec3(4.0, 82.7, 2.615);
+        var forward = new Vec3(0, 0, 1);
+        var ordinary = PreviewSession.maskFaces(LARGE, eye, 0.115, -1);
+        for (var face : ordinary)
+            for (var corner : face) {
+                var p = new Vector4f(corner, 1).mul(facing);
+                if (p.w > 0 && p.z <= p.w)
+                    throw new AssertionError("Near-plane fixture left an ordinary film face drawable");
+            }
+        var recovered = PreviewSession.maskFacesForView(LARGE, eye, 0.115, -1, forward, facing);
+        if (recovered.size() != 3) throw new AssertionError("Inside-slab near-plane view lost both film faces");
+        for (var corner : recovered.get(2)) {
+            var p = new Vector4f(corner, 1).mul(facing);
+            if (p.w <= 0 || p.z > p.w) throw new AssertionError("Recovery face is still behind the GPU near plane");
+        }
+        if (PreviewSession.maskFacesForView(LARGE, eye.add(4.1, 0, 0), 0.115, -1, forward, facing).size() != 2
+                || PreviewSession.maskFacesForView(LARGE, eye, 0.115, -1, forward.reverse(), projection).size() != 2
+                || PreviewSession.maskFacesForView(LARGE, eye.add(0, 0, 0.2), 0.315, -1, forward, facing).size() != 2)
+            throw new AssertionError("Near-plane recovery escaped the lit aperture, slab, or direction of travel");
     }
 
     private static void verifyDestinationCull() {

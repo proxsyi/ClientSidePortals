@@ -59,7 +59,7 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
         var nether = new PortalOpening("minecraft:the_nether", new BlockPos(netherX, 49, 0), Direction.Axis.X, 2, 3);
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
-            server.runCommand("forceload add " + (x - 16) + " -32 " + (x + 16) + " 16");
+            server.runCommand("forceload add " + (x - 16) + " -32 " + (x + 16) + " 31");
             server.runCommand("execute in minecraft:the_nether run forceload add " + (netherX - 16) + " -16 "
                     + (netherX + 16) + " 16");
             context.waitTicks(32);
@@ -68,7 +68,11 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             server.runCommand("weather clear");
             server.runCommand("fill " + (x - 5) + " 81 -5 " + (x + 6) + " 88 12 minecraft:air");
             server.runCommand("fill " + (x - 5) + " 80 -5 " + (x + 6) + " 80 12 minecraft:stone");
-            if (biome.equals("jungle")) server.runCommand("setblock " + (x + 1) + " 80 -18 minecraft:stone");
+            if (biome.equals("jungle")) {
+                server.runCommand("setblock " + (x + 1) + " 80 -18 minecraft:stone");
+                server.runCommand("fill " + (x - 3) + " 105 24 " + (x + 5)
+                        + " 124 25 minecraft:red_concrete");
+            }
             server.runCommand("fillbiome " + (x - 15) + " 76 -15 " + (x + 16) + " 92 16 minecraft:" + biome);
             server.runCommand("fill " + (x - 3) + " 81 8 " + (x + 4) + " 86 9 minecraft:oak_leaves[persistent=true]");
             server.runCommand("execute in minecraft:the_nether run fill " + (netherX - 4) + " 49 -8 "
@@ -110,11 +114,54 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             var preview = sampleFoliage(context);
             if (biome.equals("jungle")) {
                 verifyStationaryDayNight(context, server);
+                verifyHighTerrainCoverage(context, server, data, nether, overworld);
                 verifyMovingOverworldAperture(context, server, nether);
                 verifyIncompleteLandingFallback(context, data, nether, overworld);
             }
             return new Result(live, preview);
         }
+    }
+
+    private static void verifyHighTerrainCoverage(ClientGameTestContext context, TestServerContext server, Path data,
+                                                  PortalOpening viewer, PortalOpening destination) {
+        var high = new BlockPos(destination.corner().getX() + 1, 117, 24);
+        var highSection = net.minecraft.core.SectionPos.of(high);
+        Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC,
+                Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+        try {
+            if (SnapshotRegion.read(data, viewer, codec).blockState(high)
+                    .filter(s -> s.is(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("red_concrete")))).isEmpty()) {
+                throw new AssertionError("Tall landmark did not make it into the departure snapshot");
+            }
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        // The flat view is already live. Its narrow aperture does not expose the
+        // tall, distant red wall until a quick near-edge tilt.
+        if (context.computeOnClient(client -> PreviewSession.isSectionResident(highSection)))
+            throw new AssertionError("Cold high-section test was already warmed before the tilt");
+        long pending = context.computeOnClient(client -> PreviewSession.pendingCoverageFrameCount());
+        long[] observed = {-1};
+        boolean[] sawPendingAfterTilt = {false};
+        double center = viewer.corner().getX() + 1.0;
+        server.runCommand("execute in minecraft:the_nether run tp @a " + (center + 0.08) + " 49 -0.32 0 -57");
+        context.waitFor(client -> {
+            if (client.player == null || client.level.dimension() != Level.NETHER
+                    || Math.abs(client.player.getZ() + 0.32) > 0.05 || Math.abs(client.player.getXRot() + 57) > 0.5) {
+                return false;
+            }
+            long frames = PreviewSession.frameCount();
+            if (observed[0] < 0) observed[0] = frames;
+            sawPendingAfterTilt[0] |= PreviewSession.pendingCoverageFrameCount() > pending;
+            if (frames > observed[0] && !PreviewSession.lastOverworldCompositeIncluded(highSection))
+                throw new AssertionError("A tilted Overworld preview submitted before its visible saved hillside was resident");
+            return frames > observed[0] && PreviewSession.lastOverworldCompositeIncluded(highSection);
+        }, 120);
+        if (!sawPendingAfterTilt[0])
+            throw new AssertionError("The cold tilt never exercised the Overworld coverage gate");
+        PortalShowcaseCapture.still(context, "overworld-tilt-high-terrain-covered");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Cold tilt toward saved high terrain withheld incomplete Overworld frames, then recovered with the high mesh on the same draw");
     }
 
     private static void verifyMovingOverworldAperture(ClientGameTestContext context, TestServerContext server,

@@ -22,4 +22,7 @@
 - Warm saved portal sections ahead of visible movement and hold the first reveal for coherent saved coverage within the resident mesh budget.
 - Keep portal fog independent of mesh availability; use the destination atmosphere and native view-distance falloff.
 - Avoid holding an incomplete cached full-screen image on an Overworld portal arrival.
+- Keep incomplete saved Overworld terrain out of portal composites, including after a camera turn.
+- Cover the thin near-plane gap inside a lit Nether opening without expanding the portal footprint.
+- In local singleplayer Creative, reveal the Overworld only after the nearby native terrain has had time to settle, without delaying the actual transfer or player input.
 - Peer synchronization, shader support, and release packaging remain out of scope for these changes.

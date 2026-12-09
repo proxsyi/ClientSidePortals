@@ -19,6 +19,8 @@ public final class PortalTransitions {
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final long LOADING_TEXT_NS = 1_000_000_000L;
+    private static final long CREATIVE_SETTLE_NS = 100_000_000L;
+    private static final long CREATIVE_HOLD_LIMIT_NS = 900_000_000L;
     private static final int PIXELS_X = 26;
     private static final int PIXELS_Y = 15;
 
@@ -33,6 +35,9 @@ public final class PortalTransitions {
     private static long quietLoadingFrames;
     private static long nativeLoadingTextFrames;
     private static long deferredHudCoverFrames;
+    private static long creativeReturns;
+    private static long creativeReadyReturns;
+    private static long creativeWaitingForSceneFrames;
 
     private PortalTransitions() {}
 
@@ -47,11 +52,17 @@ public final class PortalTransitions {
             if (camera == null || !camera.initialized || camera.blockPos == null || client.player == null) return;
             // Native loading can time out before a section compiles. Keep observing the renderer;
             // never delay the transfer itself or reopen Minecraft's loading screen.
-            if (!state.destination.isOutsideBuildHeight(camera.blockPos.getY())
-                    && !client.player.isSpectator() && client.player.isAlive()
-                    && !client.levelRenderer.isSectionCompiledAndVisible(camera.blockPos, 0L)) return;
+            boolean withinTerrain = !state.destination.isOutsideBuildHeight(camera.blockPos.getY())
+                    && !client.player.isSpectator() && client.player.isAlive();
+            boolean cameraReady = !withinTerrain
+                    || client.levelRenderer.isSectionCompiledAndVisible(camera.blockPos, 0L);
+            long now = System.nanoTime();
+            if (state.creative) {
+                if (!creativeReadyToReveal(state, client, camera.blockPos.getX() >> 4,
+                        camera.blockPos.getZ() >> 4, withinTerrain, cameraReady, now)) return;
+            } else if (!cameraReady) return;
             confirmPosition(state, client);
-            state.ready = System.nanoTime();
+            state.ready = now;
         });
         HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath("client_side_portals", "nether_dissolve"),
                 (graphics, delta) -> reveal(Minecraft.getInstance(), graphics));
@@ -64,9 +75,48 @@ public final class PortalTransitions {
         });
     }
 
+    // Creative keeps vanilla's loading screen and instant movement. Only bridge the
+    // frame gap around it, without using a snapshot of a possibly incomplete view.
+    public static void commitCreativeReturn(ClientLevel destination) {
+        if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
+        crossing = new Crossing(destination, System.nanoTime(), null, true);
+        creativeReturns++;
+    }
+
+    private static boolean creativeReadyToReveal(Crossing state, Minecraft client, int chunkX, int chunkZ,
+                                                  boolean withinTerrain, boolean cameraReady, long now) {
+        if (state.firstHudFrame == 0) state.firstHudFrame = now;
+        // An active renderer can continuously rebuild. Never hold the player's view
+        // indefinitely, nor require a world/chunk/tick action to satisfy this visual check.
+        if (now - state.firstHudFrame >= CREATIVE_HOLD_LIMIT_NS) return true;
+        boolean sceneReady = state.confirmed && cameraReady && (!withinTerrain
+                || (hasNearbyColumns(state.destination, chunkX, chunkZ) && client.levelRenderer.hasRenderedAllSections()));
+        int loadedColumns = state.destination.getChunkSource().getLoadedChunksCount();
+        if (!sceneReady || loadedColumns != state.lastLoadedColumns) {
+            state.lastLoadedColumns = loadedColumns;
+            state.quietSince = 0;
+        }
+        if (sceneReady && state.quietSince == 0) state.quietSince = now;
+        if (sceneReady && now - state.quietSince >= CREATIVE_SETTLE_NS) {
+            creativeReadyReturns++;
+            return true;
+        }
+        creativeWaitingForSceneFrames++;
+        return false;
+    }
+
+    private static boolean hasNearbyColumns(ClientLevel level, int centerX, int centerZ) {
+        for (int z = centerZ - 1; z <= centerZ + 1; z++) {
+            for (int x = centerX - 1; x <= centerX + 1; x++) {
+                if (!level.hasChunk(x, z)) return false;
+            }
+        }
+        return true;
+    }
+
     public static void commit(ClientLevel destination, RenderTarget lastPreview, NetherLanding expected) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
-        Crossing state = new Crossing(destination, System.nanoTime(), expected);
+        Crossing state = new Crossing(destination, System.nanoTime(), expected, false);
         crossing = state;
         if (lastPreview == null) return;
         try {
@@ -116,7 +166,7 @@ public final class PortalTransitions {
 
     private static Crossing loadingState(Minecraft client, LevelLoadingScreen.Reason reason) {
         Crossing state = crossing;
-        return state != null && state.destination == client.level
+        return state != null && !state.creative && state.destination == client.level
                 && reason == LevelLoadingScreen.Reason.NETHER_PORTAL && state.ready == 0
                 && System.nanoTime() - state.committed <= TIMEOUT_NS ? state : null;
     }
@@ -142,17 +192,22 @@ public final class PortalTransitions {
     private static void reveal(Minecraft client, GuiGraphicsExtractor graphics) {
         Crossing state = crossing;
         if (state == null || client.level != state.destination || client.gui.screen() != null) return;
+        long now = System.nanoTime();
+        if (state.ready == 0 && state.creative) {
+            if (state.firstHudFrame == 0) state.firstHudFrame = now;
+            if (now - state.firstHudFrame >= CREATIVE_HOLD_LIMIT_NS) state.ready = now;
+        }
         if (state.ready == 0) {
-            long elapsed = System.nanoTime() - state.committed;
+            long elapsed = now - state.committed;
             if (elapsed >= TIMEOUT_NS) return;
             pixels(graphics, 0, state.confirmed && !state.rejectPreview ? state.pixels : null);
-            if (elapsed >= LOADING_TEXT_NS)
+            if (!state.creative && elapsed >= LOADING_TEXT_NS)
                 graphics.centeredText(client.font, Component.translatable("multiplayer.downloadingTerrain"),
                         graphics.guiWidth() / 2, graphics.guiHeight() / 2, 0xffffffff);
             deferredHudCoverFrames++;
             return;
         }
-        long elapsed = System.nanoTime() - state.ready;
+        long elapsed = now - state.ready;
         if (elapsed >= DISSOLVE_NS) {
             crossing = null;
             completed++;
@@ -199,20 +254,29 @@ public final class PortalTransitions {
     public static long nativeLoadingTextFrameCount() { return nativeLoadingTextFrames; }
     public static long deferredHudCoverFrameCount() { return deferredHudCoverFrames; }
 
+    public static long creativeReturnCount() { return creativeReturns; }
+    public static long creativeReadyReturnCount() { return creativeReadyReturns; }
+    public static long creativeWaitingForSceneFrameCount() { return creativeWaitingForSceneFrames; }
+
     private static final class Crossing {
         final ClientLevel destination;
         final long committed;
         final NetherLanding expected;
+        final boolean creative;
+        long firstHudFrame;
+        long quietSince;
+        int lastLoadedColumns = -1;
         long ready;
         int[] pixels;
         boolean revealStarted;
         boolean confirmed;
         boolean rejectPreview;
 
-        Crossing(ClientLevel destination, long now, NetherLanding expected) {
+        Crossing(ClientLevel destination, long now, NetherLanding expected, boolean creative) {
             this.destination = destination;
             this.committed = now;
             this.expected = expected;
+            this.creative = creative;
         }
     }
 }

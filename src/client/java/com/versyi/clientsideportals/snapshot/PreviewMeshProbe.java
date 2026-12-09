@@ -39,6 +39,15 @@ public final class PreviewMeshProbe {
                 .filter(portal -> PreviewSession.isPreparedFor(client.level, portal)).isPresent();
     }
 
+    public static boolean localCreativeNetherReturn(Minecraft client, ClientLevel destination) {
+        var server = client.getSingleplayerServer();
+        return server != null && !server.isPublished() && client.level != null && client.player != null
+                && client.player.isCreative() && !client.player.isSpectator()
+                && client.level.dimension().equals(net.minecraft.world.level.Level.NETHER)
+                && destination != null && destination.dimension().equals(net.minecraft.world.level.Level.OVERWORLD)
+                && PortalOpening.nearPlayer(client.level, client.player.getBoundingBox(), 0.35).isPresent();
+    }
+
     public static NetherLanding predictedNetherLanding(Minecraft client) {
         return PreviewSession.predictedNetherLanding(client);
     }
