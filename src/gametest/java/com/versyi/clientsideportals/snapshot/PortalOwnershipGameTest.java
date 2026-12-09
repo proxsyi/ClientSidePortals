@@ -16,6 +16,7 @@ public final class PortalOwnershipGameTest implements FabricClientGameTest {
         if (!SodiumQuadTrace.enabled()) throw new AssertionError("Pinned Sodium probe not active");
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
+            server.runCommand("gamemode creative @a");
             runCase(context, server, new BlockPos(34, 81, 19), Direction.Axis.X, false);
             runCase(context, server, new BlockPos(-44, 81, -29), Direction.Axis.Z, false);
             runCase(context, server, new BlockPos(78, 81, -44), Direction.Axis.X, true);
@@ -27,9 +28,14 @@ public final class PortalOwnershipGameTest implements FabricClientGameTest {
     private static void runCase(ClientGameTestContext context, TestServerContext server, BlockPos corner,
                                 Direction.Axis axis, boolean crossesSection) {
         int x = corner.getX(), z = corner.getZ(), w = crossesSection ? 4 : 2;
+        server.runCommand("forceload add " + (x - 5) + " " + (z - 5) + " " + (x + 12) + " " + (z + 12));
         server.runCommand("tp @a " + (axis == Direction.Axis.X ? x + 1 : x - 5) + " 82 "
                 + (axis == Direction.Axis.X ? z - 5 : z + 1) + (axis == Direction.Axis.X ? " 0 0" : " -90 0"));
-        context.waitFor(client -> client.level.hasChunk(x >> 4, z >> 4), 120);
+        context.waitFor(client -> client.level.hasChunk((x - 5) >> 4, (z - 5) >> 4)
+                && client.level.hasChunk((x + 12) >> 4, (z - 5) >> 4)
+                && client.level.hasChunk((x - 5) >> 4, (z + 12) >> 4)
+                && client.level.hasChunk((x + 12) >> 4, (z + 12) >> 4), 180);
+        context.waitTicks(4);
         server.runCommand("fill " + (x - 5) + " 81 " + (z - 5) + " " + (x + 12) + " 88 " + (z + 12) + " air");
         server.runCommand("fill " + (x - 5) + " 80 " + (z - 5) + " " + (x + 12) + " 80 " + (z + 12) + " stone");
         frame(server, corner, axis, w);
