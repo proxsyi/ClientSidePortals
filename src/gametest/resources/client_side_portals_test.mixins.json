@@ -2,6 +2,8 @@
   "required": true,
   "package": "com.versyi.clientsideportals.snapshot.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["HeldLevelReadiness", "HeldSectionVisibility", "HeldPortalCoverage"],
+  "plugin": "com.versyi.clientsideportals.snapshot.mixin.MeasurementMixins",
+
+  "client": ["HeldLevelReadiness", "HeldSectionVisibility", "HeldPortalCoverage", "SodiumHostOpaqueCommands"],
   "injectors": {"defaultRequire": 1}
 }
