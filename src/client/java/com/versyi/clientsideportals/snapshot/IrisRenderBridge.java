@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Method;
@@ -18,6 +19,10 @@ public final class IrisRenderBridge {
     private static PreviewSession.ShadowProof permit;
     private static boolean accounted;
     private static long offered, matched, missed, denied, probeNanos;
+    private static long motionOffered, motionMatched, motionMissed, motionDenied, motionNanos;
+    private static Vec3 previousPosition;
+    private static float previousYaw, previousPitch;
+    private static boolean moving;
 
     private IrisRenderBridge() {}
 
@@ -25,15 +30,30 @@ public final class IrisRenderBridge {
     public static void beforeLevelRender(CameraRenderState view) {
         if (!MEASURE) return;
         // A failed frame must not carry an offered permit into the next one.
-        if (permit != null && !accounted) missed++;
+        if (permit != null && !accounted) recordMiss();
         permit = null;
         accounted = false;
-        if (IRIS == null || !IRIS.active() || IRIS.shadows()) return;
+        if (IRIS == null || !IRIS.active() || IRIS.shadows() || view == null || !view.initialized) {
+            previousPosition = null;
+            return;
+        }
+        moving = previousPosition != null && (!previousPosition.equals(view.pos)
+                || previousYaw != view.yRot || previousPitch != view.xRot);
+        previousPosition = view.pos;
+        previousYaw = view.yRot;
+        previousPitch = view.xRot;
         long start = System.nanoTime();
         permit = PreviewSession.shadowPreflight(view);
-        probeNanos += System.nanoTime() - start;
-        if (permit == null) denied++;
-        else offered++;
+        long elapsed = System.nanoTime() - start;
+        probeNanos += elapsed;
+        if (moving) motionNanos += elapsed;
+        if (permit == null) {
+            denied++;
+            if (moving) motionDenied++;
+        } else {
+            offered++;
+            if (moving) motionOffered++;
+        }
     }
 
     static boolean measuring() { return MEASURE; }
@@ -43,12 +63,23 @@ public final class IrisRenderBridge {
     static void shadowComposition(PreviewSession.ShadowProof after) {
         if (!hasPendingShadowPermit()) return;
         accounted = true;
-        if (permit.equals(after)) matched++;
-        else missed++;
+        if (permit.equals(after)) {
+            matched++;
+            if (moving) motionMatched++;
+        } else recordMiss();
+    }
+
+    private static void recordMiss() {
+        missed++;
+        if (moving) motionMissed++;
     }
 
     record PreflightCounts(long offered, long matched, long missed, long denied, long probeNanos) {}
     static PreflightCounts preflightCounts() { return new PreflightCounts(offered, matched, missed, denied, probeNanos); }
+
+    static PreflightCounts motionCounts() {
+        return new PreflightCounts(motionOffered, motionMatched, motionMissed, motionDenied, motionNanos);
+    }
 
     /** True when Iris owns submission timing, including any shadow-only pass we must skip. */
     static boolean defer(CameraRenderState view, RenderTarget host) {
