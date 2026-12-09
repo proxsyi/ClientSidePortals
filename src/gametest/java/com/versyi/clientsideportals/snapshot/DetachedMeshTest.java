@@ -793,7 +793,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         // First touch, then step back before vanilla's normal survival charge completes.
         server.runCommand("tp @a 0.5 81 2.5 0 0");
         context.waitFor(PreviewMeshProbe::preparedLocalCrossing, 40);
-        context.waitTicks(10);
+        if (!rotated && PortalShowcaseCapture.enabled()) {
+            PortalShowcaseCapture.clip(context, "survival-countdown-shimmer", 6, 1);
+        } else {
+            context.waitTicks(10);
+        }
         server.runCommand("tp @a 1.0 80 -3.5 0 -9");
         context.waitTicks(12);
         if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.OVERWORLD
@@ -984,6 +988,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     && client.level.getBlockState(wall).is(Blocks.CONCRETE.blue())
                     && PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().entrySide() < 0
                     && PreviewSession.lastTraversal().reveal() == 0, 60);
+            PortalShowcaseCapture.still(context, "survival-faint-portal-cue");
             long pastFilm = context.computeOnClient(client -> PreviewSession.precommitDissolveFrameCount());
             long landingFrames = context.computeOnClient(client -> PreviewSession.landingFrameCount());
             var input = context.getInput();

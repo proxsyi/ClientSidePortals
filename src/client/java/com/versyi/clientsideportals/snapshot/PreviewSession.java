@@ -528,7 +528,9 @@ final class PreviewSession {
                 // pass reuse it via the stationary terrain cache.
                 session.terrainCache.invalidate();
             }
-            PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal());
+            float filmOpacity = survivalFilmOpacity(client, local, position, signed, crossing.reveal());
+            PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal(),
+                    client, filmOpacity, local.width(), local.height());
             if (session.unequal())
                 PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
                         crossing.reveal(), false);
@@ -608,6 +610,20 @@ final class PreviewSession {
 
     static long endFrameCount() {
         return endFrames;
+    }
+
+    private static float survivalFilmOpacity(Minecraft client, PortalOpening opening, Vec3 eye,
+                                             double signed, float reveal) {
+        return client.player == null ? 0 : survivalFilmOpacity(
+                !client.player.isCreative() && !client.player.isSpectator(), withinOpening(opening, eye), signed, reveal);
+    }
+
+    static float survivalFilmOpacity(boolean survival, boolean within, double signed, float reveal) {
+        // Use the faint in-world cue when lining up with a portal. Walking past
+        // the portal finishes the dissolve without any new full-screen effect.
+        if (!survival || !within || reveal > 0 || !Double.isFinite(signed)) return 0;
+        double near = Math.clamp((1.0 - Math.abs(signed)) / 0.8, 0.0, 1.0);
+        return (float) (0.14 * near * near * (3 - 2 * near));
     }
 
     static boolean withinOpening(PortalOpening opening, Vec3 eye) {

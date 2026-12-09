@@ -2,10 +2,14 @@
 #extension GL_ARB_separate_shader_objects : require
 
 uniform sampler2D PortalColor;
+uniform sampler2D VanillaFilm;
 layout(std140) uniform ApertureView {
     mat4 ClipFromLocal;
     vec4 TargetSize;
+    vec4 FilmRegion;
+    vec4 FilmTiles;
 };
+layout(location = 0) in vec2 filmUv;
 layout(location = 0) out vec4 fragColor;
 
 void main() {
@@ -19,4 +23,10 @@ void main() {
         if (float(h & 1023u) / 1024.0 < TargetSize.z) discard;
     }
     fragColor = texture(PortalColor, uv);
+    if (TargetSize.w > 0.0) {
+        vec2 inset = 0.5 / vec2(textureSize(VanillaFilm, 0));
+        vec2 atlasUv = mix(FilmRegion.xy + inset, FilmRegion.zw - inset, fract(filmUv * FilmTiles.xy));
+        vec4 film = textureLod(VanillaFilm, atlasUv, 0.0);
+        fragColor.rgb = mix(fragColor.rgb, film.rgb, film.a * TargetSize.w);
+    }
 }

@@ -13,7 +13,9 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
 import org.joml.Vector3fc;
@@ -31,15 +33,19 @@ final class PortalComposite {
             .withBindGroupLayout(BindGroupLayout.builder()
                     .withUniform("ApertureView", UniformType.UNIFORM_BUFFER)
                     .withUniform("PortalColor", UniformType.COMBINED_IMAGE_SAMPLER)
+                    .withUniform("VanillaFilm", UniformType.COMBINED_IMAGE_SAMPLER)
                     .build())
-            .withVertexBinding(0, DefaultVertexFormat.POSITION)
+            .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX)
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
             .withColorTargetState(ColorTargetState.DEFAULT)
             .withDepthStencilState(DepthStencilState.DEFAULT)
             .withCull(false)
             .build());
 
+    private static final Identifier PORTAL_SPRITE = Identifier.withDefaultNamespace("block/nether_portal");
+    private static final List<Identifier> ANIMATED_PORTAL = List.of(PORTAL_SPRITE);
     private static final int[] QUAD_TRIANGLES = {0, 1, 2, 0, 2, 3};
+    private static final float[] QUAD_UV = {0, 1, 1, 1, 1, 0, 0, 0};
     private static final int MAX_QUADS = 128;
 
     private PortalComposite() {}
@@ -64,28 +70,54 @@ final class PortalComposite {
 
     static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
                           List<? extends List<? extends Vector3fc>> quads, float reveal) {
+        drawTiles(encoder, preview, host, clipFromLocal, quads, reveal, null, 0, 1, 1);
+    }
+
+    static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
+                          List<? extends List<? extends Vector3fc>> quads, float reveal,
+                          Minecraft client, float filmOpacity, int columns, int rows) {
         if (preview == host || !host.hasDepth() || quads.isEmpty() || quads.size() > MAX_QUADS
                 || quads.stream().anyMatch(quad -> quad.size() != 4)) {
             throw new IllegalArgumentException("Compositing requires separate targets, host depth and aperture quads");
+        }
+        var filmTexture = preview.getColorTextureView();
+        float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+        boolean hasFilm = false;
+        if (client != null && filmOpacity > 0
+                && client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS) instanceof TextureAtlas atlas) {
+            var sprite = atlas.getSprite(PORTAL_SPRITE);
+            if (sprite != atlas.missingSprite()) {
+                PreviewAnimatedSprites.markActive(client, ANIMATED_PORTAL);
+                filmTexture = atlas.getTextureView();
+                u0 = sprite.getU0();
+                v0 = sprite.getV0();
+                u1 = sprite.getU1();
+                v1 = sprite.getV1();
+                hasFilm = true;
+            }
         }
         int vertexCount = quads.size() * QUAD_TRIANGLES.length;
         var heap = encoder.transientMemory();
         GpuBufferSlice vertices;
         GpuBufferSlice view;
-        try (var mapped = heap.allocateGpuMapped(vertexCount * 3 * Float.BYTES, 16, GpuBuffer.USAGE_VERTEX)) {
+        try (var mapped = heap.allocateGpuMapped(vertexCount * 5 * Float.BYTES, 16, GpuBuffer.USAGE_VERTEX)) {
             int i = 0;
             for (var quad : quads) {
                 for (int index : QUAD_TRIANGLES) {
                     var p = quad.get(index);
                     mapped.data().putFloat(i, p.x()).putFloat(i + 4, p.y()).putFloat(i + 8, p.z());
-                    i += 12;
+                    mapped.data().putFloat(i + 12, QUAD_UV[index * 2]).putFloat(i + 16, QUAD_UV[index * 2 + 1]);
+                    i += 20;
                 }
             }
             vertices = mapped.slice();
         }
-        try (var mapped = heap.allocateGpuMapped(80, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
+        try (var mapped = heap.allocateGpuMapped(112, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
             clipFromLocal.get(0, mapped.data());
-            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, reveal).putFloat(76, 0);
+            mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, reveal)
+                    .putFloat(76, hasFilm ? filmOpacity : 0);
+            mapped.data().putFloat(80, u0).putFloat(84, v0).putFloat(88, u1).putFloat(92, v1)
+                    .putFloat(96, columns).putFloat(100, rows).putFloat(104, 0).putFloat(108, 0);
             view = mapped.slice();
         }
         var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);
@@ -94,6 +126,8 @@ final class PortalComposite {
             pass.setPipeline(pipeline);
             pass.setUniform("ApertureView", view);
             pass.setUniform("PortalColor", preview.getColorTextureView(),
+                    RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
+            pass.setUniform("VanillaFilm", filmTexture,
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.setVertexBuffer(0, vertices);
             pass.draw(vertexCount, 1, 0, 0);
