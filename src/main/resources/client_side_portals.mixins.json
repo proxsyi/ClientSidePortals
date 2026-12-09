@@ -3,6 +3,6 @@
   "package": "com.versyi.clientsideportals.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": ["ClientRespawnMixin", "LevelLoadingScreenMixin", "HudPortalCueMixin",
-    "PreviewBlockSpriteMixin", "PreviewFluidSpriteMixin", "HostProjectionMixin", "LocalPortalCommitMixin"],
+    "PreviewBlockSpriteMixin", "PreviewFluidSpriteMixin", "HostProjectionMixin", "NativeSkyDraw", "LocalPortalCommitMixin"],
   "injectors": {"defaultRequire": 1}
 }

@@ -215,6 +215,9 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
     private static void verifyStationaryDayNight(ClientGameTestContext context, TestServerContext server) {
         context.waitFor(client -> PreviewSession.renderedOverworld() != null, 100);
         var initial = context.computeOnClient(client -> PreviewSession.renderedOverworld());
+        var daytimeSky = initial.rawAtmosphere().celestials();
+        if (daytimeSky == null || daytimeSky.starBrightness() != 0)
+            throw new AssertionError("Noon Overworld lighting did not carry the same native daytime sky sample");
         var position = context.computeOnClient(client -> client.player.position());
         double daylight = detachedBrightness(context);
         server.runCommand("time set midnight");
@@ -223,6 +226,11 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
             return reading != null && Math.abs(Math.floorMod(reading.clockTime(), 24000) - 18000) < 800
                     && reading.lighting().skyFactor() < initial.lighting().skyFactor() - 0.25;
         }, 120);
+        var nighttimeSky = context.computeOnClient(client -> PreviewSession.renderedOverworld().rawAtmosphere().celestials());
+        if (nighttimeSky == null || nighttimeSky.starBrightness() <= daytimeSky.starBrightness()
+                || Math.abs(Math.IEEEremainder(nighttimeSky.sunDegrees() - daytimeSky.sunDegrees(), 360)) < 120
+                || Math.abs(Math.IEEEremainder(nighttimeSky.moonDegrees() - daytimeSky.moonDegrees(), 360)) < 120)
+            throw new AssertionError("Midnight changed lighting without updating the native sun, moon and star inputs");
         double moonlight = detachedBrightness(context);
         if (moonlight >= daylight * 0.8 || context.computeOnClient(client -> client.level.dimension()) != Level.NETHER
                 || context.computeOnClient(client -> client.player.position()).distanceToSqr(position) > 0.001) {

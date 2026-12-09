@@ -10,7 +10,7 @@ import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.attribute.GaussianSampler;
 import net.minecraft.world.attribute.SpatialAttributeInterpolator;
-import net.minecraft.world.level.Level;
+import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
@@ -94,8 +94,16 @@ final class LocalOverworldEnvironment {
                 env.getValue(EnvironmentAttributes.BLOCK_LIGHT_TINT, eye, biomes),
                 env.getValue(EnvironmentAttributes.SKY_LIGHT_COLOR, eye, biomes),
                 env.getValue(EnvironmentAttributes.AMBIENT_LIGHT_COLOR, eye, biomes));
+        var box = world.dimensionType().skybox();
+        var celestial = box == Skybox.OVERWORLD ? new SnapshotCelestials(
+                env.getValue(EnvironmentAttributes.SUN_ANGLE, eye, biomes),
+                env.getValue(EnvironmentAttributes.MOON_ANGLE, eye, biomes),
+                env.getValue(EnvironmentAttributes.STAR_ANGLE, eye, biomes),
+                env.getValue(EnvironmentAttributes.MOON_PHASE, eye, biomes), 1 - world.getRainLevel(1),
+                env.getValue(EnvironmentAttributes.STAR_BRIGHTNESS, eye, biomes),
+                env.getValue(EnvironmentAttributes.SUNRISE_SUNSET_COLOR, eye, biomes)) : null;
         return new Reading(world.getOverworldClockTime(),
-                new SnapshotAtmosphere(world.dimensionType().skybox(), sky, rawFog, start, end), skyFogEnd, lighting);
+                new SnapshotAtmosphere(box, sky, rawFog, start, end, celestial), skyFogEnd, lighting);
     }
 
     record Reading(long clockTime, SnapshotAtmosphere rawAtmosphere, float skyFogEnd, SnapshotLighting lighting) {
@@ -103,7 +111,7 @@ final class LocalOverworldEnvironment {
             var raw = rawAtmosphere;
             return new SnapshotAtmosphere(raw.skybox(), raw.skyColor(),
                     SnapshotNetherFog.blendSky(raw.fogColor(), raw.skyColor(), skyFogEnd, renderDistance),
-                    raw.fogStart(), raw.fogEnd());
+                    raw.fogStart(), raw.fogEnd(), raw.celestials());
         }
     }
 

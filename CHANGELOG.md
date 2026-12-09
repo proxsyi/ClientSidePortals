@@ -18,7 +18,7 @@
 - Preserve local view dimensions across unequal Nether portals and add violet rims with native obsidian cut faces.
 - Prototype a short render-only continuation for a locally observed arrow. It cannot spawn an entity, change hits, or imply remote arrival.
 - Match Nether preview fog and dimension lighting more closely to Minecraft, and use native terrain sampling to reduce cutout foliage shimmer.
-- Follow the integrated server’s Overworld clock for detached sky, fog, and lighting.
+- Follow the integrated server’s Overworld clock for detached sky, fog, and lighting. Render the native sun, moon phases, stars, and sunrise or sunset from the same destination environment.
 - Warm saved portal sections ahead of visible movement and hold the first reveal for coherent saved coverage within the resident mesh budget.
 - Keep portal fog independent of mesh availability; use the destination atmosphere and native view-distance falloff.
 - Avoid holding an incomplete cached full-screen image on an Overworld portal arrival.

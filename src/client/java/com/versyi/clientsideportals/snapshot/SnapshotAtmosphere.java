@@ -11,8 +11,13 @@ import org.joml.Vector3fc;
 import org.joml.Vector4f;
 
 /** Non-authoritative lighting and sky inputs sampled in the destination, never the host camera. */
-record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor, float fogStart, float fogEnd) {
+record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor, float fogStart, float fogEnd,
+                          SnapshotCelestials celestials) {
     static final SnapshotAtmosphere NEUTRAL = new SnapshotAtmosphere(Skybox.NONE, rgb(0x1a0a33), rgb(0x1a0a33), 4096, 4097);
+
+    SnapshotAtmosphere(Skybox box, Vector3fc sky, Vector3fc fog, float start, float end) {
+        this(box, sky, fog, start, end, null);
+    }
 
     SnapshotAtmosphere {
         skyColor = new Vector3f(skyColor);
@@ -29,8 +34,16 @@ record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor,
         var sky = probe.getValue(EnvironmentAttributes.SKY_COLOR, 1);
         float start = probe.getValue(EnvironmentAttributes.FOG_START_DISTANCE, 1);
         float end = probe.getValue(EnvironmentAttributes.FOG_END_DISTANCE, 1);
-        return new SnapshotAtmosphere(level.dimensionType().skybox(), sky, fog,
-                distance(start, 4096), distance(end, 4097));
+        var box = level.dimensionType().skybox();
+        var celestial = box == Skybox.OVERWORLD ? new SnapshotCelestials(
+                probe.getValue(EnvironmentAttributes.SUN_ANGLE, 1),
+                probe.getValue(EnvironmentAttributes.MOON_ANGLE, 1),
+                probe.getValue(EnvironmentAttributes.STAR_ANGLE, 1),
+                probe.getValue(EnvironmentAttributes.MOON_PHASE, 1), 1 - level.getRainLevel(1),
+                probe.getValue(EnvironmentAttributes.STAR_BRIGHTNESS, 1),
+                probe.getValue(EnvironmentAttributes.SUNRISE_SUNSET_COLOR, 1)) : null;
+        return new SnapshotAtmosphere(box, sky, fog,
+                distance(start, 4096), distance(end, 4097), celestial);
     }
 
     static SnapshotAtmosphere legacy(String dimension) {
@@ -55,6 +68,7 @@ record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor,
         putColor(tag, "fog", fogColor);
         tag.putFloat("fogStart", fogStart);
         tag.putFloat("fogEnd", fogEnd);
+        if (celestials != null) tag.put("celestials", celestials.toTag());
         return tag;
     }
 
@@ -67,7 +81,8 @@ record SnapshotAtmosphere(Skybox skybox, Vector3fc skyColor, Vector3fc fogColor,
         return new SnapshotAtmosphere(box, readColor(tag, "sky", fallback.skyColor),
                 readColor(tag, "fog", fallback.fogColor),
                 distance(tag.getFloatOr("fogStart", fallback.fogStart), fallback.fogStart),
-                distance(tag.getFloatOr("fogEnd", fallback.fogEnd), fallback.fogEnd));
+                distance(tag.getFloatOr("fogEnd", fallback.fogEnd), fallback.fogEnd),
+                box == Skybox.OVERWORLD ? SnapshotCelestials.read(tag.getCompoundOrEmpty("celestials")) : null);
     }
 
     private static float distance(float f, float fallback) {

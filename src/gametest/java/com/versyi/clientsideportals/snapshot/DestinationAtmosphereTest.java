@@ -14,6 +14,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.attribute.SpatialAttributeInterpolator;
+import net.minecraft.world.level.MoonPhase;
 import net.minecraft.world.level.dimension.DimensionType.Skybox;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -37,10 +38,14 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
             var viewDistance = new CompletableFuture<int[]>();
             var nether = new CompletableFuture<int[]>();
             var end = new CompletableFuture<int[]>();
+            var sun = new CompletableFuture<int[]>();
+            var moon = new CompletableFuture<int[]>();
+            var darkMoon = new CompletableFuture<int[]>();
+            var stars = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
                 verifyBiomeTransition();
                 SnapshotAtmosphere captured = SnapshotAtmosphere.capture(client.level, client.player.getEyePosition());
-                if (captured.skybox() != Skybox.OVERWORLD
+                if (captured.skybox() != Skybox.OVERWORLD || captured.celestials() == null
                         || !captured.equals(SnapshotAtmosphere.read(captured.toTag(), "minecraft:overworld")))
                     throw new AssertionError("Native destination atmosphere did not round trip");
                 var atmosphere = new SnapshotAtmosphere(Skybox.OVERWORLD, new Vector3f(0.3f, 0.55f, 1),
@@ -86,6 +91,12 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     }
                 }
                 read(distanceTarget, viewDistance);
+                // Aim straight upward. Native celestial transforms put the noon sun and
+                // midnight moon at the center, while the deterministic star field is dispersed.
+                sky(client, sun, Vec3.ZERO, 0, 180, MoonPhase.FULL_MOON, 1, 0);
+                sky(client, moon, new Vec3(-166, 55, 197), 180, 0, MoonPhase.FULL_MOON, 1, 0);
+                sky(client, darkMoon, Vec3.ZERO, 180, 0, MoonPhase.NEW_MOON, 1, 0);
+                sky(client, stars, Vec3.ZERO, 180, 0, MoonPhase.NEW_MOON, 1, 0.5f);
                 for (var pair : List.of(SnapshotAtmosphere.legacy("minecraft:the_nether"),
                         SnapshotAtmosphere.legacy("minecraft:the_end"))) {
                     var back = new PreviewTarget(96, 96);
@@ -95,7 +106,20 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     read(back, pair.skybox() == Skybox.END ? end : nether);
                 }
             });
-            context.waitFor(client -> overworld.isDone() && viewDistance.isDone() && nether.isDone() && end.isDone(), 120);
+            context.waitFor(client -> overworld.isDone() && viewDistance.isDone() && nether.isDone() && end.isDone()
+                    && sun.isDone() && moon.isDone() && darkMoon.isDone() && stars.isDone(), 120);
+            int center = 48 * 96 + 48;
+            int sunCenter = sun.join()[center];
+            int moonCenter = moon.join()[center];
+            int darkCenter = darkMoon.join()[center];
+            int[] starPixels = stars.join(), noStars = darkMoon.join();
+            int starChanges = 0;
+            for (int i = 0; i < starPixels.length; i++) if (starPixels[i] != noStars[i]) starChanges++;
+            if (red(sunCenter) < 200 || red(moonCenter) < 70 || red(darkCenter) >= red(moonCenter) || starChanges < 4)
+                throw new AssertionError("Native celestial pixels missing: sun=%x moon=%x new=%x stars=%d"
+                        .formatted(sunCenter, moonCenter, darkCenter, starChanges));
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Native detached skies passed: noon sun, translated full moon, new moon, {} changed star pixels", starChanges);
             int[] world = overworld.join(), netherPixels = nether.join(), endPixels = end.join();
             // Identical stone texels at two distances: near stays a lit stone color, far takes destination red fog.
             int near = world[48 * 96 + 27], mid = world[48 * 96 + 48];
@@ -126,6 +150,26 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                     "Detached GPU atmosphere passed: near={} far={} sky={} End texture={} colors",
                     "%x".formatted(near), "%x".formatted(far), "%x".formatted(zenith), colors.size());
         }
+    }
+
+    private static void sky(net.minecraft.client.Minecraft client, CompletableFuture<int[]> destination,
+                            Vec3 eye, float sun, float moon, MoonPhase phase, float clear, float stars) {
+        var target = new PreviewTarget(96, 96);
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        var projection = new Matrix4f().perspective((float) Math.toRadians(60), 1, 512, 0.1f, true)
+                .lookAlong(0, 1, 0, 0, 0, -1).translate((float) -eye.x, (float) -eye.y, (float) -eye.z);
+        var background = new Vector3f(0.06f, 0.06f, 0.1f);
+        var sample = new SnapshotCelestials(sun, moon, 0, phase, clear, stars, new Vector4f());
+        var atmosphere = new SnapshotAtmosphere(Skybox.OVERWORLD, background, background, 4096, 8192, sample);
+        var before = RenderSystem.getProjectionMatrixBuffer();
+        var beforeType = RenderSystem.getProjectionType();
+        var beforeView = RenderSystem.getModelViewMatrixCopy();
+        target.drawUploaded(client, encoder, List.of(), projection, new Vector4f(0, 0, 0, 1), eye, null, atmosphere);
+        if (before != RenderSystem.getProjectionMatrixBuffer() || beforeType != RenderSystem.getProjectionType()
+                || !beforeView.equals(RenderSystem.getModelViewMatrixCopy()))
+            throw new AssertionError("Detached sky did not restore the world renderer state");
+        encoder.submit();
+        read(target, destination);
     }
 
     private static void verifyBiomeTransition() {
