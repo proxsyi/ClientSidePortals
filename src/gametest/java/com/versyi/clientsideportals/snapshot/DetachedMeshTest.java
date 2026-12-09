@@ -50,6 +50,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var tileSamples = new CompletableFuture<Boolean>();
             var opaqueColors = new CompletableFuture<int[]>();
             var glassColors = new CompletableFuture<int[]>();
+            var dropColors = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
                 var level = client.level;
                 var player = client.player;
@@ -66,12 +67,22 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     var hidden = new PreviewTarget(160, 90);
                     var opaqueProbe = new PreviewTarget(160, 90);
                     var glassProbe = new PreviewTarget(160, 90);
+                    var dropProbe = new PreviewTarget(160, 90);
                     var glass = compiled.renderedLayers.get(ChunkSectionLayer.TRANSLUCENT);
                     if (glass == null || compiled.transparencyState == null)
                         throw new AssertionError("Native compiler omitted the stained-glass layer");
                     opaqueProbe.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
                     glassProbe.draw(client, meshes, glass, compiled.transparencyState, projection,
                             new Vector4f(0, 0, 0, 1), new net.minecraft.world.phys.Vec3(4.5, 2.5, 11));
+                    var noClip = new Vector4f(0, 0, 0, 1);
+                    dropProbe.draw(client, meshes, projection, noClip);
+                    var dropEncoder = RenderSystem.getDevice().createCommandEncoder();
+                    int sprites = PreviewDrops.draw(client, dropEncoder, dropProbe.target(), snapshot.decor(),
+                            new net.minecraft.world.phys.Vec3(0, 48, 0), new net.minecraft.world.phys.Vec3(4.5, 2.5, 11),
+                            projection, noClip);
+                    if (sprites != 1) throw new AssertionError("Native item atlas did not contain the saved apple sprite");
+                    dropEncoder.submit();
+                    colorsBack(dropProbe, dropColors);
                     colorsBack(opaqueProbe, opaqueColors);
                     colorsBack(glassProbe, glassColors);
                     shown.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
@@ -124,7 +135,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             });
             context.waitFor(client -> visible.isDone() && clipped.isDone()
                     && aperture.isDone() && blocked.isDone() && dissolving.isDone() && tileSamples.isDone()
-                    && opaqueColors.isDone() && glassColors.isDone(), 300);
+                    && opaqueColors.isDone() && glassColors.isDone() && dropColors.isDone(), 300);
             int blended = 0;
             var withoutGlass = opaqueColors.join();
             var withGlass = glassColors.join();
@@ -132,6 +143,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             if (blended < 10 || blended >= withGlass.length / 2)
                 throw new AssertionError("Glass blend should affect only parts of the preview: " + blended);
             LoggerFactory.getLogger("client_side_portals_test").info("Native sorted stained glass blended {} GPU pixels", blended);
+            var withDrop = dropColors.join();
+            int dropPixels = 0;
+            for (int i = 0; i < withDrop.length; i++) if (withDrop[i] != withoutGlass[i]) dropPixels++;
+            if (dropPixels < 5 || dropPixels > 400)
+                throw new AssertionError("Saved drop did not produce a bounded native sprite: " + dropPixels);
+            LoggerFactory.getLogger("client_side_portals_test").info("Saved apple changed {} offscreen GPU pixels", dropPixels);
             if (!tileSamples.join()) throw new AssertionError("Multi-tile mask covered a hole or missed a lit tile");
             long pixels = visible.join();
             if (pixels < 30 || clipped.join() != 0) {
@@ -155,6 +172,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 throw new AssertionError("Portal CPU timing did not capture draw, mesh, and overlay");
             LoggerFactory.getLogger("client_side_portals_test").info(profile);
             assertWorldPreview(context, singleplayer.getServer(), fixture(true).tag(), true);
+            assertVisiblePortalBudget(context, singleplayer.getServer(), fixture.tag());
             assertSurvivalDissolve(context, singleplayer.getServer(), fixture.tag(), false, false);
         }
         try (var rotated = context.worldBuilder().create()) {
@@ -272,6 +290,62 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         }
     }
 
+    private static void assertVisiblePortalBudget(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, CompoundTag encoded) {
+        var left = viewerOpening();
+        var right = new PortalOpening("minecraft:overworld", new BlockPos(4, 81, 2), Direction.Axis.X, 2, 3);
+        server.runCommand("fill -2 79 -9 8 79 5 minecraft:stone");
+        for (int x : new int[]{0, 4}) {
+            server.runCommand("fill " + (x - 1) + " 80 2 " + (x + 2) + " 84 2 minecraft:obsidian");
+            server.runCommand("fill " + x + " 81 2 " + (x + 1) + " 83 2 minecraft:air");
+            server.runCommand("setblock " + x + " 81 2 minecraft:fire");
+        }
+        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                .resolve("client-side-portals"));
+        try {
+            for (var opening : List.of(left, right)) {
+                CompoundTag tag = encoded.copy();
+                tag.put("viewer", opening.toTag());
+                NbtIo.writeCompressed(tag, NetherSnapshots.fileFor(cache, opening));
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        server.runCommand("tp @a 3 80 -6.5 13 -8");
+        context.waitFor(client -> client.level.getBlockState(left.corner()).is(Blocks.NETHER_PORTAL)
+                && client.level.getBlockState(right.corner()).is(Blocks.NETHER_PORTAL)
+                && PreviewSession.isPreparedFor(client.level, left), 220);
+        long before = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.waitFor(client -> PreviewSession.frameCount() > before + 4, 100);
+        assertBothOpeningsInView(context, left, right);
+        if (context.computeOnClient(client -> PreviewSession.isActiveFor(client.level, right)))
+            throw new AssertionError("Second visible portal exceeded the one-preview prototype budget");
+
+        server.runCommand("tp @a 3 80 -6.5 -13 -8");
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, right), 220);
+        assertBothOpeningsInView(context, left, right);
+        if (context.computeOnClient(client -> PreviewSession.isActiveFor(client.level, left)))
+            throw new AssertionError("Changed focus without releasing the first preview slot");
+        server.runCommand("setblock 0 81 2 minecraft:air");
+        server.runCommand("setblock 4 81 2 minecraft:air");
+        context.waitFor(client -> !PreviewSession.isActiveFor(client.level, right), 80);
+        LoggerFactory.getLogger("client_side_portals_test")
+                .info("Two visible lit portals traded the single preview slot without exceeding its budget");
+    }
+
+    private static void assertBothOpeningsInView(ClientGameTestContext context, PortalOpening left, PortalOpening right) {
+        boolean both = context.computeOnClient(client -> {
+            var camera = client.gameRenderer.mainCamera();
+            var clip = camera.getViewRotationProjectionMatrix(new Matrix4f());
+            return List.of(left, right).stream().allMatch(portal -> {
+                var offset = NetherViewTransform.center(portal).subtract(camera.position());
+                var p = new Vector4f((float) offset.x, (float) offset.y, (float) offset.z, 1).mul(clip);
+                return p.w > 0 && Math.abs(p.x) < p.w && Math.abs(p.y) < p.w;
+            });
+        });
+        if (!both) throw new AssertionError("Both lit portal centers must be on screen for the budget test");
+    }
+
     private static void assertSurvivalDissolve(ClientGameTestContext context,
                                                net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server,
                                                CompoundTag encoded, boolean rotated, boolean relinked) {
@@ -299,6 +373,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
         server.runCommand("setblock 0 81 2 minecraft:fire");
         server.runCommand("gamemode survival @a");
+        if (rotated && !relinked) {
+            server.runCommand("summon minecraft:item 1.5 82 0.0 {Item:{id:\"minecraft:apple\",count:1},PickupDelay:32767s,Age:-32768s,NoGravity:1b}");
+            server.runCommand("setblock 3 80 0 minecraft:chest");
+        }
         server.runCommand("tp @a 1.0 80 -3.5 0 -9");
         var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
                 .resolve("client-side-portals"));
@@ -357,6 +435,12 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             throw new AssertionError("Native teleport did not match the cached arrival: actual=" + landing
                     + ", predicted=" + predicted);
         }
+        if (!rotated && !PortalShowcaseCapture.enabled()) {
+            context.getInput().holdKeyFor(options -> options.keyDown, 8);
+            context.waitFor(client -> client.player.getZ() < landing.z - 0.2, 25);
+            if (context.computeOnClient(client -> client.level.dimension()) != net.minecraft.world.level.Level.NETHER)
+                throw new AssertionError("Backward input after commit cancelled the authoritative transfer");
+        }
         context.waitFor(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.completedCount() == completed + 1, 240);
         if (context.computeOnClient(client ->
@@ -383,8 +467,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 throw new AssertionError("Prepared crossing did not dissolve the in-memory preview colors");
             }
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "{} survival portal landed at {} and dissolved its cached scene; retreat did not commit",
+                    "{} survival portal landed at {} and dissolved its cached scene; early retreat did not commit",
                     rotated ? "Rotated" : "Aligned", landing);
+            if (!rotated && !PortalShowcaseCapture.enabled())
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Backward input during the post-commit reveal moved the player in the actual destination");
         }
     }
 
@@ -423,6 +510,21 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         server.runCommand(inNether + "tp @a 1.5 49 5 -90 -8");
         context.waitFor(client -> client.player != null && client.player.getX() < 2
                 && PreviewSession.isPreparedFor(client.level, portal), 240);
+        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                .resolve("client-side-portals"));
+        try {
+            var codec = PalettedContainer.codecRW(BlockState.CODEC,
+                    Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+            var decor = SnapshotRegion.read(NetherSnapshots.fileFor(cache, portal), portal, codec).decor();
+            if (decor.drops().stream().noneMatch(drop -> drop.id().toString().equals("minecraft:apple"))
+                    || decor.blockEntities().stream().noneMatch(marker -> marker.id().toString().equals("minecraft:chest"))) {
+                throw new AssertionError("The real crossing did not persist the apple and chest metadata");
+            }
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Real rotated crossing preserved the dropped apple and chest marker in its return cache");
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
         context.waitTicks(310); // Standing outside lets the real survival portal cooldown expire.
         long completed = context.computeOnClient(client ->
                 com.versyi.clientsideportals.transition.PortalTransitions.completedCount());
@@ -600,6 +702,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 ? new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(-1, 0), ChunkPos.pack(4, 0)}
                 : new long[]{ChunkPos.pack(0, 0), ChunkPos.pack(0, 1), ChunkPos.pack(4, 0), ChunkPos.pack(-2, 1)});
         tag.put("sections", sections);
+        var stack = new CompoundTag();
+        stack.putString("id", "minecraft:apple");
+        stack.putInt("count", 1);
+        var drop = new CompoundTag();
+        drop.putDouble("x", 4.5);
+        drop.putDouble("y", 50.25);
+        drop.putDouble("z", 7);
+        drop.put("stack", stack);
+        var drops = new ListTag();
+        drops.add(drop);
+        tag.put("items", drops);
         try {
             var file = Files.createTempFile("portal-mesh-fixture-", ".nbt");
             try {

@@ -71,3 +71,7 @@ python3 docs/scripts/vanilla_loopback.py --server-jar /path/to/minecraft-server.
 It allows only the synthetic test player, uses a disposable world under `build/`, and stops both processes on exit. The client tests real Survival transfers, persists only locally observed snapshots, and checks a return preview. No server plugin, custom portal packets, or peer sharing is used. The remote-cache code is opt-in and currently accepts only verified loopback endpoints in a dev launch; ordinary online servers retain vanilla behavior.
 
 Use `-PportalMediaDir=run/showcase` with the isolated client gametest to record actual PNG frames for short clips. The capture is off by default and must never be pointed at a personal save. The optional pixel effect now shares the preview submission; `/cspmesh stats` distinguishes CPU figures with and without it.
+
+### Snapshot decorations
+
+Cached drops with available item-atlas sprites render as bounded, depth-tested billboards. The preview does not instantiate or tick any entity. Captured block entities currently retain only type and position; they do not render their native dynamic models, inventory data, or text. Unknown item models fall back to omission rather than invented geometry. The Survival return fixture verifies live apple/chest capture and an offscreen draw verifies the apple sprite pixels.

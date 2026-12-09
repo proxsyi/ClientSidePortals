@@ -39,9 +39,10 @@ final class SnapshotRegion {
     private final Set<Long> columns;
     private final Map<SectionKey, PalettedContainer<BlockState>> blocks;
     private final Map<SectionKey, SnapshotBiomes> biomes;
+    private final SnapshotDecor decor;
 
     private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
-                           Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes) {
+                           Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes, SnapshotDecor decor) {
         this.destination = destination;
         this.destinationDimension = dimension;
         this.destinationAnchor = anchor;
@@ -50,6 +51,7 @@ final class SnapshotRegion {
         this.columns = Set.copyOf(columns);
         this.blocks = Map.copyOf(blocks);
         this.biomes = Map.copyOf(biomes);
+        this.decor = decor;
     }
 
     static SnapshotRegion read(Path file, PortalOpening expectedViewer,
@@ -148,7 +150,8 @@ final class SnapshotRegion {
         if (!columns.contains(ChunkPos.pack(anchor.getX() >> 4, anchor.getZ() >> 4))) {
             throw new IOException("Snapshot omits the arrival chunk");
         }
-        return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes);
+        return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes,
+                SnapshotDecor.read(root, min, max, columns));
     }
 
     String destinationDimension() {
@@ -172,6 +175,10 @@ final class SnapshotRegion {
     net.minecraft.resources.Identifier biomeAt(BlockPos pos) {
         var part = biomes.get(new SectionKey(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
         return part == null ? null : part.at(pos);
+    }
+
+    SnapshotDecor decor() {
+        return decor;
     }
 
     int minBlockY() {

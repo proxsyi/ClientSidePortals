@@ -52,6 +52,7 @@ public final class PreviewMeshProbe {
         PreviewTarget.register();
         PortalComposite.register();
         PortalPixelSwirl.register();
+        PreviewDrops.register();
         PreviewSession.register();
         AutomaticPreviews.register();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
