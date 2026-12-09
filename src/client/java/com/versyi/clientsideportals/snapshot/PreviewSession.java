@@ -77,6 +77,7 @@ final class PreviewSession {
     static void register() {
         NativePreviewProps.register();
         LevelRenderEvents.END_MAIN.register(PreviewSession::draw);
+        PortalTexts.register();
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Active session = active;
@@ -203,6 +204,16 @@ final class PreviewSession {
             stop();
             return false;
         }
+    }
+
+    static boolean nearTextAperture(ClientLevel level, Vec3 position) {
+        var current = active;
+        if (current == null || current.level != level || !current.hasTerrain()) return false;
+        var center = current.viewer == null ? EndViewTransform.center(current.endOpening)
+                : NetherViewTransform.center(current.viewer);
+        double margin = current.viewer == null ? 4
+                : Math.max(current.viewer.width(), current.viewer.height()) * 0.5 + 4;
+        return position.distanceToSqr(center) < margin * margin;
     }
 
     static boolean hidePortalOutline(BlockPos selected) {
@@ -1467,6 +1478,8 @@ final class PreviewSession {
                 dropDraws += NativePreviewProps.draw(client, encoder, target.target(), props, origin, eye, clip, plane,
                         snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                         target.lightmap(client));
+                PortalTexts.drawDetached(client, encoder, target.target(), clip, plane, origin, eye,
+                        target.lightmap(client), props.texts());
             } catch (RuntimeException failure) {
                 // A broken or unsupported prop must never turn off the aperture.
                 if (!propFailureLogged) {
@@ -1562,7 +1575,7 @@ final class PreviewSession {
         }
 
         private static boolean hasProps(LocalPreviewProps.View props) {
-            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty());
+            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty() || !props.texts().isEmpty());
         }
 
         void target(int width, int height) {

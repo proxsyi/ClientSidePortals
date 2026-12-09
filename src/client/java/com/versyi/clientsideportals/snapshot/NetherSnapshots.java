@@ -128,6 +128,7 @@ public final class NetherSnapshots {
         var blockEntities = new ListTag();
         var items = new ListTag();
         var boats = new ListTag();
+        var texts = new ListTag();
         var itemOps = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
         var candidates = new ArrayList<LevelChunk>();
         for (int z = center.z() - radius; z <= center.z() + radius; z++) {
@@ -167,7 +168,8 @@ public final class NetherSnapshots {
             }
         }
         for (Entity entity : level.entitiesForRendering()) {
-            if (items.size() >= MAX_VISUAL_RECORDS && boats.size() >= SnapshotDecor.BOAT_LIMIT) break;
+            if (items.size() >= MAX_VISUAL_RECORDS && boats.size() >= SnapshotDecor.BOAT_LIMIT
+                    && texts.size() >= SnapshotTexts.LIMIT) break;
             if (entity.isRemoved() || entity.isInvisible() || !included.contains(entity.chunkPosition())) continue;
             if (entity instanceof ItemEntity drop && items.size() < MAX_VISUAL_RECORDS) {
                 ItemStack stack = drop.getItem();
@@ -187,10 +189,15 @@ public final class NetherSnapshots {
                 visual.putFloat("pitch", boat.getXRot());
                 visual.putBoolean("underwater", boat.isUnderWater());
                 boats.add(visual);
+            } else if (entity instanceof net.minecraft.world.entity.Display.TextDisplay label
+                    && texts.size() < SnapshotTexts.LIMIT) {
+                var visual = SnapshotTexts.sample(label, visualPosition(level, entity)
+                        .getIntOr("light", net.minecraft.util.LightCoordsUtil.FULL_BRIGHT));
+                if (visual != null) texts.add(visual.toTag());
             }
         }
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");
-        return new Capture(columns, sections, blockEntities, items, boats, level.getMinSectionY(),
+        return new Capture(columns, sections, blockEntities, items, boats, texts, level.getMinSectionY(),
                 level.getMaxSectionY(), PalettedContainerFactory.create(level.registryAccess()).blockStatesContainerCodec(),
                 SnapshotAtmosphere.capture(level, atmospherePosition), SnapshotLighting.capture(level, atmospherePosition),
                 level.dimensionType().hasSkyLight(), level.dimensionType().cardinalLightType());
@@ -243,6 +250,7 @@ public final class NetherSnapshots {
         root.put("blockEntities", data.blockEntities);
         root.put("items", data.items);
         if (!data.boats.isEmpty()) root.put("boats", data.boats);
+        if (!data.texts.isEmpty()) root.put("texts", data.texts);
         root.put("atmosphere", data.atmosphere.toTag());
         root.put("lighting", data.lighting.toTag());
         root.putBoolean("skyLight", data.skyLight);
@@ -282,7 +290,7 @@ public final class NetherSnapshots {
 
     record Section(int x, int y, int z, PalettedContainer<BlockState> states, SnapshotBiomes biomes) {}
 
-    record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items, ListTag boats,
+    record Capture(List<ChunkPos> columns, List<Section> sections, ListTag blockEntities, ListTag items, ListTag boats, ListTag texts,
                            int minSectionY, int maxSectionY, Codec<PalettedContainer<BlockState>> codec,
                            SnapshotAtmosphere atmosphere, SnapshotLighting lighting, boolean skyLight,
                            net.minecraft.world.level.CardinalLighting.Type cardinalLight) {}

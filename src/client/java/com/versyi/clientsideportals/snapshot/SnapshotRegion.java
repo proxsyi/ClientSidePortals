@@ -100,6 +100,7 @@ final class SnapshotRegion {
         visual.put("blockEntities", data.blockEntities());
         visual.put("items", data.items());
         visual.put("boats", data.boats());
+        visual.put("texts", data.texts());
         var result = new SnapshotRegion(destination, destination.dimension(), destination.corner(), data.minSectionY(),
                 data.maxSectionY(), columns, states, biomes,
                 SnapshotDecor.read(visual, data.minSectionY(), data.maxSectionY(), columns),
