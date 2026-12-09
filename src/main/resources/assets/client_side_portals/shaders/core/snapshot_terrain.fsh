@@ -10,6 +10,11 @@ layout(location = 0) out vec4 fragColor;
 void main() {
     if (exitDistance < 0.0) discard;
     vec4 texel = texture(Sampler0, atlasUv);
+#ifdef PORTAL_TRANSLUCENT
+    if (texel.a <= 0.01) discard;
+    fragColor = vec4(texel.rgb * terrainColor.rgb, texel.a * terrainColor.a);
+#else
     if (texel.a < 0.5) discard;
     fragColor = vec4(texel.rgb * terrainColor.rgb, 1.0);
+#endif
 }

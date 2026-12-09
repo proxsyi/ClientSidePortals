@@ -209,7 +209,7 @@ final class PreviewSession {
             var layers = session.select(clip, ApertureSectionCull.fromMask(common, polygon));
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
-            session.target.drawUploaded(Minecraft.getInstance(), layers, clip, plane);
+            session.target.drawUploaded(Minecraft.getInstance(), layers, clip, plane, localEye);
             PortalComposite.draw(session.target.target(), host, common, polygon, crossing.reveal());
             frames++;
         } catch (RuntimeException failure) {
@@ -242,7 +242,7 @@ final class PreviewSession {
             var layers = session.select(target, ApertureSectionCull.fromMask(source, points));
             if (layers.isEmpty()) return;
             session.target(host.width, host.height);
-            session.target.drawUploaded(Minecraft.getInstance(), layers, target, new Vector4f(0, 0, 0, 1));
+            session.target.drawUploaded(Minecraft.getInstance(), layers, target, new Vector4f(0, 0, 0, 1), destinationEye);
             PortalComposite.drawTiles(session.target.target(), host, source, quads, 0);
             frames++;
             endFrames++;
@@ -327,9 +327,9 @@ final class PreviewSession {
             var buffers = new ArrayList<GpuBuffer>();
             var layers = new ArrayList<PreviewTarget.Layer>();
             try {
-                for (var layer : List.of(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT)) {
+                for (var layer : ChunkSectionLayer.values()) {
                     var source = mesh.renderedLayers.get(layer);
-                    if (source == null) continue;
+                    if (source == null || layer.translucent() && mesh.transparencyState == null) continue;
                     var vertices = source.vertexBuffer();
                     bytes += vertices.remaining();
                     var buffer = RenderSystem.getDevice().createBuffer(() -> "Snapshot section " + layer.label(),
@@ -337,7 +337,8 @@ final class PreviewSession {
                     buffers.add(buffer);
                     layers.add(new PreviewTarget.Layer(buffer.slice(), source.drawState().indexCount(),
                             (section.x() - anchor.x()) * 16f,
-                            (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f));
+                            (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f,
+                            layer.translucent() ? mesh.transparencyState : null));
                 }
                 resident.put(section, new Resident(buffers, layers, bytes));
                 residentBytes += bytes;

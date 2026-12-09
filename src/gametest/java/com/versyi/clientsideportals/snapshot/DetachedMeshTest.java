@@ -47,6 +47,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             var blocked = new CompletableFuture<PixelBounds>();
             var dissolving = new CompletableFuture<PixelBounds>();
             var tileSamples = new CompletableFuture<Boolean>();
+            var opaqueColors = new CompletableFuture<int[]>();
+            var glassColors = new CompletableFuture<int[]>();
             context.runOnClient(client -> {
                 var level = client.level;
                 var player = client.player;
@@ -61,6 +63,16 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     if (meshes.isEmpty()) throw new AssertionError("No drawable opaque mesh in fixture");
                     var shown = new PreviewTarget(160, 90);
                     var hidden = new PreviewTarget(160, 90);
+                    var opaqueProbe = new PreviewTarget(160, 90);
+                    var glassProbe = new PreviewTarget(160, 90);
+                    var glass = compiled.renderedLayers.get(ChunkSectionLayer.TRANSLUCENT);
+                    if (glass == null || compiled.transparencyState == null)
+                        throw new AssertionError("Native compiler omitted the stained-glass layer");
+                    opaqueProbe.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
+                    glassProbe.draw(client, meshes, glass, compiled.transparencyState, projection,
+                            new Vector4f(0, 0, 0, 1), new net.minecraft.world.phys.Vec3(4.5, 2.5, 11));
+                    colorsBack(opaqueProbe, opaqueColors);
+                    colorsBack(glassProbe, glassColors);
                     shown.draw(client, meshes, projection, new Vector4f(0, 0, 0, 1));
                     hidden.draw(client, meshes, projection, new Vector4f(0, 0, 0, -1));
                     var host = new PreviewTarget(160, 90);
@@ -110,7 +122,15 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                                 result.vertices(), result.layers());
             });
             context.waitFor(client -> visible.isDone() && clipped.isDone()
-                    && aperture.isDone() && blocked.isDone() && dissolving.isDone() && tileSamples.isDone(), 300);
+                    && aperture.isDone() && blocked.isDone() && dissolving.isDone() && tileSamples.isDone()
+                    && opaqueColors.isDone() && glassColors.isDone(), 300);
+            int blended = 0;
+            var withoutGlass = opaqueColors.join();
+            var withGlass = glassColors.join();
+            for (int i = 0; i < withGlass.length; i++) if (withGlass[i] != withoutGlass[i]) blended++;
+            if (blended < 10 || blended >= withGlass.length / 2)
+                throw new AssertionError("Glass blend should affect only parts of the preview: " + blended);
+            LoggerFactory.getLogger("client_side_portals_test").info("Native sorted stained glass blended {} GPU pixels", blended);
             if (!tileSamples.join()) throw new AssertionError("Multi-tile mask covered a hole or missed a lit tile");
             long pixels = visible.join();
             if (pixels < 30 || clipped.join() != 0) {
@@ -324,6 +344,18 @@ public final class DetachedMeshTest implements FabricClientGameTest {
 
     private record PixelBounds(int count, int minX, int minY, int maxX, int maxY) {}
 
+    private static void colorsBack(PreviewTarget target, CompletableFuture<int[]> result) {
+        Screenshot.takeScreenshot(target.target(), image -> {
+            try (image) {
+                result.complete(image.getPixels());
+            } catch (RuntimeException ex) {
+                result.completeExceptionally(ex);
+            } finally {
+                target.close();
+            }
+        });
+    }
+
     private static void readBack(PreviewTarget target, CompletableFuture<Long> result) {
         Screenshot.takeScreenshot(target.target(), image -> {
             try (image) {
@@ -361,6 +393,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         }
         states.set(rotated ? 1 : 6, 1, 6, Blocks.GLOWSTONE.defaultBlockState());
         states.set(3, 0, 6, Blocks.NETHERRACK.defaultBlockState());
+        states.set(4, 2, 8, Blocks.STAINED_GLASS.red().defaultBlockState());
 
         var section = new CompoundTag();
         section.putInt("x", 0);
