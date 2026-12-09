@@ -49,9 +49,6 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             server.runCommand(nether + "fill 3 65 11 12 72 12 minecraft:netherrack");
             server.runCommand(nether + "fill 3 66 10 12 66 10 minecraft:crimson_nylium");
             server.runCommand(nether + "setblock 5 67 10 minecraft:cyan_stained_glass");
-            server.runCommand(nether + "setblock 6 67 10 minecraft:glowstone");
-            server.runCommand(nether + "setblock 7 67 10 minecraft:magma_block");
-            server.runCommand(nether + "setblock 8 67 10 minecraft:shroomlight");
             server.runCommand(nether + "fill 10 68 6 13 68 12 minecraft:polished_blackstone_bricks");
             server.runCommand(nether + "fill 11 65 9 12 67 10 minecraft:polished_blackstone_bricks");
             server.runCommand(nether + "fill 2 64 1 5 68 1 minecraft:obsidian");
@@ -60,7 +57,29 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             server.runCommand(nether + "tp @a 8.25 65 3.25 0 5");
             context.waitFor(client -> client.level.dimension().equals(Level.NETHER)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() - 3.25) < 0.01
-                    && client.level.getBlockState(new BlockPos(6, 67, 10)).is(Blocks.GLOWSTONE), 240);
+                    && client.level.getBlockState(new BlockPos(5, 67, 11)).is(Blocks.NETHERRACK), 240);
+            game.getConnection().waitForChunksRender();
+            // Place emitters after the player is actually tracking the Nether
+            // chunks, so the comparison sees a committed light update, not a
+            // freshly arrived chunk packet with stale/missing block light.
+            server.runCommand(nether + "setblock 6 67 10 minecraft:glowstone");
+            server.runCommand(nether + "setblock 7 67 10 minecraft:magma_block");
+            server.runCommand(nether + "setblock 8 67 10 minecraft:shroomlight");
+            var nearGlow = new BlockPos(6, 67, 9);
+            var nearShroom = new BlockPos(8, 67, 9);
+            var litFloor = new BlockPos(7, 65, 7);
+            server.waitFor(instance -> {
+                var level = instance.getLevel(Level.NETHER);
+                var lighting = level.getLightEngine().getLayerListener(LightLayer.BLOCK);
+                return lighting.getLightValue(nearGlow) == 14 && lighting.getLightValue(nearShroom) == 14
+                        && lighting.getLightValue(litFloor) == 9;
+            }, 180);
+            context.waitFor(client -> {
+                var lighting = client.level.getLightEngine().getLayerListener(LightLayer.BLOCK);
+                return client.level.getBlockState(new BlockPos(6, 67, 10)).is(Blocks.GLOWSTONE)
+                        && lighting.getLightValue(nearGlow) == 14 && lighting.getLightValue(nearShroom) == 14
+                        && lighting.getLightValue(litFloor) == 9;
+            }, 180);
             game.getConnection().waitForChunksRender();
             var live = new CompletableFuture<int[]>();
             var detached = new CompletableFuture<int[]>();
@@ -135,10 +154,10 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             var pos = BlockPos.containing(probe.x, probe.y + 0.01f, probe.z - 0.01f);
             var blockLight = rebuilt.engine().getLayerListener(LightLayer.BLOCK);
             var skyLight = rebuilt.engine().getLayerListener(LightLayer.SKY);
+            int liveBlock = client.level.getLightEngine().getLayerListener(LightLayer.BLOCK).getLightValue(pos);
+            int liveSky = client.level.getLightEngine().getLayerListener(LightLayer.SKY).getLightValue(pos);
             log.info("Matched Nether probe {} at {}: native light block/sky={}/{}, rebuilt={}/{}",
-                    probe.name, pos, client.level.getBrightness(LightLayer.BLOCK, pos),
-                    client.level.getBrightness(LightLayer.SKY, pos), blockLight.getLightValue(pos),
-                    skyLight.getLightValue(pos));
+                    probe.name, pos, liveBlock, liveSky, blockLight.getLightValue(pos), skyLight.getLightValue(pos));
         }
     }
 
