@@ -31,22 +31,38 @@ final class ApertureSectionCull {
                 Math.min(1.2f, maxX + LOOK_AHEAD), Math.min(1.2f, maxY + LOOK_AHEAD));
     }
 
-    static boolean intersects(Matrix4fc clip, Bounds aperture, float x, float y, float z) {
-        int allOutside = 0b1_1111;
-        var p = new Vector4f();
-        for (int corner = 0; corner < 8; corner++) {
-            p.set(x + ((corner & 1) == 0 ? 0 : 16), y + ((corner & 2) == 0 ? 0 : 16),
-                    z + ((corner & 4) == 0 ? 0 : 16), 1).mul(clip);
-            if (!p.isFinite()) return true;
-            int outside = p.w <= MIN_W ? 16 : 0;
-            if (p.x < aperture.left * p.w) outside |= 1;
-            if (p.x > aperture.right * p.w) outside |= 2;
-            if (p.y < aperture.bottom * p.w) outside |= 4;
-            if (p.y > aperture.top * p.w) outside |= 8;
-            allOutside &= outside;
-            if (allOutside == 0) return true;
+    static Planes compile(Matrix4fc clip, Bounds aperture) {
+        var w = new Plane(clip.m03(), clip.m13(), clip.m23(), clip.m33());
+        var x = new Plane(clip.m00(), clip.m10(), clip.m20(), clip.m30());
+        var y = new Plane(clip.m01(), clip.m11(), clip.m21(), clip.m31());
+        return new Planes(w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1),
+                x.scaledDifference(1, w, aperture.left), w.scaledDifference(aperture.right, x, 1),
+                y.scaledDifference(1, w, aperture.bottom), w.scaledDifference(aperture.top, y, 1));
+    }
+
+    record Planes(Plane front, Plane left, Plane right, Plane bottom, Plane top) {
+        boolean intersects(float x, float y, float z) {
+            return !front.outside(x, y, z) && !left.outside(x, y, z) && !right.outside(x, y, z)
+                    && !bottom.outside(x, y, z) && !top.outside(x, y, z);
         }
-        return false;
+    }
+
+    /** A plane's greatest dot product is attained at one AABB support corner. */
+    private record Plane(double x, double y, double z, double d) {
+        Plane scaledDifference(double scale, Plane other, double otherScale) {
+            return new Plane(x * scale - other.x * otherScale, y * scale - other.y * otherScale,
+                    z * scale - other.z * otherScale, d * scale - other.d * otherScale);
+        }
+
+        boolean outside(float minX, float minY, float minZ) {
+            double a = x * (x >= 0 ? minX + 16.0 : minX);
+            double b = y * (y >= 0 ? minY + 16.0 : minY);
+            double c = z * (z >= 0 ? minZ + 16.0 : minZ);
+            double max = a + b + c + d;
+            // Keep boundary cells under float clipping roundoff; never discard a nonfinite one.
+            double tolerance = 1e-5 + (Math.abs(a) + Math.abs(b) + Math.abs(c) + Math.abs(d)) * 1e-6;
+            return max < -tolerance;
+        }
     }
 
     record Bounds(float left, float bottom, float right, float top) {

@@ -359,7 +359,8 @@ final class PreviewSession {
     private record Plan(List<SectionPos> candidates, SectionCompiler compiler, DetachedSectionRegion region,
                         SectionBufferBuilderPack buffers) {}
 
-    private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance) {
+    private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
+                             ApertureSectionCull.Planes planes) {
         boolean sameView(Matrix4f otherClip, ApertureSectionCull.Bounds otherBounds, int x, int z, int radius) {
             return chunkX == x && chunkZ == z && distance == radius && bounds.equals(otherBounds)
                     && clip.equals(otherClip);
@@ -367,7 +368,7 @@ final class PreviewSession {
 
         boolean includes(SectionPos anchor, SectionPos section) {
             return ChunkTrackingView.isInViewDistance(chunkX, chunkZ, distance, section.x(), section.z())
-                    && ApertureSectionCull.intersects(clip, bounds, (section.x() - anchor.x()) * 16f,
+                    && planes.intersects((section.x() - anchor.x()) * 16f,
                     (section.y() - anchor.y()) * 16f, (section.z() - anchor.z()) * 16f);
         }
     }
@@ -453,7 +454,7 @@ final class PreviewSession {
             ticksWithoutView = 0;
             if (!changed && !geometryChanged) return visible;
             if (changed) {
-                view = new Selection(clip, bounds, x, z, dist);
+                view = new Selection(clip, bounds, x, z, dist, ApertureSectionCull.compile(clip, bounds));
                 scannedWithoutCandidate = 0;
             }
             var selected = new ArrayList<PreviewTarget.Layer>();

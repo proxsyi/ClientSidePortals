@@ -38,6 +38,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
+        assertConservativeSectionPlanes();
         try (var singleplayer = context.worldBuilder().create()) {
             singleplayer.getConnection().waitForChunksRender();
             var fixture = fixture();
@@ -242,6 +243,49 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             relinked.getConnection().waitForChunksRender();
             assertSurvivalDissolve(context, relinked.getServer(), fixture(true).tag(), true, true);
         }
+    }
+
+    private static void assertConservativeSectionPlanes() {
+        var random = new java.util.Random(6392613);
+        int rejected = 0;
+        for (int view = 0; view < 120; view++) {
+            var clip = new Matrix4f().perspective(0.7f + random.nextFloat(), 1.68f, 160f, 0.1f, true)
+                    .rotateYXZ(random.nextFloat() * 6.28f, random.nextFloat() - 0.5f, 0)
+                    .translate(random.nextFloat() * 25 - 12, random.nextFloat() * 25 - 12,
+                            random.nextFloat() * 25 - 12);
+            var bounds = new ApertureSectionCull.Bounds(-0.8f, -0.5f, 0.4f, 0.75f);
+            var planes = ApertureSectionCull.compile(clip, bounds);
+            for (int cell = 0; cell < 440; cell++) {
+                float x = (random.nextInt(30) - 15) * 16f;
+                float y = (random.nextInt(12) - 6) * 16f;
+                float z = (random.nextInt(30) - 15) * 16f;
+                boolean mayIntersect = planes.intersects(x, y, z);
+                if (!mayIntersect && cornerIntersection(clip, bounds, x, y, z))
+                    throw new AssertionError("Compiled plane culled an otherwise visible section");
+                if (!mayIntersect) rejected++;
+            }
+        }
+        if (rejected < 10_000) throw new AssertionError("Plane selection did not reject clearly excluded cells");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Compiled planes rejected {} cells without losing any eight-corner candidates", rejected);
+    }
+
+    private static boolean cornerIntersection(Matrix4f clip, ApertureSectionCull.Bounds bounds,
+                                              float x, float y, float z) {
+        int allOutside = 31;
+        var p = new Vector4f();
+        for (int corner = 0; corner < 8; corner++) {
+            p.set(x + ((corner & 1) == 0 ? 0 : 16), y + ((corner & 2) == 0 ? 0 : 16),
+                    z + ((corner & 4) == 0 ? 0 : 16), 1).mul(clip);
+            if (!p.isFinite()) return true;
+            int outside = p.w <= 0.0001f ? 16 : 0;
+            if (p.x < bounds.left() * p.w) outside |= 1;
+            if (p.x > bounds.right() * p.w) outside |= 2;
+            if (p.y < bounds.bottom() * p.w) outside |= 4;
+            if (p.y > bounds.top() * p.w) outside |= 8;
+            allOutside &= outside;
+        }
+        return allOutside == 0;
     }
 
     private static void assertWorldPreview(ClientGameTestContext context,
