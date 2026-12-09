@@ -4,9 +4,15 @@ import com.versyi.clientsideportals.transition.PortalTransitions;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Screenshot;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
 /** Same-world feature-off baseline for a stale distant silhouette after a real portal return. */
@@ -71,7 +77,16 @@ final class ArrivalReplayIsolationCheck implements AutoCloseable {
         }
     }
 
-    void updateLiveAfterDeparting(TestServerContext server) {
+    void updateLiveAfterDeparting(TestServerContext server, Path cache, PortalOpening viewer) {
+        var codec = context.computeOnClient(client ->
+                PalettedContainerFactory.create(client.level.registryAccess()).blockStatesContainerCodec());
+        try {
+            var saved = SnapshotRegion.read(NetherSnapshots.fileFor(cache, viewer), viewer, codec);
+            if (saved.blockState(new BlockPos(47, 100, 116)).filter(state -> STALE.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString())).isEmpty())
+                throw new AssertionError("Control marker never entered the saved arrival snapshot");
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
         fillMarker(server, LIVE);
     }
 
