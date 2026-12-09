@@ -68,9 +68,6 @@ final class PreviewSession {
 
     static void start(ClientLevel level, PortalOpening viewer, PortalOpening destination,
                       SectionCompiler.Results mesh) {
-        if (viewer.width() != destination.width() || viewer.height() != destination.height()) {
-            throw new IllegalArgumentException("This prototype requires equal-size openings");
-        }
         stop();
         var next = new Active(level, viewer, destination, null, null);
         try {
@@ -349,7 +346,7 @@ final class PreviewSession {
         return endFrames;
     }
 
-    private static List<Vector3fc> mask(PortalOpening portal, Vec3 eye, double normalBias) {
+    static List<Vector3fc> mask(PortalOpening portal, Vec3 eye, double normalBias) {
         boolean z = portal.axis() == Direction.Axis.X;
         var p = portal.corner();
         double x = p.getX() + (z ? 0 : 0.5 + normalBias) - eye.x;

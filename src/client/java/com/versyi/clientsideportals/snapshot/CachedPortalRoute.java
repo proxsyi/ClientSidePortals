@@ -61,7 +61,6 @@ interface CachedPortalRoute<P> {
             if (!Files.isRegularFile(file)) return null;
             SnapshotRegion region = SnapshotRegion.read(file, opening, codec);
             PortalOpening target = region.destination();
-            if (opening.width() != target.width() || opening.height() != target.height()) return null;
             var light = SnapshotBlockLight.rebuild(region);
             return (client, level) -> PreviewMeshProbe.compile(client, level, region, light, mesh -> {
                 PreviewSession.start(level, opening, target, mesh);
