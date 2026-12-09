@@ -34,3 +34,11 @@ pack="$(./tools/prepare-real-iris-pack.sh sildur)"
 ```
 
 This invocation focuses the real-pack aperture check on the Nether routes and does not rerun the independent End-route visual fixture.
+
+### Why movement remains fail-open
+
+The stock shadow submission is earlier than the detached draw. Its stationary measurement can verify that the existing detached selection is still valid for exactly the same pose. It cannot extrapolate the coverage for a turn or strafe. In the later Nether draw, aperture faces, clipped frustum, entry side, and visibility are derived from the current pose; the active session can then change the selected sections and pump completed native mesh uploads before making the final coverage decision. A warm cache alone covers neither new section picks nor the current aperture.
+
+The next safe measurement would extract this calculation into a pure, shared camera/aperture plan. The early call should accept only already-resident sections, freeze the precise resource and geometry generation being referenced, and make no uploads, camera changes, or coverage substitutions. The later composite should consume the same plan rather than duplicate its calculation, and report whether plan identity and submitted coverage still matched. Keep runtime caster filtering disabled until this proof and per-quad ownership both exist.
+
+With Minecraft 26.3, Iris 1.11.7, Sodium 0.9.2 and Sildur’s Enhanced Default 1.20 Fast (recorded fixture source `792df2b`), all eight stationary offers matched the aperture that actually composed, all eight were observed by Iris's shadow callback, and none were missed. The stationary window averaged 25.15 µs over 36 checks (28 denied). At changed camera positions during a 12-tick strafe, all 47 checks were denied (6.98 µs mean). At changed camera poses during a ten-step −12° to +12° yaw sweep, all 31 checks were denied (11.48 µs mean). Neither motion window offered or missed a permit. These means measure only preflight and are neither an FPS result nor a general shader pack claim. This fixture does not certify the End or enable shadow filtering.
