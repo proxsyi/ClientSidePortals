@@ -300,8 +300,13 @@ tasks.named('runClientGameTest', JavaExec) {
     }
     if (providers.gradleProperty('portalApproachWarmFixture').isPresent())
         systemProperty 'clientSidePortals.testApproachWarmFixture', 'true'
-    if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
-        systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
+    def irisEndResolve = providers.gradleProperty('portalIrisEndPostResolve')
+    if (irisRoute == 'end' && irisEndResolve.isPresent()) {
+        def override = irisEndResolve.get()
+        if (!['', 'true', 'false'].contains(override))
+            throw new GradleException('Choose true or false for portalIrisEndPostResolve.')
+        systemProperty 'clientSidePortals.probeIrisEndPostResolve', override == '' ? 'true' : override
+    }
     if (irisDiagnostic)
         systemProperty 'clientSidePortals.irisDiagnostic', irisDiagnostic
     if (irisRoute)
