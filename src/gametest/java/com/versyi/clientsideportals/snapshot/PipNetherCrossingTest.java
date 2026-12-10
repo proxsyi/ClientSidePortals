@@ -130,8 +130,15 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             long beforeHeld = context.computeOnClient(client -> PreviewSession.pipHeldFrames());
             long beforeLive = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
             cooldown(server);
-            server.runCommand(OW + "tp @a 64.5 85 2.5 0 0");
-            context.waitFor(client -> client.level.dimension().equals(Level.NETHER), 320);
+            // Natural input keeps the client's frame-relative position current
+            // when the integrated server commits the actual instant crossing.
+            var input = context.getInput();
+            input.holdKey(options -> options.keyUp);
+            try {
+                context.waitFor(client -> client.level.dimension().equals(Level.NETHER), 320);
+            } finally {
+                input.releaseKey(options -> options.keyUp);
+            }
             if (stale) {
                 context.waitFor(client -> client.gui.screen() == null, 220);
                 context.waitTicks(15);
