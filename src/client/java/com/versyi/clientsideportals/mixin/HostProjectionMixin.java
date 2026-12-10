@@ -1,7 +1,7 @@
 package com.versyi.clientsideportals.mixin;
 
 import com.versyi.clientsideportals.snapshot.HostProjection;
-import com.versyi.clientsideportals.snapshot.IrisEndResolve;
+import com.versyi.clientsideportals.compat.iris.IrisHostResolve;
 import net.minecraft.client.renderer.GameRenderer;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
@@ -22,13 +22,13 @@ abstract class HostProjectionMixin {
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", shift = At.Shift.BEFORE, target =
             "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"))
-    private void csp$clearUnfinishedEndFrame(CallbackInfo ci) {
-        IrisEndResolve.clear();
+    private void csp$clearUnfinishedPortalFrame(CallbackInfo ci) {
+        IrisHostResolve.clear();
     }
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", shift = At.Shift.AFTER, target =
             "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"))
-    private void csp$renderEndAfterIrisResolve(CallbackInfo ci) {
-        IrisEndResolve.compose();
+    private void csp$renderPortalAfterIrisResolve(CallbackInfo ci) {
+        IrisHostResolve.compose();
     }
 }

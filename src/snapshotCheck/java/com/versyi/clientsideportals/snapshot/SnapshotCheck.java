@@ -330,6 +330,7 @@ public final class SnapshotCheck {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
+        com.versyi.clientsideportals.compat.iris.IrisOptionalAdapterCheck.verify();
         checkMaximumOpening();
         checkVisualText();
         checkChestPosePayload();

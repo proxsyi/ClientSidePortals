@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.compat.iris.NativeArrivalPipelines;
 import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.versyi.clientsideportals.render.PortalRasterWindow;
 import com.mojang.blaze3d.pipeline.TextureTarget;

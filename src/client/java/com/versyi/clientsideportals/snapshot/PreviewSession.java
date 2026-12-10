@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.compat.iris.IrisHostResolve;
+import com.versyi.clientsideportals.compat.iris.NativeArrivalPipelines;
 import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.versyi.clientsideportals.render.PortalDrawRequest;
 import com.versyi.clientsideportals.render.PortalRasterWindow;
@@ -624,7 +626,8 @@ final class PreviewSession {
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
-        if (IrisEndResolve.defer(client.level, camera, host, session.endOpening != null)) return;
+        if (IrisHostResolve.defer(client.level, camera, host, session.endOpening != null,
+                PreviewSession::drawDeferred)) return;
         drawActive(camera, host, session, client);
     }
 
@@ -787,14 +790,16 @@ final class PreviewSession {
         }
     }
 
-    static void drawDeferred(ClientLevel level, CameraRenderState camera,
-                             com.mojang.blaze3d.pipeline.RenderTarget host, boolean end) {
+    private static boolean drawDeferred(ClientLevel level, CameraRenderState camera,
+                                        com.mojang.blaze3d.pipeline.RenderTarget host, boolean end) {
         Active session = active;
         var client = Minecraft.getInstance();
         if (session == null || (session.endOpening != null) != end || session.level != level || client.level != level
                 || client.gameRenderer.mainRenderTarget() != host || !host.hasDepth()
-                || session.models != client.getModelManager().getBlockStateModelSet()) return;
+                || session.models != client.getModelManager().getBlockStateModelSet()) return false;
+        long before = frameCount();
         drawActive(camera, host, session, client);
+        return frameCount() > before;
     }
 
     private static void drawEnd(CameraRenderState camera, com.mojang.blaze3d.pipeline.RenderTarget host, Active session) {
