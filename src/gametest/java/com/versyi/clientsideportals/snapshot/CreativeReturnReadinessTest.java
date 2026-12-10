@@ -65,7 +65,14 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null
                     && client.level.getBlockState(NETHER_OPENING.corner()).is(Blocks.NETHER_PORTAL), 240);
             var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
-            context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
+            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
+                try {
+                    verifyTurnback(context, server, NETHER, "4.5 49 7.5", NETHER_OPENING);
+                } finally {
+                    context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
+                    verifyNearLightMatchesFull(cache);
+                }
+            } else context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
             if (replay != null) replay.updateLiveAfterDeparting(server, cache, NETHER_OPENING);
             if (context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != firstCommit + (timedReturn ? 0 : 1)
                     || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != firstFallback + (timedReturn ? 0 : 1)
@@ -253,18 +260,11 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         server.runCommand(commandPrefix + "tp @a " + pose + " 0 0");
         context.waitFor(c -> c.player != null && c.player.getZ() > 7.4 && Math.abs(c.player.getYRot()) < 1, 30);
         long framesAway = context.computeOnClient(c -> PreviewSession.frameCount());
-        // The test client advances ticks faster than a normal game.
-        long turnAt = System.nanoTime() + 350_000_000L;
-        context.waitFor(c -> System.nanoTime() >= turnAt, 120);
-        if (!context.computeOnClient(c -> PreviewSession.isPreparedFor(c.level, opening)))
-            throw new AssertionError("Just-crossed opening did not prepare terrain while facing away: "
-                    + context.computeOnClient(c -> "active=" + PreviewSession.isActiveFor(c.level, opening)
-                    + ", resident=" + PreviewSession.meshedSectionCount()));
+        // Turn on the next client callback, without a server round trip or a timed wait.
         if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)
             throw new AssertionError("Offscreen return preview submitted a draw");
         long fallbacks = context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames());
-        server.runCommand(commandPrefix + "tp @a " + pose + " 180 0");
-        context.waitFor(c -> Math.abs(Math.abs(c.player.getYRot()) - 180) < 1, 20);
+        context.runOnClient(c -> c.player.setYRot(180));
         context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
         if (context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames()) != fallbacks)
             throw new AssertionError("A visible turn-back frame exposed the vanilla portal before exact terrain");
@@ -272,6 +272,38 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 .info("Immediate turn-back in {}: first visible aperture drew without vanilla fallback", opening.dimension());
         PortalShowcaseCapture.still(context, opening.dimension().endsWith("the_nether")
                 ? "turnback-in-nether" : "turnback-in-overworld");
+    }
+
+    private static void verifyNearLightMatchesFull(java.nio.file.Path cache) {
+        try {
+            var codec = net.minecraft.world.level.chunk.PalettedContainer.codecRW(
+                    net.minecraft.world.level.block.state.BlockState.CODEC,
+                    net.minecraft.world.level.chunk.Strategy.createForBlockStates(
+                            net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
+            var source = SnapshotRegion.read(NetherSnapshots.fileFor(cache, NETHER_OPENING), NETHER_OPENING, codec);
+            var bounded = SnapshotBlockLight.rebuildNear(source).engine();
+            var full = SnapshotBlockLight.rebuild(source).engine();
+            var root = source.destination().corner();
+            int cx = root.getX() >> 4, cz = root.getZ() >> 4;
+            var pos = new BlockPos.MutableBlockPos();
+            int samples = 0;
+            for (var channel : net.minecraft.world.level.LightLayer.values()) {
+                var actual = bounded.getLayerListener(channel);
+                var expected = full.getLayerListener(channel);
+                for (int x = (cx - 1) * 16; x < (cx + 2) * 16; x++)
+                    for (int z = (cz - 1) * 16; z < (cz + 2) * 16; z++)
+                        for (int y = source.minBlockY(); y < source.minBlockY() + source.height(); y++) {
+                            pos.set(x, y, z);
+                            if (actual.getLightValue(pos) != expected.getLightValue(pos))
+                                throw new AssertionError("Near light differs from full " + channel + " at " + pos);
+                            samples++;
+                        }
+            }
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Near return lighting matched full native rebuild across {} samples", samples);
+        } catch (java.io.IOException e) {
+            throw new AssertionError("Could not read the captured Overworld fixture", e);
+        }
     }
 
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,

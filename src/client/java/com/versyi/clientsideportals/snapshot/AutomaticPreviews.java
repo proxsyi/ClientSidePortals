@@ -152,7 +152,9 @@ final class AutomaticPreviews {
                 // The Overworld uses scrolling local sky and brightness that must
                 // retain the established native detached-light behavior.
                 var prepared = new PreparedReturn(region, lights == null
-                        ? SnapshotBlockLight.rebuild(region) : SnapshotBlockLight.captured(region, lights));
+                        ? (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")
+                            ? SnapshotBlockLight.rebuildNear(region) : SnapshotBlockLight.rebuild(region))
+                        : SnapshotBlockLight.captured(region, lights));
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
                 result.complete(prepared);

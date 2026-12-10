@@ -30,10 +30,26 @@ final class SnapshotBlockLight {
     }
 
     static SnapshotBlockLight rebuild(SnapshotRegion region) {
-        boolean skylight = region.hasSkyLight();
-        var source = new Source(region, skylight);
-        var engine = new LevelLightEngine(source, true, skylight);
+        return rebuild(region, region.columns());
+    }
+
+    // Experiment: full-height native rebuild of a smaller lighting domain.
+    static SnapshotBlockLight rebuildNear(SnapshotRegion region) {
+        var root = region.destination().corner();
+        var columns = new java.util.HashSet<Long>();
         for (long key : region.columns()) {
+            ChunkPos column = ChunkPos.unpack(key);
+            if (Math.abs(column.x() - (root.getX() >> 4)) <= 3
+                    && Math.abs(column.z() - (root.getZ() >> 4)) <= 3) columns.add(key);
+        }
+        return rebuild(region, columns);
+    }
+
+    private static SnapshotBlockLight rebuild(SnapshotRegion region, java.util.Set<Long> columns) {
+        boolean skylight = region.hasSkyLight();
+        var source = new Source(region, skylight, columns);
+        var engine = new LevelLightEngine(source, true, skylight);
+        for (long key : columns) {
             ChunkPos chunk = ChunkPos.unpack(key);
             for (int section = source.getMinSectionY(); section < source.getMaxSectionY(); section++) {
                 if (region.hasSection(chunk.x(), section, chunk.z())) {
@@ -42,7 +58,7 @@ final class SnapshotBlockLight {
             }
         }
         engine.runLightUpdates();
-        for (long key : region.columns()) {
+        for (long key : columns) {
             engine.propagateLightSources(ChunkPos.unpack(key));
         }
         // Native light work is synchronous here; call this only on the preview worker.
@@ -84,8 +100,12 @@ final class SnapshotBlockLight {
         private final Map<Long, Column> columns = new HashMap<>();
 
         Source(SnapshotRegion region, boolean skylight) {
+            this(region, skylight, region.columns());
+        }
+
+        Source(SnapshotRegion region, boolean skylight, java.util.Set<Long> domain) {
             this.region = region;
-            for (long key : region.columns()) {
+            for (long key : domain) {
                 columns.put(key, new Column(ChunkPos.unpack(key), skylight));
             }
         }
