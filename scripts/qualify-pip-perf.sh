@@ -32,17 +32,27 @@ for size in $sizes; do
         label="$size"
     else
         size_arg="-PportalPipPerfHeight=$size"
-        label="${size}p"
+        label="${size}p-render"
     fi
     for ((repeat=1;repeat<=passes;repeat++)); do
         modes='baseline branch'
         if (( repeat % 2 == 0 )); then modes='branch baseline'; fi
+        expected_geometry=''
         for mode in $modes; do
             log="$output/$label-${workers}workers-$repeat-$mode.log"
             ./gradlew --offline --console=plain runClientGameTest -PportalPipBranchFixtureOnly \
                 "-PportalPipPerf=$mode" "$size_arg" "-PportalFixtureProcessors=$workers" > "$log" 2>&1
             grep -Fx 'soundCategory_master:0.0' "$run_dir/options.txt" >/dev/null
-            grep -E 'PIP warmup mode=|PIP steady mode=' "$log"
+            geometry="$(sed -n 's/.*PIP steady mode=[^ ]* \(render=[^ ]* drawable=[^ ]*\) workers=.*/\1/p' "$log")"
+            test -n "$geometry"
+            if [[ -n "$expected_geometry" && "$geometry" != "$expected_geometry" ]]; then
+                echo "Mismatched pair: $expected_geometry vs $geometry" >&2
+                exit 1
+            fi
+            expected_geometry="$geometry"
+        done
+        for mode in $modes; do
+            grep -E 'PIP warmup mode=|PIP steady mode=' "$output/$label-${workers}workers-$repeat-$mode.log"
         done
     done
 done

@@ -117,9 +117,6 @@ public final class PipBranchTest implements FabricClientGameTest {
     }
 
     private record Sizes(Extent logical, Extent drawable, Extent target, float density) {
-        boolean matches(Extent requested) {
-            return drawable.equals(requested) && target.equals(requested);
-        }
     }
 
     private static Extent requestedExtent() {
@@ -147,47 +144,48 @@ public final class PipBranchTest implements FabricClientGameTest {
         }
     }
 
-    private static void configureExtent(ClientGameTestContext context, Extent requested) {
+    private static Sizes configureExtent(ClientGameTestContext context, Extent requested) {
         var log = LoggerFactory.getLogger("client_side_portals_test");
         Sizes observed = null;
         for (int attempt = 1; attempt <= 3; attempt++) {
             observed = context.computeOnClient(client -> sizes(client));
-            if (observed.matches(requested)) {
+            if (observed.target().equals(requested)) {
                 context.waitTicks(5);
-                observed = context.computeOnClient(client -> sizes(client));
-                if (observed.matches(requested)) {
-                    log.info("PIP exact extent {} verified: {}", requested, observed);
-                    return;
+                var settled = context.computeOnClient(client -> sizes(client));
+                if (settled.equals(observed)) {
+                    log.info("PIP exact render target {} verified: {}", requested, settled);
+                    return settled;
                 }
+                observed = settled;
             }
-            // SDL logical dimensions are not guaranteed to match the reported one-axis density.
-            // Read the actual per-axis ratio at the selected monitor, then allow SDL/Minecraft
-            // to propagate the resize event before requesting another.
+            // Minecraft's main target can track logical rather than physical drawable
+            // pixels. Calibrate against the actual target consumers use, not SDL density.
             var before = observed;
-            int logicalW = Math.round((float) requested.width() * before.logical().width() / before.drawable().width());
-            int logicalH = Math.round((float) requested.height() * before.logical().height() / before.drawable().height());
-            log.info("PIP resize {} / 3: observed {}, requesting logical {}x{} for physical {}", attempt, before,
+            int logicalW = Math.round((float) requested.width() * before.logical().width() / before.target().width());
+            int logicalH = Math.round((float) requested.height() * before.logical().height() / before.target().height());
+            log.info("PIP resize {} / 3: observed {}, requesting logical {}x{} for render target {}", attempt, before,
                     logicalW, logicalH, requested);
             context.runOnClient(client -> client.getWindow().setWindowed(logicalW, logicalH));
             context.waitTicks(8);
         }
         observed = context.computeOnClient(client -> sizes(client));
-        if (!observed.matches(requested))
-            throw new AssertionError("PIP requires exact drawable and render target " + requested + "; got " + observed);
+        if (!observed.target().equals(requested))
+            throw new AssertionError("PIP requires exact render target " + requested + "; got " + observed);
         context.waitTicks(5);
-        requireExtent(context, requested);
-        log.info("PIP exact extent {} verified: {}", requested, observed);
+        requireExtent(context, observed);
+        log.info("PIP exact render target {} verified: {}", requested, observed);
+        return observed;
     }
 
-    private static void requireExtent(ClientGameTestContext context, Extent requested) {
+    private static void requireExtent(ClientGameTestContext context, Sizes expected) {
         var observed = context.computeOnClient(client -> sizes(client));
-        if (!observed.matches(requested))
-            throw new AssertionError("PIP size drift: wanted " + requested + "; got " + observed);
+        if (!observed.equals(expected))
+            throw new AssertionError("PIP size drift: wanted " + expected + "; got " + observed);
     }
 
     private static void profile(ClientGameTestContext context, String mode, Extent requested) {
         int width = requested.width(), height = requested.height();
-        configureExtent(context, requested);
+        var chosen = configureExtent(context, requested);
         var begin = context.computeOnClient(client -> {
             PipPerfCounters.reset();
             var start = new Start(System.nanoTime(), PreviewSession.frameCount(), PreviewSession.firstVisibleFallbackFrames());
@@ -202,14 +200,14 @@ public final class PipBranchTest implements FabricClientGameTest {
                 times[1] = System.nanoTime();
             return times[0] != 0 && (!branching || times[1] != 0);
         }, 390);
-        requireExtent(context, requested);
+        requireExtent(context, chosen);
         var log = LoggerFactory.getLogger("client_side_portals_test");
         context.runOnClient(client -> {
             var lookup = PipPerfCounters.lookupReady();
             if (lookup == 0 || lookup > times[0]) throw new AssertionError("Missing cache-lookup completion marker");
-            log.info("PIP warmup mode={} size={}x{} workers={} request->root-observed={}ms "
+            log.info("PIP warmup mode={} render={}x{} drawable={} workers={} request->root-observed={}ms "
                             + "cache-ready->root-observed={}ms request->all-branches-observed={} root-first-fallback-frames={} stats={}",
-                    mode, width, height, Runtime.getRuntime().availableProcessors(), millis(times[0] - begin.wall()),
+                    mode, width, height, chosen.drawable(), Runtime.getRuntime().availableProcessors(), millis(times[0] - begin.wall()),
                     millis(times[0] - lookup), branching ? millis(times[1] - begin.wall()) + "ms" : "n/a",
                     PreviewSession.firstVisibleFallbackFrames() - begin.fallback(), PipPerfCounters.sample());
         });
@@ -223,21 +221,21 @@ public final class PipBranchTest implements FabricClientGameTest {
                 throw new AssertionError("PIP recorded coverage without valid branch pixels");
         }
         context.waitTicks(30);
-        requireExtent(context, requested);
+        requireExtent(context, chosen);
         var drawStart = context.computeOnClient(client -> {
             PipPerfCounters.reset();
             PreviewTiming.startOrRead();
             return new long[]{PreviewSession.frameCount(), PreviewSession.pipDrawCount()};
         });
         String pacing = FramePacing.measure(context);
-        requireExtent(context, requested);
+        requireExtent(context, chosen);
         context.runOnClient(client -> {
             var samples = PipPerfCounters.sample();
             long rootDraw = PreviewSession.frameCount() - drawStart[0];
             if (rootDraw == 0) throw new AssertionError("No visible root during steady-state sampling");
-            log.info("PIP steady mode={} pixels={}x{} workers={} rootSubmissions={} branchRepaints={} "
+            log.info("PIP steady mode={} render={}x{} drawable={} workers={} rootSubmissions={} branchRepaints={} "
                             + "wall-clock={} GPU-timer=n/a stats={} CPU-timing={}",
-                    mode, width, height, Runtime.getRuntime().availableProcessors(), rootDraw,
+                    mode, width, height, chosen.drawable(), Runtime.getRuntime().availableProcessors(), rootDraw,
                     PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead());
         });
     }
