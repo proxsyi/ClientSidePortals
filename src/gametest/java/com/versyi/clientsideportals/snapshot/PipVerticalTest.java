@@ -74,7 +74,15 @@ public final class PipVerticalTest implements FabricClientGameTest {
                     client.gameRenderer.mainRenderTarget().width, client.gameRenderer.mainRenderTarget().height});
             long loaded = context.computeOnClient(client -> PreviewSession.pipIndexedLinkCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
-            context.waitFor(client -> PreviewSession.pipLastDraw().size() >= 4, 360);
+            try {
+                context.waitFor(client -> PreviewSession.isPreparedFor(client.level, OUTSIDE), 180);
+                context.waitFor(client -> PreviewSession.pipLastDraw().size() >= 4, 360);
+            } catch (AssertionError timeout) {
+                throw new AssertionError(context.computeOnClient(client -> "eye=" + client.player.getEyePosition()
+                        + ", yaw/pitch=" + client.player.getYRot() + "/" + client.player.getXRot()
+                        + ", active=" + PreviewSession.isActiveFor(client.level, OUTSIDE)
+                        + ", visible=" + PreviewSession.pipStageSummary()), timeout);
+            }
             var extents = context.computeOnClient(client -> PreviewSession.pipLastDraw());
             if (extents.size() != 4 || extents.get(0).width() != size[0] || extents.get(0).height() != size[1]
                     || extents.get(1).width() != size[0] || extents.get(1).height() != size[1]
@@ -106,6 +114,7 @@ public final class PipVerticalTest implements FabricClientGameTest {
             if (Arrays.stream(returning).anyMatch(pixels -> pixels < 20)
                     || context.computeOnClient(client -> PreviewSession.pipIndexedLinkCount()) != loaded + 3)
                 throw new AssertionError("Returning view lost pixels or reopened its links: " + Arrays.toString(returning));
+            assertForeground(context, server);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP four actual aperture levels (red/blue/yellow/lime) pixels={}, target extents={}, returned pixels={}, exactly three indexed links",
                     Arrays.toString(counts), extents, Arrays.toString(returning));
@@ -155,6 +164,29 @@ public final class PipVerticalTest implements FabricClientGameTest {
     private static PortalOpening nether(int x, int z, int width) { return opening("minecraft:the_nether", x, z, width); }
     private static PortalOpening opening(String dimension, int x, int z, int width) {
         return new PortalOpening(dimension, new BlockPos(x, 145, z), Direction.Axis.X, width, 14);
+    }
+
+    private static void assertForeground(ClientGameTestContext context, TestServerContext server) {
+        server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:snow_block");
+        context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 152, 0))
+                .is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK), 100);
+        context.waitTicks(8);
+        var center = new CompletableFuture<Integer>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                int opaqueHost = 0;
+                int x0 = image.getWidth() / 2, y0 = image.getHeight() / 2;
+                for (int y = y0 - 4; y <= y0 + 4; y++) for (int x = x0 - 4; x <= x0 + 4; x++) {
+                    int rgb = image.getPixel(x, y);
+                    int r = rgb >>> 16 & 255, g = rgb >>> 8 & 255, b = rgb & 255;
+                    if (r > 100 && Math.abs(r - g) < 15 && Math.abs(g - b) < 15) opaqueHost++;
+                }
+                center.complete(opaqueHost);
+            } catch (RuntimeException failure) { center.completeExceptionally(failure); }
+        }));
+        context.waitFor(client -> center.isDone(), 100);
+        if (center.join() < 75) throw new AssertionError("Deep PIP pixels covered opaque nearer host terrain: " + center.join());
+        server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:air");
     }
 
     private static int[] colors(ClientGameTestContext context) {
