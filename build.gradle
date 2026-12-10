@@ -217,6 +217,9 @@ def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFi
 if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
     throw new GradleException('Select the nested handoff fixture before choosing its End route.')
 def pipEndCrossingFixtureOnly = providers.gradleProperty('portalPipEndCrossingFixtureOnly').isPresent()
+def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPresent()
+if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
+    throw new GradleException('Select the stock End crossing fixture to test PIP sharpening.')
 def pipLoopFixtureOnly = providers.gradleProperty('portalPipLoopFixtureOnly').isPresent()
 def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent()
 def pipMixedFixtureOnly = providers.gradleProperty('portalPipMixedFixtureOnly').isPresent()
@@ -320,6 +323,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipLoop', 'true'
     if (pipEndCrossingFixtureOnly)
         systemProperty 'clientSidePortals.testPipEndRoot', 'true'
+    if (pipSharpenFixture)
+        systemProperty 'clientSidePortals.testPipSharpen', 'true'
     if (timedArrivalFixtureOnly)
         systemProperty 'clientSidePortals.testTimedArrivalOnly', 'true'
     if (fixtureProcessors.isPresent()) {

@@ -60,6 +60,7 @@ final class PreviewSession {
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
     private static final boolean PIP_MIXED_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipMixed");
+    private static final boolean PIP_SHARPEN_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipSharpen");
     private static final boolean PIP_END_ROOT_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipEndRoot")
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
     private static final boolean PIP_BRANCH_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipBranches") || PIP_END_ROOT_FIXTURE;
@@ -98,6 +99,16 @@ final class PreviewSession {
     private static NestedHandoff nestedHandoff;
     private static PipHeldGraph heldPip;
     private static long pipHeldFrames, pipLiveFrames;
+    private static long pipSharpenStaged, pipSharpenSwaps, pipSharpenOldRetired;
+    private static List<PipIdentity> pipRenderedCrossingWitness = List.of();
+    static List<PipIdentity> pipRenderedCrossingWitness() { return pipRenderedCrossingWitness; }
+    private static int pipSharpenReadyBudget;
+    private static final Set<RenderTarget> trackedPipRetirement =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    static void pipSharpenReadyBudget(int budget) { pipSharpenReadyBudget = budget; }
+    static long pipSharpenStaged() { return pipSharpenStaged; }
+    static long pipSharpenSwaps() { return pipSharpenSwaps; }
+    static long pipSharpenOldRetired() { return pipSharpenOldRetired; }
     private static RenderTarget pipLastHeldTarget;
     static long pipHeldFrames() { return pipHeldFrames; }
     static long pipLiveFrames() { return pipLiveFrames; }
@@ -507,7 +518,10 @@ final class PreviewSession {
                     child.heldOutput = null;
                     if (!child.closed && child.liveLevel == null) closeHandoff(child);
                 }
-                if (graph != null && graph.live == null) graph.close();
+                if (graph != null) {
+                    if (graph.live == null) graph.close();
+                    else graph.revealed = true;
+                }
                 current.arrivalReferences--;
                 retireIfUnused(current);
             }
@@ -1105,7 +1119,23 @@ final class PreviewSession {
     private record PipRevision(SnapshotRegion region, Object models, boolean ambient, int biomeBlend, boolean leaves) {}
     private record PipLanding(String dimension, Vec3 position, Object child) {}
     private record PipPresented(PortalCacheScope scope, EndPortalPatch source, PipRevision revision, long age,
-            PipBorrow root, List<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>> resources) {}
+            PipBorrow root, List<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>> resources,
+            List<PipSharpenNode> topology) {}
+
+    private record PipSharpenNode(PipEdge key, NestedPortalView.Geometry geometry,
+                                  List<PreviewTarget.Layer> layers, List<PipBorrow> children) {}
+
+    private static final class PipSharpener {
+        final int width, height;
+        final java.util.Map<PipEdge, PortalPixelPolicy.Target> size;
+        final java.util.Map<PipEdge, PortalCrossingResources.Resource<RenderTarget>> ready = new java.util.LinkedHashMap<>();
+
+        PipSharpener(int width, int height, java.util.Map<PipEdge, PortalPixelPolicy.Target> size) {
+            this.width = width;
+            this.height = height;
+            this.size = java.util.Map.copyOf(size);
+        }
+    }
 
     private static final class PipHeldGraph implements AutoCloseable {
         final PortalLease.Identity<PortalCacheScope, Object, PipRevision> identity;
@@ -1115,7 +1145,12 @@ final class PreviewSession {
         final NestedPortalView.Geometry publishedGeometry;
         final Vec3 publishedEye;
         final ClientLevel expectedLevel;
+        final List<PipSharpenNode> topology;
+        final java.util.Map<PipEdge, PortalCrossingResources.Resource<RenderTarget>> textures = new java.util.LinkedHashMap<>();
+        long publication;
+        PipSharpener sharpener;
         ClientLevel live;
+        boolean revealed;
         boolean closed;
         boolean heldVisible;
         long liveFrame = -1;
@@ -1123,7 +1158,7 @@ final class PreviewSession {
         PipHeldGraph(PortalLease.Identity<PortalCacheScope, Object, PipRevision> identity,
                 PortalCrossingResources<PortalCacheScope, Object, PipRevision, PipEdge, Active, RenderTarget> assets,
                 CachedPortalRoute.PreparedNested first, PipEdge firstEdge, NestedPortalView.Geometry publishedGeometry,
-                Vec3 publishedEye, ClientLevel expectedLevel) {
+                Vec3 publishedEye, ClientLevel expectedLevel, PipPresented submitted) {
             this.identity = identity;
             this.assets = assets;
             this.first = first;
@@ -1131,6 +1166,9 @@ final class PreviewSession {
             this.publishedGeometry = publishedGeometry;
             this.publishedEye = publishedEye;
             this.expectedLevel = expectedLevel;
+            this.topology = submitted.topology;
+            this.publication = submitted.age;
+            for (var resource : submitted.resources) textures.put(resource.view(), resource.target());
         }
 
         boolean current(Minecraft client) {
@@ -1185,6 +1223,97 @@ final class PreviewSession {
             }
         }
 
+        private void sharpen(Minecraft client, RenderTarget host) {
+            if (!PIP_SHARPEN_FIXTURE || !revealed || closed || live != client.level || !current(client)) return;
+            if (sharpener == null) {
+                int role = Math.max(host.width, host.height);
+                var requested = new java.util.LinkedHashMap<PipEdge, PortalPixelPolicy.Target>();
+                for (var node : topology) {
+                    var old = textures.get(node.key).value();
+                    int longest = Math.max(old.width, old.height);
+                    if (role < longest * 1.15) continue; // no allocation for a mere aspect or tiny density change
+                    double density = role / (double) longest;
+                    requested.put(node.key, new PortalPixelPolicy.Target(Math.max(1, (int) Math.round(old.width * density)),
+                            Math.max(1, (int) Math.round(old.height * density))));
+                }
+                if (requested.isEmpty()) return;
+                // All admitted nodes preserve aspect. For this branch the first
+                // child and grandchild gain a native host density together.
+                long pixels = requested.values().stream().mapToLong(PortalPixelPolicy.Target::pixels).sum();
+                if (pixels > 4L * host.width * host.height) return;
+                sharpener = new PipSharpener(host.width, host.height, requested);
+            }
+            var build = sharpener;
+            if (buildHostChanged(build, host)) { clearStaging(); return; }
+            if (build.ready.size() >= pipSharpenReadyBudget) return;
+            var candidate = topology.stream().filter(node -> build.size.containsKey(node.key)
+                    && !build.ready.containsKey(node.key)).findFirst().orElse(null);
+            if (candidate == null) return;
+            try (var pins = assets.borrow(true).orElse(null)) {
+                if (pins == null) { clearStaging(); return; }
+                var borrowed = pins.draws().stream().filter(draw -> draw.view() == candidate.key).findFirst().orElse(null);
+                if (borrowed == null) { clearStaging(); return; }
+                var scene = borrowed.scene();
+                var size = build.size.get(candidate.key);
+                var offscreen = new PreviewTarget(size.width(), size.height(), scene.lighting);
+                var owner = new PortalCrossingResources.Resource<RenderTarget>(offscreen.target(), RenderSystem::queueFencedTask, () -> {
+                    if (trackedPipRetirement.remove(offscreen.target())) pipSharpenOldRetired++;
+                    offscreen.close();
+                });
+                try {
+                    var encoder = RenderSystem.getDevice().createCommandEncoder();
+                    var previous = scene.target;
+                    scene.target = offscreen;
+                    scene.terrainCache.invalidate();
+                    try {
+                        var geometry = candidate.geometry;
+                        boolean stable = geometry.aperture() != null;
+                        scene.terrain(client, encoder, candidate.layers, geometry.target(), geometry.exit(), geometry.eye(),
+                                stable ? geometry.target() : geometry.source(), stable ? List.of() : geometry.points(), geometry.textCamera());
+                        for (var child : candidate.children) {
+                            var view = build.ready.getOrDefault(child.source, textures.get(child.source));
+                            if (view == null || build.size.containsKey(child.source) && !build.ready.containsKey(child.source))
+                                throw new IllegalStateException("A related replacement was not submitted child-first");
+                            child.draw(encoder, offscreen.target(), view.value());
+                        }
+                        encoder.submit();
+                    } finally {
+                        scene.target = previous;
+                        scene.terrainCache.invalidate();
+                    }
+                    build.ready.put(candidate.key, owner);
+                    pipSharpenStaged++;
+                } catch (RuntimeException failed) {
+                    owner.retire();
+                    clearStaging();
+                    return; // previous held texture remains the only publication
+                }
+                if (build.size.size() == build.ready.size()) {
+                    long next = Math.max(publication + 1, worldFrames);
+                    if (assets.sharpen(identity, next, build.ready)) {
+                        publication = next;
+                        for (var replacement : build.ready.entrySet()) {
+                            var old = textures.put(replacement.getKey(), replacement.getValue());
+                            trackedPipRetirement.add(old.value());
+                            old.retire();
+                        }
+                        pipSharpenSwaps++;
+                    }
+                    clearStaging();
+                }
+            }
+        }
+
+        private static boolean buildHostChanged(PipSharpener build, RenderTarget host) {
+            return build.width != host.width || build.height != host.height;
+        }
+
+        private void clearStaging() {
+            if (sharpener == null) return;
+            sharpener.ready.values().forEach(PortalCrossingResources.Resource::retire);
+            sharpener = null;
+        }
+
         private static List<List<org.joml.Vector2fc>> publishedScreenTexels(NestedPortalView.Geometry now,
                 Matrix4f published, Vec3 delta) {
             // The held target has the End aperture's native aspect, not the
@@ -1210,7 +1339,9 @@ final class PreviewSession {
             if (heldPip == this) {
                 heldPip = null;
                 pipLastHeldTarget = null;
+                pipRenderedCrossingWitness = List.of();
             }
+            clearStaging();
             assets.close();
         }
     }
@@ -1234,7 +1365,7 @@ final class PreviewSession {
         if (pinned == null) return null;
         if (heldPip != null) heldPip.close();
         heldPip = new PipHeldGraph(identity, pinned, first, edge, submitted.root.aperture,
-                root.endTransform.landingEye(), destination);
+                root.endTransform.landingEye(), destination, submitted);
         return heldPip;
     }
 
@@ -1258,10 +1389,14 @@ final class PreviewSession {
                 encoder.submit();
                 hold.liveFrame = worldFrames;
                 pipLiveFrames++;
+                if (PIP_SHARPEN_FIXTURE) pipRenderedCrossingWitness = frame.draws().stream()
+                        .map(view -> pipIdentity(view.scene(), view.target())).toList();
             }
         } catch (RuntimeException failure) {
             hold.close();
+            return;
         }
+        if (hold.liveFrame == worldFrames) hold.sharpen(client, output);
     }
 
     private static boolean adoptedHandoff(ClientLevel level, Object opening) {
@@ -1983,7 +2118,11 @@ final class PreviewSession {
         void draw(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                   com.mojang.blaze3d.pipeline.RenderTarget host) {
             if (source.scene == null || source.scene.target == null) return;
-            var texture = source.scene.target.target();
+            draw(encoder, host, source.scene.target.target());
+        }
+
+        void draw(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                  RenderTarget host, RenderTarget texture) {
             if (texture == host) return; // Graph SCC filtering is the primary guard.
             DetachedPortalRenderer.compose(encoder, aperture.aperture() == null
                     ? PortalDrawRequest.screen(texture, host, aperture.source(), aperture.quads(), 0)
@@ -2014,14 +2153,17 @@ final class PreviewSession {
             var scope = PortalCacheScope.current(client);
             if (scope == null) return null;
             var actual = new ArrayList<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>>();
+            var topology = new ArrayList<PipSharpenNode>();
             for (var entry : sorted) {
                 var edge = entry.current.view.edge;
                 var scene = edge.scene;
                 if (scene == null || edge.sceneOwner == null || scene.pipTargetOwner == null || edge.published <= 0)
                     return null;
                 actual.add(new PortalCrossingResources.Presented<>(edge, edge.sceneOwner, scene.pipTargetOwner));
+                topology.add(new PipSharpenNode(edge, entry.current.view.geometry, entry.current.view.layers, entry.children));
             }
-            return new PipPresented(scope, root.endOpening, pipRevision(root), worldFrames, roots.getFirst(), List.copyOf(actual));
+            return new PipPresented(scope, root.endOpening, pipRevision(root), worldFrames, roots.getFirst(),
+                    List.copyOf(actual), List.copyOf(topology));
         }
 
 
@@ -2999,7 +3141,10 @@ final class PreviewSession {
             target = new PreviewTarget(w, h, lighting);
             if (pipManaged) {
                 PreviewTarget owned = target;
-                pipTargetOwner = new PortalCrossingResources.Resource<>(owned.target(), RenderSystem::queueFencedTask, owned::close);
+                pipTargetOwner = new PortalCrossingResources.Resource<>(owned.target(), RenderSystem::queueFencedTask, () -> {
+                    if (trackedPipRetirement.remove(owned.target())) pipSharpenOldRetired++;
+                    owned.close();
+                });
             }
             terrainCache.invalidate();
         }

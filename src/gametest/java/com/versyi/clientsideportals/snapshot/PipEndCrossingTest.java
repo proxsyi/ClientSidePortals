@@ -174,6 +174,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             context.waitFor(client -> PreviewSession.pipLiveFrames() > away, 90);
             if (!watch.beforeIdentity.equals(context.computeOnClient(client -> PreviewSession.pipCrossingWitness())))
                 throw new AssertionError("Returning to view rebuilt the child or deeper scene");
+            if (Boolean.getBoolean("clientSidePortals.testPipSharpen")) assertSharpen(context, watch);
             server.runCommand(OW + "setblock 65 86 7 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(new BlockPos(65, 86, 7)).isAir()
                     && PreviewSession.pipCrossingWitness().isEmpty(), 100);
@@ -185,14 +186,86 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
         }
     }
 
+    private static void assertSharpen(ClientGameTestContext context, Watch watch) {
+        var baseline = watch.beforeIdentity;
+        long built = context.computeOnClient(client -> PreviewSession.pipSharpenStaged());
+        long published = context.computeOnClient(client -> PreviewSession.pipSharpenSwaps());
+        long retired = context.computeOnClient(client -> PreviewSession.pipSharpenOldRetired());
+        int role = context.computeOnClient(client -> Math.max(client.gameRenderer.mainRenderTarget().width,
+                client.gameRenderer.mainRenderTarget().height));
+        for (var member : baseline) {
+            var target = (com.mojang.blaze3d.pipeline.RenderTarget) member.texture();
+            if (Math.max(target.width, target.height) >= role)
+                throw new AssertionError("Need a genuinely smaller End source target before the host-facing upgrade");
+        }
+        context.runOnClient(client -> { watch.qualityEnabled = true; PreviewSession.pipSharpenReadyBudget(1); });
+        context.waitFor(client -> PreviewSession.pipSharpenStaged() == built + 1, 80);
+        int delayStart = context.computeOnClient(client -> watch.quality.size());
+        context.waitFor(client -> watch.quality.size() >= delayStart + 4, 80);
+        var delayed = context.computeOnClient(client -> List.copyOf(watch.quality.subList(delayStart, delayStart + 4)));
+        for (var frame : delayed) {
+            context.waitFor(client -> frame.pixels.isDone(), 80);
+            if (!baseline.equals(frame.resources) || frame.pixels.join() < 20)
+                throw new AssertionError("A partial replacement escaped its delay; pixels=" + frame.pixels.join());
+        }
+        if (context.computeOnClient(client -> PreviewSession.pipSharpenSwaps()) != published
+                || context.computeOnClient(client -> PreviewSession.pipSharpenOldRetired()) != retired)
+            throw new AssertionError("An uncommitted replacement retired the previous publication");
+        int switchStart = context.computeOnClient(client -> watch.quality.size());
+        context.runOnClient(client -> PreviewSession.pipSharpenReadyBudget(Integer.MAX_VALUE));
+        context.waitFor(client -> PreviewSession.pipSharpenSwaps() == published + 1, 100);
+        context.waitFor(client -> watch.quality.stream().skip(switchStart)
+                .anyMatch(frame -> !baseline.equals(frame.resources)), 100);
+        context.waitFor(client -> PreviewSession.pipSharpenOldRetired() == retired + 2, 100);
+        var trace = context.computeOnClient(client -> {
+            watch.qualityEnabled = false;
+            return List.copyOf(watch.quality.subList(switchStart, watch.quality.size()));
+        });
+        boolean switched = false;
+        for (var frame : trace) {
+            context.waitFor(client -> frame.pixels.isDone(), 80);
+            if (frame.pixels.join() < 20) throw new AssertionError("A submitted upgrade frame went blank");
+            if (baseline.equals(frame.resources)) {
+                if (switched) throw new AssertionError("The publication regressed to old targets");
+                continue;
+            }
+            if (frame.resources.size() != baseline.size())
+                throw new AssertionError("Partial subtree publication");
+            switched = true;
+            for (int i = 0; i < baseline.size(); i++) {
+                var prior = baseline.get(i);
+                var next = frame.resources.get(i);
+                var target = (com.mojang.blaze3d.pipeline.RenderTarget) next.texture();
+                if (prior.texture() == next.texture() || prior.scene() != next.scene() || !prior.meshes().equals(next.meshes())
+                        || Math.max(target.width, target.height) != role)
+                    throw new AssertionError("Resize changed mesh/scene, used a partial lease, or did not hit exact host-role density");
+            }
+        }
+        if (!switched || context.computeOnClient(client -> PreviewSession.pipSharpenOldRetired()) != retired + 2)
+            throw new AssertionError("No atomic publish or incorrect obsolete target retirement count");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "PIP sharpen held four exact previous-resource frames during delayed preparation, then published both targets at role {} on one frame with identical native scene/meshes, old fenced retires=2, transition pixels={}",
+                role, trace.stream().map(item -> item.pixels.join()).toList());
+    }
+
+    private record QualityFrame(List<PreviewSession.PipIdentity> resources, CompletableFuture<Integer> pixels) {}
+
     private static final class Watch {
-        boolean armed, sawBefore, sawHeld, sawLive;
+        boolean armed, sawBefore, sawHeld, sawLive, qualityEnabled;
+        long lastQualityFrame;
+        final java.util.ArrayList<QualityFrame> quality = new java.util.ArrayList<>();
         final CompletableFuture<Integer> before = new CompletableFuture<>(),
                 held = new CompletableFuture<>(), live = new CompletableFuture<>();
         List<PreviewSession.PipIdentity> beforeIdentity = List.of(), heldIdentity = List.of(), liveIdentity = List.of();
 
         void observe(Minecraft client) {
             if (!armed || client.level == null) return;
+            if (qualityEnabled && PreviewSession.pipLiveFrames() != lastQualityFrame) {
+                lastQualityFrame = PreviewSession.pipLiveFrames();
+                var pixels = new CompletableFuture<Integer>();
+                quality.add(new QualityFrame(PreviewSession.pipRenderedCrossingWitness(), pixels));
+                capture(client.gameRenderer.mainRenderTarget(), pixels);
+            }
             if (!sawBefore && client.level.dimension().equals(Level.END) && PreviewSession.activeTarget() != null) {
                 var proof = PreviewSession.pipCrossingWitness();
                 if (proof.size() >= 2) {
