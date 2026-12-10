@@ -274,7 +274,7 @@ final class PreviewSession {
         }
     }
 
-    // The ordinary discovery ray validated this exact opening on this tick.
+    // Current physical discovery and scoped cache version were verified; transfer existing ownership.
     static void promoteDistant() {
         if (active != null || distant == null) return;
         active = distant;
@@ -428,6 +428,22 @@ final class PreviewSession {
         return active != null && active.level == level && portal.equals(active.viewer) && active.hasTerrain()
                 || adoptedHandoff(level, portal);
     }
+
+    /** Bounded diagnostics for an offscreen, immutable cached route only. */
+    static TurnCoverage nearbyTurnCoverage(ClientLevel level, PortalOpening portal) {
+        var session = active;
+        if (session == null || session.level != level || !portal.equals(session.viewer)
+                || session.plan == null || !session.nearbyStandingTurn || session.turnView == null) return null;
+        int needed = 0, missing = 0;
+        for (var section : session.plan.candidates) {
+            if (!session.turnView.includes(session.anchor, section, false)) continue;
+            needed++;
+            if (!session.resident.containsKey(section)) missing++;
+        }
+        return new TurnCoverage(needed, missing, session.pendingNative.size());
+    }
+
+    record TurnCoverage(int needed, int missing, int pending) {}
 
     static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
         return active != null && active.level == level && portal.equals(active.endOpening)
@@ -2350,6 +2366,7 @@ final class PreviewSession {
         long lastVisibleNs;
         Selection scanView;
         Selection turnView;
+        boolean nearbyStandingTurn;
         Vec3 turnEye;
         Vec3 scanEye;
         Vec3 lastSelectedEye;
@@ -2599,21 +2616,56 @@ final class PreviewSession {
         void predictTurn(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection) {
             if (plan == null || viewer == null) return;
             Vec3 fromCenter = sourceEye.subtract(NetherViewTransform.center(viewer));
-            if (fromCenter.lengthSqr() > 32 * 32
-                    || turnView != null && turnEye != null && sourceEye.distanceToSqr(turnEye) < 0.04) return;
+            if (fromCenter.lengthSqr() > 32 * 32) {
+                turnView = null;
+                nearbyStandingTurn = false;
+                return;
+            }
+            var straight = unequal() ? NetherViewTransform.nearStandingTurn(viewer, sourceEye) : null;
+            Vec3 futureEye = null;
+            if (unequal() && client.player != null && fromCenter.lengthSqr() <= MAX_DISTANCE * MAX_DISTANCE
+                    && client.options.getCameraType().isFirstPerson()) {
+                // Ahead of an actual axial approach, cover the likely wider standing
+                // view at the same horizontal/vertical position, not an upward center aim.
+                // Only known prepared geometry ever reaches this scheduler.
+                boolean normalZ = viewer.axis() == Direction.Axis.X;
+                double offset = normalZ ? fromCenter.z : fromCenter.x;
+                Vec3 motion = client.player.getDeltaMovement();
+                double normalMotion = normalZ ? motion.z : motion.x;
+                double sideMotion = normalZ ? motion.x : motion.z;
+                if (Math.abs(offset) > 2 && normalMotion * Math.signum(offset) < -.025
+                        && Math.abs(sideMotion) <= Math.abs(normalMotion) * .25) {
+                    double advance = Math.copySign(2, offset) - offset;
+                    var predictedEye = normalZ ? sourceEye.add(0, 0, advance) : sourceEye.add(advance, 0, 0);
+                    var predictedLook = NetherViewTransform.nearStandingTurn(viewer, predictedEye);
+                    if (predictedLook != null) {
+                        futureEye = predictedEye;
+                        straight = predictedLook;
+                    }
+                }
+            }
+            Vec3 forecastEye = futureEye == null ? sourceEye : futureEye;
+            if (turnView != null && turnEye != null && forecastEye.distanceToSqr(turnEye) < 0.04
+                    && nearbyStandingTurn == (straight != null)) return;
             // A distant aperture projects a small cone that is not useful for
             // the wide frustum we need when arriving near it. Predict a pose on
             // the same side and bearing, then apply the existing strict queue
             // and visibility budgets. Only real camera data ever reaches draw.
             double signed = viewer.axis() == Direction.Axis.X ? fromCenter.z : fromCenter.x;
-            if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
+            nearbyStandingTurn = straight != null;
+            if (nearbyStandingTurn) {
+                // Center-aim tilts/crops a wide close portal even when a standing turn
+                // looks straight through it. Predict that exact, near level frustum.
+                turnView = predictFacingOpening(client, forecastEye, projection,
+                        forecastEye.subtract(NetherViewTransform.center(viewer)), straight);
+            } else if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
                 var approaching = fromCenter.scale(6 / Math.abs(signed));
                 turnView = predictFacingOpening(client,
                         NetherViewTransform.center(viewer).add(approaching), projection, approaching);
             } else {
                 turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
             }
-            turnEye = sourceEye;
+            turnEye = forecastEye;
         }
 
         void predictOpposite(Minecraft client, Vec3 eye, org.joml.Matrix4fc projection, double signed) {
@@ -2633,11 +2685,15 @@ final class PreviewSession {
         }
 
         private Selection predictFacingOpening(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection, Vec3 fromCenter) {
+            return predictFacingOpening(client, sourceEye, projection, fromCenter, fromCenter.reverse().normalize());
+        }
+
+        private Selection predictFacingOpening(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection,
+                                               Vec3 fromCenter, Vec3 direction) {
             boolean normalZ = viewer.axis() == Direction.Axis.X;
             double signed = normalZ ? fromCenter.z : fromCenter.x;
             if (Math.abs(signed) < 0.3) return null; // avoid ambiguous side inside film
             double sign = Math.copySign(1, signed);
-            Vec3 direction = fromCenter.reverse().normalize();
             var source = new Matrix4f(projection).lookAt(0, 0, 0,
                     (float) direction.x, (float) direction.y, (float) direction.z, 0, 1, 0);
             var mapping = new NetherViewTransform(viewer, destination);
@@ -2745,15 +2801,20 @@ final class PreviewSession {
             if (pendingNative.size() >= inFlightLimit) return;
             // A confirmed arrival's predicted look-back is more useful than
             // optional margin jobs, but still never eligible for compositing.
-            var exact = turnView == null ? view : confirmedReturn && !establishedLive ? turnView : null;
+            // A nearby standing turn with exact cached geometry can use the already
+            // reserved top-level visible slots, but never grows the in-flight cap.
+            boolean urgentTurn = !nested && (nearbyStandingTurn || confirmedReturn && !establishedLive);
+            var exact = turnView == null ? view : urgentTurn ? turnView : null;
             var priority = turnView == null ? scanView : turnView;
             // The exact current aperture gets first use of freed buffers; speculative
             // scanning cannot force newly visible sections to wait behind a new batch.
             if (exact != null && (verifiedCoverageView != exact || !lastNativeComplete
                     || verifiedCoverageRevision != geometryRevision)) {
                 for (SectionPos section : plan.candidates) {
+                    if (turnView != null && nearbyStandingTurn) candidateChecks++;
                     if (resident.containsKey(section) || pendingNative.containsKey(section)
-                            || rejectedExact.contains(section) || !exact.includes(anchor, section, false)) continue;
+                            || (turnView != null ? rejectedNative : rejectedExact).contains(section)
+                            || !exact.includes(anchor, section, false)) continue;
                     var nativeJob = nativeMesher.submit(section);
                     if (nativeJob == null) return;
                     pendingNative.put(section, nativeJob);

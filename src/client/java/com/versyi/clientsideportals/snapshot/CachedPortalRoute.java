@@ -99,6 +99,7 @@ interface CachedPortalRoute<P> {
         void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent);
 
         default void prewarm(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {}
+        default CacheStamp diskStamp() { return null; }
         default void start(Minecraft client, ClientLevel level) {
             start(client, level, () -> client.level == level);
         }
@@ -161,12 +162,21 @@ interface CachedPortalRoute<P> {
                                              Codec<PalettedContainer<BlockState>> codec) throws IOException {
             Path file = NetherSnapshots.fileFor(directory, opening);
             if (!Files.isRegularFile(file)) return null;
-            return prepare(SnapshotRegion.read(file, opening, codec), opening);
+            var stamp = CacheStamp.read(file);
+            var region = SnapshotRegion.read(file, opening, codec);
+            if (!stamp.equals(CacheStamp.read(file))) return null;
+            return prepare(region, opening, stamp);
         }
 
         static Activation prepare(SnapshotRegion region, PortalOpening opening) {
+            return prepare(region, opening, null);
+        }
+
+        private static Activation prepare(SnapshotRegion region, PortalOpening opening, CacheStamp stamp) {
             var light = SnapshotBlockLight.rebuild(region);
             return new Activation() {
+                @Override public CacheStamp diskStamp() { return stamp; }
+
                 @Override
                 public void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {
                     if (stillCurrent.getAsBoolean()) PreviewSession.startNativeNether(client, level, opening, region, light);

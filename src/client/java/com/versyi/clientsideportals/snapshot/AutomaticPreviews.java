@@ -68,6 +68,18 @@ final class AutomaticPreviews {
     private static long tick;
     private static long retryTick;
     private static long generation;
+    private static DistantTicket distantTicket;
+
+    private record DistantTicket(PortalCacheScope scope, ClientLevel level, CachedPortalRoute.Sighting<?> route,
+                                 long generation, CachedPortalRoute.CacheStamp stamp,
+                                 CompletableFuture<Boolean> verified) {
+        DistantTicket checking(CompletableFuture<Boolean> check) {
+            return new DistantTicket(scope, level, route, generation, stamp, check);
+        }
+        boolean matches(PortalCacheScope current, ClientLevel world, CachedPortalRoute.Sighting<?> sighting, long epoch) {
+            return scope.equals(current) && level == world && route.equals(sighting) && generation == epoch;
+        }
+    }
 
     private AutomaticPreviews() {}
 
@@ -84,6 +96,7 @@ final class AutomaticPreviews {
         wantedLevel = null;
         generation++;
         retryTick = 0;
+        clearDistantTicket();
         PreviewSession.stopDistant();
     }
 
@@ -96,6 +109,7 @@ final class AutomaticPreviews {
             wantedLevel = null;
             fresh = null;
             DISTANT_WARMUP.clear();
+            clearDistantTicket();
             return;
         }
         if (fresh != null && (fresh.level() != level || !fresh.scope().equals(scope))) fresh = null;
@@ -109,14 +123,34 @@ final class AutomaticPreviews {
             retryTick = tick;
         }
         if (next == null || !PreviewSession.hasDistant(level, next.route.opening())) {
+            clearDistantTicket();
             PreviewSession.stopDistant();
-        } else if (next.kind == Discovery.DIRECT) {
-            PreviewSession.promoteDistant();
+        } else if (next.kind == Discovery.DISTANT) {
+            // Remembered but not independently rediscovered by loaded geometry.
+            clearVerificationOnly();
             return;
         } else {
-            // A remembered aperture stays offscreen until a normal sight ray
-            // hits it. The near fallback must not activate this buffered route.
-            return;
+            // NEAR is the same exact loaded opening (validated by the normal
+            // scan), not the remembered disk coordinate. Move its owners before
+            // the first facing render instead of waiting for the next sight tick.
+            // An obsolete file or world can never take over the active route.
+            var ticket = distantTicket;
+            if (ticket != null && ticket.matches(scope, level, next.route, generation)
+                    && ticket.stamp != null && ticket.stamp.identity() != null) {
+                if (ticket.verified == null) {
+                    distantTicket = ticket.checking(CompletableFuture.supplyAsync(ticket.stamp::current, WORKER));
+                    return;
+                }
+                if (!ticket.verified.isDone()) return;
+                if (ticket.verified.getNow(false)) {
+                    PreviewSession.promoteDistant();
+                    clearDistantTicket();
+                    return;
+                }
+            }
+            clearDistantTicket();
+            PreviewSession.stopDistant();
+            retryTick = tick; // stale preview is discarded; use the normal fresh scoped read
         }
         if (next == null || busy || tick < retryTick || next.route.active(level)
                 || (next.kind == Discovery.DISTANT && !PreviewSession.canStartDistant())
@@ -147,12 +181,29 @@ final class AutomaticPreviews {
             if (next.route.opening() instanceof PortalOpening opening) DISTANT_WARMUP.confirm(scope, opening);
             try {
                 var current = (java.util.function.BooleanSupplier) () -> enabled && generation == started && client.level == level;
-                if (next.kind == Discovery.DISTANT) prepared.prewarm(client, level, current);
-                else prepared.start(client, level, current);
+                if (next.kind == Discovery.DISTANT) {
+                    prepared.prewarm(client, level, current);
+                    if (PreviewSession.hasDistant(level, next.route.opening())) {
+                        distantTicket = new DistantTicket(scope, level, next.route, started, prepared.diskStamp(), null);
+                    }
+                } else prepared.start(client, level, current);
             } catch (RuntimeException e) {
                 LOGGER.warn("Could not activate the cached portal preview", e);
             }
         }));
+    }
+
+    private static void clearVerificationOnly() {
+        var ticket = distantTicket;
+        if (ticket != null && ticket.verified != null) {
+            ticket.verified.cancel(false);
+            distantTicket = ticket.checking(null);
+        }
+    }
+
+    private static void clearDistantTicket() {
+        clearVerificationOnly();
+        distantTicket = null;
     }
 
     record PreparedReturn(SnapshotRegion region, SnapshotBlockLight light, EarlyMeshes early) {}
