@@ -532,7 +532,10 @@ public final class PortalTransitions {
     private static final ThreadLocal<ReloadPacketTrace> RELOAD_PACKET = new ThreadLocal<>();
     private static long verifiedReloadTraces;
 
+    public static boolean hasArrivalReloadPacketTrace() { return RELOAD_PACKET.get() != null; }
+
     public static void traceClientRespawnBegin() {
+        com.versyi.clientsideportals.compat.IrisCompileDuplicateTrace.clear();
         var client = Minecraft.getInstance();
         if (!TRACE_ARRIVAL || !client.isSameThread()) return;
         RELOAD_PACKET.remove();
@@ -554,6 +557,7 @@ public final class PortalTransitions {
     }
 
     public static void traceClientRespawnEnd() {
+        com.versyi.clientsideportals.compat.IrisCompileDuplicateTrace.clear();
         var trace = RELOAD_PACKET.get();
         if (trace == null) return;
         trace.finished = System.nanoTime();

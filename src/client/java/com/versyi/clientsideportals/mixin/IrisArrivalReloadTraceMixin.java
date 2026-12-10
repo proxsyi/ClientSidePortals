@@ -1,11 +1,13 @@
 package com.versyi.clientsideportals.mixin;
 
+import com.versyi.clientsideportals.compat.IrisCompileDuplicateTrace;
 import com.versyi.clientsideportals.transition.PortalTransitions;
 import com.versyi.clientsideportals.transition.PortalTransitions.ReloadStage;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -19,8 +21,14 @@ abstract class IrisArrivalReloadTraceMixin {
     private void csp$afterDestroy(CallbackInfo ci) { PortalTransitions.traceReloadStage(ReloadStage.IRIS_DESTROY, false); }
 
     @Inject(method = "preparePipeline", at = @At("HEAD"))
-    private void csp$beforePrepare(CallbackInfoReturnable<?> cir) { PortalTransitions.traceReloadStage(ReloadStage.IRIS_PREPARE, true); }
+    private void csp$beforePrepare(@Coerce Object dimension, CallbackInfoReturnable<?> cir) {
+        PortalTransitions.traceReloadStage(ReloadStage.IRIS_PREPARE, true);
+        if (PortalTransitions.hasArrivalReloadPacketTrace()) IrisCompileDuplicateTrace.beginScope(dimension);
+    }
 
     @Inject(method = "preparePipeline", at = @At("RETURN"))
-    private void csp$afterPrepare(CallbackInfoReturnable<?> cir) { PortalTransitions.traceReloadStage(ReloadStage.IRIS_PREPARE, false); }
+    private void csp$afterPrepare(CallbackInfoReturnable<?> cir) {
+        IrisCompileDuplicateTrace.endScope();
+        PortalTransitions.traceReloadStage(ReloadStage.IRIS_PREPARE, false);
+    }
 }

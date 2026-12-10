@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.transition.PortalTransitions;
+import com.versyi.clientsideportals.compat.IrisCompileDuplicateTrace;
 import com.versyi.clientsideportals.transition.ArrivalBlendCheck;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -31,6 +32,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
         ArrivalBlendCheck.verify();
         var verifiedTraces = context.computeOnClient(client -> PortalTransitions.verifiedArrivalReloadTraceCount());
+        long overworldCompileReports = context.computeOnClient(client -> IrisCompileDuplicateTrace.overworldReports());
+        long netherCompileReports = context.computeOnClient(client -> IrisCompileDuplicateTrace.netherReports());
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
@@ -40,6 +43,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             runFixture(context, false, true, true, false);
             if (Boolean.getBoolean("clientSidePortals.traceArrivalTiming"))
                 runFixture(context, false, true, true, true);
+            if (IrisCompileDuplicateTrace.enabled()
+                    && (context.computeOnClient(client -> IrisCompileDuplicateTrace.overworldReports()) <= overworldCompileReports
+                    || context.computeOnClient(client -> IrisCompileDuplicateTrace.netherReports()) <= netherCompileReports))
+                throw new AssertionError("Expected complete Iris compile counters for each Nether route direction");
             if (Boolean.getBoolean("clientSidePortals.traceArrivalReload")
                     && context.computeOnClient(client -> PortalTransitions.verifiedArrivalReloadTraceCount()) < verifiedTraces + 4)
                 throw new AssertionError("Pinned shader reload trace missing nonzero setLevel, Iris prepare, or actual GL link spans");

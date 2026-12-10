@@ -11,6 +11,8 @@ import java.util.Set;
 public final class IrisArrivalMixinGate implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith("ShaderCompileArrivalReloadTraceMixin"))
+            return IrisCompileDuplicateTrace.enabled() && pinnedDevelopment();
         if (mixinClassName.endsWith("ArrivalReloadTraceMixin"))
             return Boolean.getBoolean("clientSidePortals.traceArrivalReload") && pinnedDevelopment();
         return arrivalEnabled();
