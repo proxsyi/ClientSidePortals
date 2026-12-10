@@ -133,6 +133,16 @@ public final class SnapshotCheck {
         var vertical = TextCameraAngles.fromBasis(new net.minecraft.world.phys.Vec3(0, -1, 0), right);
         require(Math.abs(vertical.yaw() + 73) < 0.02 && vertical.pitch() == 90,
                 "vertical portal view keeps the camera yaw from its right vector");
+        var center = net.minecraft.world.phys.Vec3.ZERO;
+        var observed = new SnapshotRegion.EndArrival(null, center, -73f, 64.5f);
+        var end = new EndViewTransform(center, observed);
+        var hostEye = center.add(3, 4, -2);
+        var centerAim = TextCameraAngles.fromBasis(center.subtract(hostEye),
+                net.minecraft.world.phys.Vec3.directionFromRotation(0, 90));
+        var endText = EndViewTransform.textCamera(end.sourceToArrival(hostEye), centerAim.yaw(), centerAim.pitch());
+        require(Math.abs(endText.yaw() - observed.yaw()) < 0.02
+                && Math.abs(endText.pitch() - observed.pitch()) < 0.02,
+                "End text follows the observed landing direction through an off-axis opening");
     }
 
     public static void main(String[] args) throws Exception {
