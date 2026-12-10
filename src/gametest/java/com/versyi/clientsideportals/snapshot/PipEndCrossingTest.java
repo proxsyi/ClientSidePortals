@@ -175,10 +175,14 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 visual.assertSource(context);
                 context.runOnClient(client -> visual.armArrival());
             }
+            long priorMetadata = context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts());
             cooldown(server);
             server.runCommand(END + "tp @a 103.5 90 1.26 0 8");
             if (control.equals("changed-spawn") || control.equals("deep-cache-replaced")) {
                 verifyRejectedCrossing(context, control, watch);
+                if (control.equals("deep-cache-replaced")) verifyMetadataGate(context, priorMetadata, false);
+                else if (context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts()) != priorMetadata)
+                    throw new AssertionError("Wrong native landing must fail before metadata validation");
                 return;
             }
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && watch.held.isDone(), 360);
@@ -207,6 +211,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             server.runCommand(OW + "setblock 65 86 7 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(new BlockPos(65, 86, 7)).isAir()
                     && PreviewSession.pipCrossingWitness().isEmpty(), 100);
+            verifyMetadataGate(context, priorMetadata, true);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Stock End nested hold/live deep-green pixels {}/{}/{}; {} identical scene/mesh/target sets, no offscreen paint, exact mismatch retired",
                     watch.before.join(), watch.held.join(), watch.live.join(), watch.beforeIdentity.size());
@@ -261,6 +266,18 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             throw new AssertionError("Rejected PIP crossing " + control + " kept a stale subtree: held/live/pinned " + result);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Native End return completed normally for {} without stale PIP held/live/pinned resources", control);
+    }
+
+    private static void verifyMetadataGate(ClientGameTestContext context, long before, boolean accepted) {
+        if (context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts()) != before + 1)
+            throw new AssertionError("One authoritative metadata validation expected per actual crossing");
+        var result = context.computeOnClient(client -> PreviewSession.pipLastRetainFiles());
+        if (result == null || result.accepted() != accepted
+                || (accepted ? result.checks() != 2 : result.checks() < 1 || result.checks() > 2))
+            throw new AssertionError("Wrong exact PIP retain file result: " + result);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "One authoritative subtree metadata pass: accepted={}, route stats={}, time={} µs, no draw/tick rechecks",
+                result.accepted(), result.checks(), result.elapsedNanos() / 1_000);
     }
 
     private static void assertSharpen(ClientGameTestContext context, Watch watch) {
