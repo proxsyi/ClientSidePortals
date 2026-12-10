@@ -91,6 +91,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 // Match the loaded column count seen in the player's eight-chunk configuration.
                 // This wait is outside the portal, before staging or crossing; it never pads look-back.
                 context.waitFor(c -> c.player != null && loadedFixtureColumns(c) >= 260, 200);
+                // The test harness starts its client with a five-chunk advertised cap;
+                // only lift it after proving the real eight-chunk columns arrived.
+                context.runOnClient(c -> c.options.setServerRenderDistance(8));
             }
             long entered = context.computeOnClient(client -> NetherSnapshots.usedEntrySnapshots());
             server.runCommand("tp @a 39.5 81 4.5 180 0");
@@ -102,6 +105,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             if (RESIDENCY) {
                 if (context.computeOnClient(c -> NetherSnapshots.usedEntrySnapshots()) <= entered)
                     throw new AssertionError("Timed entry did not reuse the contact snapshot");
+                int captured = context.computeOnClient(c -> NetherSnapshots.lastEntrySnapshotColumns());
+                if (captured < 260)
+                    throw new AssertionError("Entry snapshot only captured " + captured + " columns at QA distance");
                 verifyResidency(context, server);
                 return;
             }

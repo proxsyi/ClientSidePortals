@@ -65,6 +65,9 @@ public final class NetherSnapshots {
     private static ApproachLight approach;
     private static PortalEntry entry;
     private static long usedEntrySnapshots;
+    private static int lastEntrySnapshotColumns;
+
+    static int lastEntrySnapshotColumns() { return lastEntrySnapshotColumns; }
 
     static long usedEntrySnapshots() { return usedEntrySnapshots; }
 
@@ -110,6 +113,7 @@ public final class NetherSnapshots {
                     && !entered.prepared().isCompletedExceptionally()) {
                 pending = new Pending(scope, next, entered.opening(), entered.data(), entered.prepared(), 80);
                 ++usedEntrySnapshots;
+                lastEntrySnapshotColumns = entered.data().columns().size();
                 LOGGER.info("Reused snapshot from portal contact ({} loaded chunks, {} sections)",
                         entered.data().columns().size(), entered.data().sections().size());
                 return;
