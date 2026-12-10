@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.transition.PortalTransitions;
+
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Screenshot;
@@ -28,10 +30,14 @@ import java.util.concurrent.CompletableFuture;
 
 @SuppressWarnings("UnstableApiUsage")
 public final class EndRouteTest implements FabricClientGameTest {
+    private static final String HOLD_ARRIVAL = "clientSidePortals.testHoldCreativeArrivalScene";
+    private static final String END_EXECUTE = "execute in minecraft:the_end run ";
+
     @Override
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
+        boolean heldArrival = Boolean.getBoolean("clientSidePortals.testEndHeldArrival");
         int oldDistance = context.computeOnClient(client -> client.options.renderDistance().get());
         boolean oldBob = context.computeOnClient(client -> client.options.bobView().get());
         context.runOnClient(client -> {
@@ -74,10 +80,13 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("fill 6 81 8 10 86 11 minecraft:air");
             server.runCommand("fill 6 80 12 10 86 12 minecraft:cyan_concrete");
             long initialCaptures = EndSnapshotCapture.completedCount();
+            long coldCommits = PortalTransitions.endSnapshotCommitCount();
             var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(4, 80, 4)).orElseThrow());
             server.runCommand("tp @a 4.5 80 4.5 0 -20");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
             context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
+            if (heldArrival && PortalTransitions.endSnapshotCommitCount() != coldCommits)
+                throw new AssertionError("An unvisited End entrance retained an invented destination");
             var endRoute = assertRoute(dir, entrance, "minecraft:the_end", 9);
             assertArrivalAim(entrance, endRoute);
             if (endRoute.facingRule() == null || endRoute.facingRule().yawOffset() != null
@@ -124,10 +133,14 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5");
             context.waitFor(client -> client.gui.screen() instanceof WinScreen
                     || client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
+            if (heldArrival && !context.computeOnClient(client -> client.gui.screen() instanceof WinScreen))
+                throw new AssertionError("The first native End exit credits were bypassed");
             context.runOnClient(client -> {
                 if (client.gui.screen() instanceof WinScreen credits) credits.onClose();
             });
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
+            if (heldArrival && PortalTransitions.endSnapshotCommitCount() != coldCommits)
+                throw new AssertionError("The first credits exit should not use an unwitnessed arrival lease");
             context.waitFor(client -> EndSnapshotCapture.completedCount() > previous, 400);
             var returnRoute = assertRoute(dir, exit, "minecraft:overworld", 8);
             assertArrivalAim(exit, returnRoute);
@@ -176,7 +189,8 @@ public final class EndRouteTest implements FabricClientGameTest {
             requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, -55, 2);
             PortalShowcaseCapture.still(context, "end-entrance-fixed-offcenter-landmark");
             var predictedEnd = endRoute.facing(180, 15, false);
-            server.runCommand("tp @a 4.5 80 4.5 180 15");
+            crossWithOptionalHold(context, () -> server.runCommand("tp @a 4.5 80 4.5 180 15"),
+                    Level.END, 0, heldArrival);
             compareLiveLanding(context, Level.END, endRoute, predictedEnd, 0);
             PortalShowcaseCapture.still(context, "end-entrance-real-current-pitch");
             server.runCommand("execute in minecraft:overworld run tp @a 4.5 89 4.5 0 90");
@@ -257,16 +271,65 @@ public final class EndRouteTest implements FabricClientGameTest {
             requireCenterMarker(context, server, "execute in minecraft:the_end run ",
                     103.5, 90.76, 1.50, 92, 50, 0, 1);
             var predictedReturn = returnRoute.facing(115, 42, false);
-            server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5 115 42");
+            crossWithOptionalHold(context, () -> server.runCommand(END_EXECUTE + "tp @a 102.5 90 1.5 115 42"),
+                    Level.OVERWORLD, 1, heldArrival);
             compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
             PortalShowcaseCapture.still(context, "end-return-real-absolute-spawn");
+            if (heldArrival) {
+                server.runCommand("fill 16 79 6 22 79 12 minecraft:stone");
+                server.runCommand("spawnpoint @a 19 80 9 27 0");
+                server.runCommand(END_EXECUTE + "tp @a 103.5 94 1.5 0 90");
+                context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END)
+                        && PreviewSession.isActiveFor(client.level, exit) && PreviewSession.remainingEndCoverage() == 0, 460);
+                server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+                long commits = PortalTransitions.endSnapshotCommitCount(), drawn = PortalTransitions.endSnapshotFrameCount();
+                server.runCommand(END_EXECUTE + "tp @a 103.5 90 1.5 115 42");
+                context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
+                        && client.player.position().distanceToSqr(19.5, 80.1, 9.5) < 0.12, 420);
+                context.waitTicks(8);
+                if (PortalTransitions.endSnapshotCommitCount() != commits || PortalTransitions.endSnapshotFrameCount() != drawn)
+                    throw new AssertionError("A changed native respawn held the old End destination");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Changed native End respawn used vanilla with zero stale held frames");
+            }
         } finally {
+            System.clearProperty(HOLD_ARRIVAL);
             context.runOnClient(client -> {
                 client.options.renderDistance().set(oldDistance);
                 client.options.bobView().set(oldBob);
                 client.gui.hud.toggle();
             });
         }
+    }
+
+    private static void crossWithOptionalHold(ClientGameTestContext context, Runnable cross,
+            net.minecraft.resources.ResourceKey<Level> destination, int marker, boolean hold) {
+        if (!hold) {
+            cross.run();
+            return;
+        }
+        long commits = PortalTransitions.endSnapshotCommitCount();
+        long frames = PortalTransitions.endSnapshotFrameCount(), blends = PortalTransitions.endSnapshotBlendCount();
+        long peels = PortalTransitions.survivalPixelFadeFrameCount(), finishes = PortalTransitions.completedCount();
+        try {
+            System.setProperty(HOLD_ARRIVAL, "true");
+            cross.run();
+            context.waitFor(client -> client.level.dimension().equals(destination)
+                    && PortalTransitions.endSnapshotCommitCount() == commits + 1
+                    && PortalTransitions.endSnapshotFrameCount() >= frames + 3, 240);
+            assertMarker(sampleCenter(context), marker, "native End destination while the live renderer is held");
+            PortalShowcaseCapture.still(context, "held-end-" + destination.identifier().getPath());
+            if (PortalTransitions.endSnapshotBlendCount() != blends)
+                throw new AssertionError("End destination exposed live terrain before readiness released");
+        } finally {
+            System.clearProperty(HOLD_ARRIVAL);
+        }
+        context.waitFor(client -> PortalTransitions.endSnapshotBlendCount() > blends && PortalTransitions.completedCount() > finishes, 220);
+        if (PortalTransitions.survivalPixelFadeFrameCount() != peels)
+            throw new AssertionError("Instant End crossing picked up the timed Nether peel");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Native End crossing to {} retained {} destination frames and blended live with no timed peel",
+                destination.identifier(), PortalTransitions.endSnapshotFrameCount() - frames);
     }
 
     private static void requireCenterMarker(ClientGameTestContext context,

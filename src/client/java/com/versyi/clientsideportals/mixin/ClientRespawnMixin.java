@@ -100,7 +100,7 @@ abstract class ClientRespawnMixin {
         if (NetherSnapshots.isNetherPair(client.level, destination)) {
             var commit = LocalPortalCommit.take(client, client.level, destination);
             var predicted = PreviewMeshProbe.predictedNetherLanding(client);
-            if (commit != null) {
+            if (commit != null && commit.kind() == LocalPortalCommit.Kind.NETHER) {
                 var authoritative = commit.landing();
                 boolean sameLink = predicted != null && predicted.position().distanceToSqr(authoritative.position()) <= 2.25
                         && Math.abs(Mth.wrapDegrees(predicted.yaw() - authoritative.yaw())) <= 35
@@ -116,6 +116,14 @@ abstract class ClientRespawnMixin {
                     PortalTransitions.useNativeSurvivalArrival(destination);
                 }
             }
+        } else if (client.level != null && destination != null
+                && (client.level.dimension().equals(Level.END) != destination.dimension().equals(Level.END))) {
+            var commit = LocalPortalCommit.take(client, client.level, destination);
+            if (commit != null && commit.kind() == LocalPortalCommit.Kind.END) {
+                PortalTransitions.commitEndSnapshot(client, destination, commit);
+            }
+            // The native first exit credits need no special case here: that
+            // path never supplies a private PortalProcessor witness at all.
         }
         NetherSnapshots.beforeRespawn(client, destination);
     }

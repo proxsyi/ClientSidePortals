@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.PortalProcessor;
 import net.minecraft.world.level.block.Portal;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.portal.TeleportTransition;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -28,9 +29,14 @@ abstract class LocalPortalCommitMixin {
     private void clientSidePortals$recordResolvedCrossing(ServerLevel level, Entity entity,
                                                           CallbackInfoReturnable<TeleportTransition> ci) {
         TeleportTransition destination = ci.getReturnValue();
-        if (destination == null || !(entity instanceof ServerPlayer player)
-                || !((PortalProcessor) (Object) this).isSamePortal((Portal) net.minecraft.world.level.block.Blocks.NETHER_PORTAL))
-            return;
-        LocalPortalCommit.publish(level, player, destination, clientSidePortals$delay);
+        if (destination == null || !(entity instanceof ServerPlayer player)) return;
+        var processor = (PortalProcessor) (Object) this;
+        if (processor.isSamePortal((Portal) Blocks.NETHER_PORTAL)) {
+            LocalPortalCommit.publish(level, player, destination, clientSidePortals$delay,
+                    LocalPortalCommit.Kind.NETHER, processor.getEntryPosition());
+        } else if (processor.isSamePortal((Portal) Blocks.END_PORTAL)) {
+            LocalPortalCommit.publish(level, player, destination, clientSidePortals$delay,
+                    LocalPortalCommit.Kind.END, processor.getEntryPosition());
+        }
     }
 }
