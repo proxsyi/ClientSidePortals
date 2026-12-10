@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -10,6 +11,8 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
+import org.lwjgl.sdl.SDLVideo;
+import org.lwjgl.system.MemoryStack;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -32,7 +35,6 @@ public final class PipBranchTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
         var profile = System.getProperty("clientSidePortals.testPipPerf");
         if (profile == null && !Boolean.getBoolean("clientSidePortals.testPipBranches")) return;
-        int height = profile == null ? 0 : Integer.getInteger("clientSidePortals.testPipPerfHeight");
         var builder = context.worldBuilder();
         if (profile != null) builder.adjustSettings(state -> state.setSeed("609846234788765"));
         try (var world = builder.create()) {
@@ -44,10 +46,6 @@ public final class PipBranchTest implements FabricClientGameTest {
                 client.options.fovEffectScale().set(0d);
                 client.options.bobView().set(false);
                 if (profile != null) {
-                    var window = client.getWindow();
-                    int width = Math.round(height * 16 / 18f) * 2;
-                    window.setWindowed(Math.round(width / window.getPixelDensity()),
-                            Math.round(height / window.getPixelDensity()));
                     client.options.enableVsync().set(false);
                     client.options.framerateLimit().set(260);
                 }
@@ -80,7 +78,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() + 1.5) < .03, 240);
             if (profile != null) {
-                profile(context, profile, height);
+                profile(context, profile, requestedExtent());
                 return;
             }
             context.runOnClient(client -> AutomaticPreviews.enable(true));
@@ -114,13 +112,82 @@ public final class PipBranchTest implements FabricClientGameTest {
 
     private record Start(long wall, long rootFrames, long fallback) {}
 
-    private static void profile(ClientGameTestContext context, String mode, int height) {
+    private record Extent(int width, int height) {
+        @Override public String toString() { return width + "x" + height; }
+    }
+
+    private record Sizes(Extent logical, Extent drawable, Extent target, float density) {
+        boolean matches(Extent requested) {
+            return drawable.equals(requested) && target.equals(requested);
+        }
+    }
+
+    private static Extent requestedExtent() {
+        var explicit = System.getProperty("clientSidePortals.testPipPerfExtent");
+        if (explicit != null) {
+            var parts = explicit.split("x", -1);
+            return new Extent(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        }
+        int height = Integer.getInteger("clientSidePortals.testPipPerfHeight");
         // 854 is the nearest even width to the nominal 16:9 480p request (853.33).
-        int width = Math.round(height * 16 / 18f) * 2;
-        context.waitFor(client -> {
-            var actual = client.gameRenderer.mainRenderTarget();
-            return actual.width == width && actual.height == height;
-        }, 60);
+        return new Extent(Math.round(height * 16 / 18f) * 2, height);
+    }
+
+    private static Sizes sizes(Minecraft client) {
+        var window = client.getWindow();
+        try (var stack = MemoryStack.stackPush()) {
+            var w = stack.mallocInt(1);
+            var h = stack.mallocInt(1);
+            if (!SDLVideo.SDL_GetWindowSize(window.handle(), w, h))
+                throw new AssertionError("SDL did not report the logical window size");
+            var drawable = window.queryFramebufferSize();
+            var target = client.gameRenderer.mainRenderTarget();
+            return new Sizes(new Extent(w.get(0), h.get(0)), new Extent(drawable.width(), drawable.height()),
+                    new Extent(target.width, target.height), window.getPixelDensity());
+        }
+    }
+
+    private static void configureExtent(ClientGameTestContext context, Extent requested) {
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        Sizes observed = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            observed = context.computeOnClient(client -> sizes(client));
+            if (observed.matches(requested)) {
+                context.waitTicks(5);
+                observed = context.computeOnClient(client -> sizes(client));
+                if (observed.matches(requested)) {
+                    log.info("PIP exact extent {} verified: {}", requested, observed);
+                    return;
+                }
+            }
+            // SDL logical dimensions are not guaranteed to match the reported one-axis density.
+            // Read the actual per-axis ratio at the selected monitor, then allow SDL/Minecraft
+            // to propagate the resize event before requesting another.
+            var before = observed;
+            int logicalW = Math.round((float) requested.width() * before.logical().width() / before.drawable().width());
+            int logicalH = Math.round((float) requested.height() * before.logical().height() / before.drawable().height());
+            log.info("PIP resize {} / 3: observed {}, requesting logical {}x{} for physical {}", attempt, before,
+                    logicalW, logicalH, requested);
+            context.runOnClient(client -> client.getWindow().setWindowed(logicalW, logicalH));
+            context.waitTicks(8);
+        }
+        observed = context.computeOnClient(client -> sizes(client));
+        if (!observed.matches(requested))
+            throw new AssertionError("PIP requires exact drawable and render target " + requested + "; got " + observed);
+        context.waitTicks(5);
+        requireExtent(context, requested);
+        log.info("PIP exact extent {} verified: {}", requested, observed);
+    }
+
+    private static void requireExtent(ClientGameTestContext context, Extent requested) {
+        var observed = context.computeOnClient(client -> sizes(client));
+        if (!observed.matches(requested))
+            throw new AssertionError("PIP size drift: wanted " + requested + "; got " + observed);
+    }
+
+    private static void profile(ClientGameTestContext context, String mode, Extent requested) {
+        int width = requested.width(), height = requested.height();
+        configureExtent(context, requested);
         var begin = context.computeOnClient(client -> {
             PipPerfCounters.reset();
             var start = new Start(System.nanoTime(), PreviewSession.frameCount(), PreviewSession.firstVisibleFallbackFrames());
@@ -135,6 +202,7 @@ public final class PipBranchTest implements FabricClientGameTest {
                 times[1] = System.nanoTime();
             return times[0] != 0 && (!branching || times[1] != 0);
         }, 390);
+        requireExtent(context, requested);
         var log = LoggerFactory.getLogger("client_side_portals_test");
         context.runOnClient(client -> {
             var lookup = PipPerfCounters.lookupReady();
@@ -155,12 +223,14 @@ public final class PipBranchTest implements FabricClientGameTest {
                 throw new AssertionError("PIP recorded coverage without valid branch pixels");
         }
         context.waitTicks(30);
+        requireExtent(context, requested);
         var drawStart = context.computeOnClient(client -> {
             PipPerfCounters.reset();
             PreviewTiming.startOrRead();
             return new long[]{PreviewSession.frameCount(), PreviewSession.pipDrawCount()};
         });
         String pacing = FramePacing.measure(context);
+        requireExtent(context, requested);
         context.runOnClient(client -> {
             var samples = PipPerfCounters.sample();
             long rootDraw = PreviewSession.frameCount() - drawStart[0];

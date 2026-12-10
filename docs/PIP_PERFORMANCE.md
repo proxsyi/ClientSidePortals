@@ -15,9 +15,14 @@ alternating order, then repeat with normal workers for a reference.
 GPU throughput, VRAM or storage. Do not generalize from this host to older
 hardware without a measurement there. Record host, OS, refresh/pacing,
 whether the client was foreground, other competing clients and any thermals.
-The test requests a Retina-adjusted window and waits for exact framebuffer
-dimensions (854x480, 1280x720, 1920x1080); it fails rather than relabel
-another framebuffer. Run alone and keep the app in focus.
+Immediately before sampling, the test calibrates from the actual SDL logical
+and drawable sizes, gives the resize events time to settle, and verifies both
+the drawable and render target at the requested exact size (854x480, 1280x720,
+1920x1080). It stops and reports the actual dimensions rather than substituting
+one. If a window manager cannot produce a preset, repeat the matched pair with
+an explicitly chosen observed size, e.g. `PIP_OBSERVED_EXTENT=856x482`.
+This requires that exact size for both runs and labels both logs by extent, not
+480p. Run alone and keep the app in focus.
 
 - Read wall-clock callback intervals (p95/p99, 80 per window) and portal CPU
   recording separately. Neither is GPU execution time. This OpenGL diagnostic

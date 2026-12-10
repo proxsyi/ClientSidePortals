@@ -20,14 +20,27 @@ git rev-parse HEAD > "$output/source.txt"
 printf 'Sodium SHA512=%s\nJVM visible processors=%s\n' "$digest" "$workers" >> "$output/source.txt"
 uname -sm >> "$output/source.txt"
 java -version >> "$output/source.txt" 2>&1
-for height in ${PIP_HEIGHTS:-480 720 1080}; do
+if [[ -n "${PIP_OBSERVED_EXTENT:-}" ]]; then
+    [[ "$PIP_OBSERVED_EXTENT" =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]]
+    sizes="extent-$PIP_OBSERVED_EXTENT"
+else
+    sizes="${PIP_HEIGHTS:-480 720 1080}"
+fi
+for size in $sizes; do
+    if [[ "$size" == extent-* ]]; then
+        size_arg="-PportalPipPerfExtent=${size#extent-}"
+        label="$size"
+    else
+        size_arg="-PportalPipPerfHeight=$size"
+        label="${size}p"
+    fi
     for ((repeat=1;repeat<=passes;repeat++)); do
         modes='baseline branch'
         if (( repeat % 2 == 0 )); then modes='branch baseline'; fi
         for mode in $modes; do
-            log="$output/${height}p-${workers}workers-$repeat-$mode.log"
+            log="$output/$label-${workers}workers-$repeat-$mode.log"
             ./gradlew --offline --console=plain runClientGameTest -PportalPipBranchFixtureOnly \
-                "-PportalPipPerf=$mode" "-PportalPipPerfHeight=$height" "-PportalFixtureProcessors=$workers" > "$log" 2>&1
+                "-PportalPipPerf=$mode" "$size_arg" "-PportalFixtureProcessors=$workers" > "$log" 2>&1
             grep -Fx 'soundCategory_master:0.0' "$run_dir/options.txt" >/dev/null
             grep -E 'PIP warmup mode=|PIP steady mode=' "$log"
         done
