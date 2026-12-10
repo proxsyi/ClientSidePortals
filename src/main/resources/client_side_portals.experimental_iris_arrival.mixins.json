@@ -3,5 +3,6 @@
   "package": "com.versyi.clientsideportals.mixin",
   "compatibilityLevel": "JAVA_25",
   "plugin": "com.versyi.clientsideportals.compat.IrisArrivalMixinGate",
-  "client": ["NativeArrivalPipelineCacheAccess"]
+  "client": ["NativeArrivalPipelineCacheAccess", "ClientArrivalReloadTraceMixin", "IrisArrivalReloadTraceMixin",
+    "SectionsArrivalReloadTraceMixin"]
 }

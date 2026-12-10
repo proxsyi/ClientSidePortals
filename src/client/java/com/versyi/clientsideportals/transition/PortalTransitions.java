@@ -527,6 +527,29 @@ public final class PortalTransitions {
     public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
     public static long movingTransformedSnapshotFrameCount() { return movingTransformedSnapshotFrames; }
 
+    public enum ReloadStage { SET_LEVEL, IRIS_DESTROY, IRIS_PREPARE, SECTION_INVALIDATION }
+
+    /** Invoked exclusively by the pinned trace mixins; it never blocks any render or packet. */
+    public static void traceReloadStage(ReloadStage stage, boolean entering) {
+        Crossing state = crossing;
+        if (!TRACE_ARRIVAL || state == null || state.timing == null || state.timing.reported) return;
+        var trace = state.timing;
+        int slot = stage.ordinal();
+        if (entering) {
+            if (trace.reloadDepth[slot]++ == 0) trace.reloadStarts[slot] = System.nanoTime();
+        } else if (trace.reloadDepth[slot] > 0 && --trace.reloadDepth[slot] == 0) {
+            trace.reloadCalls[slot]++;
+            trace.reloadNanos[slot] += System.nanoTime() - trace.reloadStarts[slot];
+        }
+    }
+
+    public static void traceClientRespawnEnd() {
+        Crossing state = crossing;
+        if (TRACE_ARRIVAL && state != null && state.timing != null && !state.timing.reported
+                && state.destination == Minecraft.getInstance().level && state.timing.respawnFinished == 0)
+            state.timing.respawnFinished = System.nanoTime();
+    }
+
     public static long tracedArrivalDisplayCount() { return tracedArrivalDisplays; }
 
     private static final class ArrivalTimingTrace {
@@ -534,7 +557,11 @@ public final class PortalTransitions {
         final boolean held = Boolean.getBoolean("clientSidePortals.testHoldLevelReadiness")
                 || Boolean.getBoolean("clientSidePortals.testHoldCreativeArrivalScene")
                 || Boolean.getBoolean("clientSidePortals.testHoldArrivalSectionCallback");
-        long firstWorld, firstEligible, firstSubmitted, firstUi;
+        long firstWorld, firstEligible, firstSubmitted, firstUi, respawnFinished;
+        final long[] reloadStarts = new long[ReloadStage.values().length];
+        final long[] reloadNanos = new long[reloadStarts.length];
+        final int[] reloadDepth = new int[reloadStarts.length];
+        final int[] reloadCalls = new int[reloadStarts.length];
         String authority = "none";
         boolean reported;
 
@@ -544,6 +571,17 @@ public final class PortalTransitions {
                     "Arrival timing (ms from commit; -1 = unreached) instant={} held={} outcome={} lease={} authority={} at={} firstDestinationMain={} firstEligibleMain={} drawSubmitted={} uiEnqueued={}",
                     state.instant, held, outcome, millis(state, leaseReady), authority, millis(state, state.firstAuthoritative),
                     millis(state, firstWorld), millis(state, firstEligible), millis(state, firstSubmitted), millis(state, firstUi));
+            if (reloadCalls[ReloadStage.SET_LEVEL.ordinal()] > 0) {
+                LoggerFactory.getLogger("client_side_portals").info(
+                        "Arrival reload spans (nested; not additive) setLevel={} irisDestroy={} irisPrepare={} nativeSectionInvalidation={} respawnHandlerEnd={} ms from commit",
+                        span(ReloadStage.SET_LEVEL), span(ReloadStage.IRIS_DESTROY), span(ReloadStage.IRIS_PREPARE),
+                        span(ReloadStage.SECTION_INVALIDATION), millis(state, respawnFinished));
+            }
+        }
+
+        private String span(ReloadStage stage) {
+            int slot = stage.ordinal();
+            return String.format(java.util.Locale.ROOT, "%.2f ms / %d", reloadNanos[slot] / 1_000_000.0, reloadCalls[slot]);
         }
 
         private static long millis(Crossing state, long time) {

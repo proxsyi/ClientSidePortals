@@ -10,7 +10,11 @@ import java.util.Set;
 /** Prevent version-specific private fields from even applying without the explicit developer fixture. */
 public final class IrisArrivalMixinGate implements IMixinConfigPlugin {
     @Override
-    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) { return arrivalEnabled(); }
+    public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith("ArrivalReloadTraceMixin"))
+            return Boolean.getBoolean("clientSidePortals.traceArrivalReload") && pinnedDevelopment();
+        return arrivalEnabled();
+    }
 
     public static boolean arrivalEnabled() {
         return Boolean.getBoolean("clientSidePortals.probeIrisArrivalRawPipeline") && pinnedDevelopment();
