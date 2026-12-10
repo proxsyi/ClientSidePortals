@@ -30,9 +30,11 @@ Verified locally: Gradle builds, the Sodium client gametests, and the Rust unit 
 
 ## Native visibility
 
-Java prepares the camera and aperture planes from Minecraft inputs; Rust checks the actual terrain sections against those planes and the exit plane in one call. Builds include the Rust library for the host OS and CPU. A host build is not a universal artifact; use per-platform builds until a multi-platform binary bundle is verified. Unsupported packages, invalid overrides, and ABI mismatches leave portals vanilla and log a diagnostic once, rather than duplicating visibility math in Java.
+Java prepares the camera and aperture planes from Minecraft inputs; Rust checks terrain sections against those planes and the exit plane. Visible resident selection batches up to 64 candidates in one native call, retaining the packed inputs while geometry, camera chunk, and render distance are unchanged. Sparse admission checks still use scalar Rust. Builds include the Rust library for the host OS and CPU. A host build is not a universal artifact; use per-platform builds until a multi-platform binary bundle is verified. Unsupported packages, invalid overrides, and ABI mismatches leave portals vanilla and log a diagnostic once, rather than duplicating visibility math in Java.
 
 Normally no override is needed. To test a separately built local library, pass its absolute path with `-PportalNativeGeometry=/absolute/path/to/library`. Gradle enables Java 25 native access in its client runs. This is local client code only; no server resource or world data supplies the library.
+
+The CPU parity check runs with `build`. To measure the complete resident-selection step (including range filtering, packing when needed, the native call, and ordered output), run `./gradlew --offline -PportalBenchmarkVisibility checkPortalResidentVisibility`. It compares Java reference, scalar Rust, and batched Rust, including a cold repack and a mixed case. This is not a game FPS or GPU benchmark.
 
 ## Nether snapshot checks
 

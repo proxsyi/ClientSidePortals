@@ -152,8 +152,18 @@ def snapshotCheck = tasks.register('checkPortalSnapshots', JavaExec) {
         args file(providers.gradleProperty('portalSnapshotDir').get()).absolutePath
     }
 }
+def portalResidentVisibility = tasks.register('checkPortalResidentVisibility', JavaExec) {
+    dependsOn tasks.named('snapshotCheckClasses')
+    classpath = sourceSets.snapshotCheck.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    mainClass = 'com.versyi.clientsideportals.snapshot.ResidentVisibilityCheck'
+    if (providers.gradleProperty('portalBenchmarkVisibility').isPresent()) args '--benchmark'
+}
 tasks.named('check') {
-    dependsOn snapshotCheck
+    dependsOn snapshotCheck, portalResidentVisibility
 }
 
 fabricApi {

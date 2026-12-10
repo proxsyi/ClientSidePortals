@@ -978,6 +978,7 @@ final class PreviewSession {
         List<PreviewTarget.Layer> visible = List.of();
         Set<Identifier> visibleSprites = Set.of();
         final ArrayList<SectionPos> nextVisibleSections = new ArrayList<>();
+        final ResidentVisibility.Packed residentVisibility = new ResidentVisibility.Packed();
         List<SectionPos> publishedVisibleSections = List.of();
         int warmed;
         boolean geometryChanged;
@@ -1179,9 +1180,8 @@ final class PreviewSession {
         // wider moving margin back off within the same rendered frame.
         List<PreviewTarget.Layer> refreshResidentLayers() {
             nextVisibleSections.clear();
-            for (var section : resident.keySet()) {
-                if (view.includes(anchor, section, false)) nextVisibleSections.add(section);
-            }
+            residentVisibility.collect(resident.keySet(), nextVisibleSections, anchor,
+                    view.chunkX, view.chunkZ, view.distance, view.visiblePlanes, geometryRevision);
             // Small camera moves still run exact culling and redraw at their
             // real pose. Only the immutable layer/sprite selection is reused,
             // never framebuffer pixels or a margin-expanded selection.
