@@ -110,8 +110,10 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                 throw new AssertionError(context.computeOnClient(client -> "Nether PIP source never published: "
                         + PreviewSession.pipBranchProofs() + "; " + PreviewSession.pipStageSummary()), missing);
             }
-            if (watch.before.join() < 20 || watch.source.size() != 2)
-                throw new AssertionError("Source Nether pane lacks its deepest lime pixels: " + watch.before.join());
+            if (watch.before.join() < 20 || watch.source.size() != 2) {
+                var report = diagnoseScreens(context);
+                throw new AssertionError("Source Nether pane lacks its deepest lime pixels: " + watch.before.join() + "; " + report);
+            }
             if (stale) replaceDeeper(NetherSnapshots.fileFor(cache, DEEP));
             long beforeChecks = context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts());
             long beforeHeld = context.computeOnClient(client -> PreviewSession.pipHeldFrames());
@@ -161,6 +163,44 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
         } finally {
             context.runOnClient(client -> watch.armed = false);
         }
+    }
+
+    private static List<String> diagnoseScreens(ClientGameTestContext context) {
+        var requests = context.computeOnClient(client -> {
+            var captures = new java.util.ArrayList<CompletableFuture<String>>();
+            for (var proof : PreviewSession.pipBranchProofs())
+                captures.add(diagnose("depth" + proof.depth(), proof.target(), String.valueOf(proof.mask().coverage())));
+            var root = PreviewSession.activeTarget();
+            if (root != null) captures.add(diagnose("root-offscreen", root.target(), ""));
+            captures.add(diagnose("host", client.gameRenderer.mainRenderTarget(), ""));
+            return List.copyOf(captures);
+        });
+        for (var request : requests) context.waitFor(client -> request.isDone(), 100);
+        return requests.stream().map(CompletableFuture::join).toList();
+    }
+
+    private static CompletableFuture<String> diagnose(String label, com.mojang.blaze3d.pipeline.RenderTarget target,
+                                                       String coverage) {
+        var report = new CompletableFuture<String>();
+        Screenshot.takeScreenshot(target, image -> {
+            try (image) {
+                var directory = java.nio.file.Path.of("pip-nether-witness");
+                Files.createDirectories(directory);
+                image.writeToFile(directory.resolve(label + ".png"));
+                var palette = new java.util.HashMap<Integer, Integer>();
+                int broadGreen = 0, strictGreen = 0;
+                for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
+                    int argb = image.getPixel(x, y), r = argb >>> 16 & 255, g = argb >>> 8 & 255, b = argb & 255;
+                    if (g > r + 12 && g > b + 15) broadGreen++;
+                    if (g > 80 && g > r + 35 && r > b + 25) strictGreen++;
+                    palette.merge(argb & 0xf0f0f0, 1, Integer::sum);
+                }
+                var common = palette.entrySet().stream().sorted(java.util.Map.Entry.<Integer, Integer>comparingByValue().reversed())
+                        .limit(8).map(entry -> String.format("%06x=%d", entry.getKey(), entry.getValue())).toList();
+                report.complete(label + " " + coverage + " lime strict=" + strictGreen + ", broad=" + broadGreen + ", rgb=" + common);
+            } catch (IOException | RuntimeException failure) { report.completeExceptionally(failure); }
+        });
+        return report;
     }
 
     private static void verifyChecks(ClientGameTestContext context, long prior, boolean expected) {
