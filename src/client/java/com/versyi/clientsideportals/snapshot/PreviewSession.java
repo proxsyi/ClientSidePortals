@@ -626,9 +626,24 @@ final class PreviewSession {
             // A truly new/uncached route still starts with the native film. After
             // a proven view of this linked portal, movement does not switch the
             // entire aperture back to vanilla just because a section is pending.
-            if (!complete && (!session.establishedLive
+            // The return has a stronger witness than an ordinary cache hit:
+            // this is the source we just observed, bound to the confirmed exit.
+            // Once the actual near frustum is present, keep it on screen even
+            // if a far edge is still uploading. Use the normal per-cell masks,
+            // never stale imagery, guessed geometry or an empty aperture.
+            boolean preparedReturn = !complete && !session.establishedLive && session.confirmedReturn
+                    && !layers.isEmpty() && session.hasLandingForeground(clip, bounds, localEye,
+                    client.options.getEffectiveRenderDistance(), plane);
+            if (!complete && !preparedReturn && (!session.establishedLive
                     || !continuedDissolve && !keepLiveOutsideTraversal(local, position, signed, crossing.reveal()))) {
-                if (!session.establishedLive) firstVisibleFallbackFrames++;
+                if (!session.establishedLive) {
+                    firstVisibleFallbackFrames++;
+                    if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                        LoggerFactory.getLogger("client_side_portals").info(
+                                "Turn-back fallback at {}, target {}; resident={}, layers={}, missing={}",
+                                position, local.dimension(), session.resident.size(), layers.size(),
+                                session.visibleMissingSections().size());
+                }
                 return;
             }
             session.target(host.width, host.height);
