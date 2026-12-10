@@ -23,6 +23,12 @@ public final class NetherAperturePropsTest implements FabricClientGameTest {
             new BlockPos(4, 65, 2), Direction.Axis.X, 8, 5);
     private static final PortalOpening OVERWORLD = new PortalOpening("minecraft:overworld",
             new BlockPos(60, 85, 2), Direction.Axis.X, 8, 5);
+    // Only the test mod reads this switch; the other renderer regressions
+    // still see real host particles. The test thread changes it on the client.
+    private static boolean suppressHostPortalParticles;
+
+    public static boolean suppressHostPortalParticles() { return suppressHostPortalParticles; }
+
     private static final List<Probe> PROBES = List.of(
             new Probe("boat/tops", 6.4f, 65.27f, 7.45f),
             new Probe("boat/side", 6.4f, 65.20f, 6.70f),
@@ -34,6 +40,16 @@ public final class NetherAperturePropsTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
+        var previous = context.computeOnClient(client -> suppressHostPortalParticles);
+        context.runOnClient(client -> suppressHostPortalParticles = true);
+        try {
+            runParityFixture(context);
+        } finally {
+            context.runOnClient(client -> suppressHostPortalParticles = previous);
+        }
+    }
+
+    private static void runParityFixture(ClientGameTestContext context) {
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
             var nether = execute(NETHER);

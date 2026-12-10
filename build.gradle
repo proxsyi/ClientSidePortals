@@ -146,12 +146,17 @@ loom.runs.named('clientGameTest') {
 
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
+def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
     inputs.property('portalIrisRoute', irisRoute)
-    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute) {
-        def route = weatherFixtureOnly ? 'DestinationWeatherTest'
+    inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
+    if (netherPropsFixtureOnly && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute))
+        throw new GradleException('Run the Nether aperture prop fixture independently.')
+    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly) {
+        def route = netherPropsFixtureOnly ? 'NetherAperturePropsTest'
+                : weatherFixtureOnly ? 'DestinationWeatherTest'
                 : irisRoute == 'end' ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
         filesMatching('fabric.mod.json') {
             filter { line ->
