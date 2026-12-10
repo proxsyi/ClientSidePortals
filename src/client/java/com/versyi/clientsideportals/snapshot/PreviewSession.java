@@ -2207,6 +2207,7 @@ final class PreviewSession {
                 var next = new PipBranchDirty(draw.current.paint, draw.children.stream()
                         .map(child -> new PipBranchInput(child.source, child.source.published, child.mask, child.aperture)).toList());
                 if (!next.equals(edge.branchDirty)) {
+                    if (PipDirtinessAudit.ON) auditBranch(next, edge.branchDirty);
                     scene.target(extent.width(), extent.height());
                     scene.terrainCache.invalidate();
                     var geometry = view.geometry;
@@ -2224,6 +2225,26 @@ final class PreviewSession {
             for (var child : roots) child.draw(encoder, outerTarget);
             pipBranchProofs = List.copyOf(proofs);
         }
+    }
+
+    private static void auditBranch(PipBranchDirty next, PipBranchDirty old) {
+        PipDirtinessAudit.branch(PipDirtinessAudit.Branch.FIRST, old == null);
+        if (old == null) return;
+        var a = next.paint;
+        var b = old.paint;
+        PipDirtinessAudit.branch(PipDirtinessAudit.Branch.VIEW, !a.work.equals(b.work));
+        PipDirtinessAudit.branch(PipDirtinessAudit.Branch.EXTENT, !a.extent.equals(b.extent));
+        PipDirtinessAudit.branch(PipDirtinessAudit.Branch.MESH, !a.visible.equals(b.visible));
+        if (a.dynamics != null && b.dynamics != null) {
+            PipDirtinessAudit.branch(PipDirtinessAudit.Branch.ATLAS_OR_TIMED_EFFECT,
+                    a.dynamics.animationStep != b.dynamics.animationStep);
+            PipDirtinessAudit.branch(PipDirtinessAudit.Branch.ENVIRONMENT,
+                    !Objects.equals(a.dynamics.lighting, b.dynamics.lighting)
+                    || !Objects.equals(a.dynamics.atmosphere, b.dynamics.atmosphere)
+                    || !Objects.equals(a.dynamics.weather, b.dynamics.weather)
+                    || !Objects.equals(a.dynamics.props, b.dynamics.props));
+        } else PipDirtinessAudit.branch(PipDirtinessAudit.Branch.ENVIRONMENT, a.dynamics != b.dynamics);
+        PipDirtinessAudit.branch(PipDirtinessAudit.Branch.CHILD, !next.children.equals(old.children));
     }
 
     private record PipRenderable(PipView view, int depth, PipPaint paint) {
@@ -2934,6 +2955,35 @@ final class PreviewSession {
                     ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
             boolean sameNested = child == null ? lastCompositedNested == null
                     : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
+            if (PipDirtinessAudit.ON && !nested && (netherFixture || endGraph != null)) {
+                var reason = !sameNested ? PipDirtinessAudit.Reason.PREVIOUS_NESTED
+                        : !lastPipPaint.equals(pipPaint) ? PipDirtinessAudit.Reason.GRAPH
+                        : movingProjectile || lastTargetHadProjectile ? PipDirtinessAudit.Reason.PROJECTILE
+                        : weather != lastTargetWeather ? PipDirtinessAudit.Reason.WEATHER
+                        : propsFrameDue || propsChanged ? PipDirtinessAudit.Reason.PROPS
+                        : renderDistance != lastTerrainRenderDistance ? PipDirtinessAudit.Reason.DISTANCE
+                        : !Objects.equals(drawAtmosphere, lastDrawnAtmosphere) ? PipDirtinessAudit.Reason.ATMOSPHERE
+                        : !Objects.equals(drawLighting, lastDrawnLighting) ? PipDirtinessAudit.Reason.LIGHT
+                        : terrainCache.firstMiss(clip, plane, layers, window, now);
+                PipDirtinessAudit.root(reason);
+                if (reason == PipDirtinessAudit.Reason.AGE_ONLY) {
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.ATLAS, !visibleSprites.isEmpty());
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.SKY,
+                            drawAtmosphere.skybox() != net.minecraft.world.level.dimension.DimensionType.Skybox.NONE);
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.CLOCK, clock != null || destinationEnvironment != null);
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.WEATHER, weather.wet());
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.PROPS, present);
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.CHEST, !chests.isEmpty());
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.PROJECTILE, movingProjectile || lastTargetHadProjectile);
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.FRAME_DECORATION,
+                            !frameInnerFaces.isEmpty() || destination != null && unequal());
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.DESCENDANT, pipFrame != null || child != null);
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.SHADER,
+                            net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris"));
+                    // Absence of these known blockers still does not prove exact immutability.
+                    PipDirtinessAudit.ageRisk(PipDirtinessAudit.AgeRisk.NOT_PROVEN, true);
+                }
+            }
             if (sameNested && lastPipPaint.equals(pipPaint) && !movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
                     && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance

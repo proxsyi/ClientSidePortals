@@ -327,6 +327,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipPerf', 'branch'
         systemProperty 'clientSidePortals.testPipPerfHeight', pipPerf
         systemProperty 'clientSidePortals.testPipPerfDrawable', drawable
+        if (providers.gradleProperty('portalPipDirtinessAudit').isPresent())
+            systemProperty 'clientSidePortals.testPipDirtinessAudit', 'true'
     }
     if (pipBranchFixtureOnly || pipLoopFixtureOnly)
         systemProperty 'clientSidePortals.testPipBranches', 'true'

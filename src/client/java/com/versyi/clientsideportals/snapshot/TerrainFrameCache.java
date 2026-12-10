@@ -25,6 +25,18 @@ final class TerrainFrameCache {
                 && (window == null || nextWindow != null && window.contains(nextWindow));
     }
 
+    // Diagnostic twin only; does not replace the original reuse predicate.
+    PipDirtinessAudit.Reason firstMiss(Matrix4f nextClip, Vector4f nextPlane, List<PreviewTarget.Layer> nextGeometry,
+                                       PortalRasterWindow nextWindow, long now) {
+        if (updated == 0) return PipDirtinessAudit.Reason.COLD;
+        if (!clip.equals(nextClip, POSE_EPSILON) || !plane.equals(nextPlane, POSE_EPSILON))
+            return PipDirtinessAudit.Reason.POSE;
+        if (!geometry.equals(nextGeometry)) return PipDirtinessAudit.Reason.MESH;
+        if (window != null && (nextWindow == null || !window.contains(nextWindow)))
+            return PipDirtinessAudit.Reason.SCISSOR;
+        return now - updated < MAX_AGE_NS ? PipDirtinessAudit.Reason.HIT : PipDirtinessAudit.Reason.AGE_ONLY;
+    }
+
     void capture(Matrix4f nextClip, Vector4f nextPlane, List<PreviewTarget.Layer> nextGeometry,
                    PortalRasterWindow nextWindow, long now) {
         clip.set(nextClip);

@@ -191,6 +191,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             throw new AssertionError("PIP requires physical drawable " + expectedDrawable + "; got " + chosen);
         var begin = context.computeOnClient(client -> {
             PipPerfCounters.reset();
+            if (PipDirtinessAudit.ON) PipDirtinessAudit.reset();
             var start = new Start(System.nanoTime(), PreviewSession.frameCount(), PreviewSession.firstVisibleFallbackFrames());
             AutomaticPreviews.enable(true);
             return start;
@@ -225,6 +226,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             throw new AssertionError("Turning away from one sibling disturbed the other sibling target");
         var idle = context.computeOnClient(client -> {
             PipPerfCounters.reset();
+            if (PipDirtinessAudit.ON) PipDirtinessAudit.reset();
             return PipPerfCounters.sample();
         });
         context.waitTicks(100);
@@ -233,6 +235,10 @@ public final class PipBranchTest implements FabricClientGameTest {
             throw new AssertionError("Stationary PIP targets churned offscreen: " + idle + " -> " + parked);
         log.info("PIP retained offscreen sibling at render={} drawable={} 100 idle ticks: before={} after={}",
                 requested, chosen.drawable(), idle, parked);
+        if (PipDirtinessAudit.ON) {
+            var audit = context.computeOnClient(client -> PipDirtinessAudit.summary());
+            log.info("PIP dirtiness while parked: {}", audit);
+        }
 
         position(server, OW, -1.5, 0);
         context.waitFor(client -> Math.abs(client.player.getYRot()) < 1
@@ -256,6 +262,7 @@ public final class PipBranchTest implements FabricClientGameTest {
         var log = LoggerFactory.getLogger("client_side_portals_test");
         var drawStart = context.computeOnClient(client -> {
             PipPerfCounters.reset();
+            if (PipDirtinessAudit.ON) PipDirtinessAudit.reset();
             PreviewTiming.startOrRead();
             return new long[]{PreviewSession.frameCount(), PreviewSession.pipDrawCount()};
         });
@@ -274,6 +281,7 @@ public final class PipBranchTest implements FabricClientGameTest {
                             + "wall-clock={} GPU-timer=n/a stats={} CPU-timing={}",
                     phase, requested, chosen.drawable(), Runtime.getRuntime().availableProcessors(), rootDraw,
                     PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead(true));
+            if (PipDirtinessAudit.ON) log.info("PIP dirtiness {}: {}", phase, PipDirtinessAudit.summary());
         });
     }
 
