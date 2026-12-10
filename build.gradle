@@ -308,7 +308,17 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipVertical', 'true'
     if (pipMixedFixtureOnly)
         systemProperty 'clientSidePortals.testPipMixed', 'true'
-    if (pipBranchFixtureOnly)
+    def pipPerf = providers.gradleProperty('portalPipPerf')
+    if (pipPerf.isPresent()) {
+        if (!pipBranchFixtureOnly || !(pipPerf.get() in ['baseline', 'branch']))
+            throw new GradleException('PIP benchmark requires the branch fixture and baseline or branch mode.')
+        def height = providers.gradleProperty('portalPipPerfHeight').getOrElse('')
+        if (!(height in ['480', '720', '1080']) || !fixtureProcessors.isPresent())
+            throw new GradleException('PIP benchmark requires 480, 720 or 1080 and an explicit fixture worker limit.')
+        systemProperty 'clientSidePortals.testPipPerf', pipPerf.get()
+        systemProperty 'clientSidePortals.testPipPerfHeight', height
+    }
+    if (pipBranchFixtureOnly && pipPerf.getOrElse('') != 'baseline')
         systemProperty 'clientSidePortals.testPipBranches', 'true'
     if (timedArrivalFixtureOnly)
         systemProperty 'clientSidePortals.testTimedArrivalOnly', 'true'

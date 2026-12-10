@@ -1728,6 +1728,7 @@ final class PreviewSession {
             if (source.scene == null || source.scene.target == null) return;
             var texture = source.scene.target.target();
             if (texture == host) return; // Graph SCC filtering is the primary guard.
+            if (PipPerfCounters.ON) PipPerfCounters.composite(mask.coverage().coveredPixels());
             DetachedPortalRenderer.compose(encoder, aperture.aperture() == null
                     ? PortalDrawRequest.screen(texture, host, aperture.source(), aperture.quads(), 0)
                     : PortalDrawRequest.stable(texture, host, aperture.source(), aperture.quads(), aperture.apertureUvs()));

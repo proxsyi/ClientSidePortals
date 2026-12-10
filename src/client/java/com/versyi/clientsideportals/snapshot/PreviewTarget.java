@@ -81,6 +81,7 @@ final class PreviewTarget implements AutoCloseable {
         this.lighting = lighting;
         frame = new DetachedPortalRenderer.Frame(width, height);
         target = frame.target();
+        if (PipPerfCounters.ON) PipPerfCounters.allocate(width, height);
     }
 
     void setLighting(SnapshotLighting next) {
@@ -201,6 +202,7 @@ final class PreviewTarget implements AutoCloseable {
                 }
             }
         }
+        if (PipPerfCounters.ON) PipPerfCounters.terrain(draws.size());
         var destinationLightmap = lightmap(client);
         boolean hasSky = DetachedSky.draw(client, encoder, target, clip, eye, window, atmosphere);
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
@@ -251,6 +253,7 @@ final class PreviewTarget implements AutoCloseable {
 
     @Override public void close() {
         if (lightmap != null) lightmap.close();
+        if (PipPerfCounters.ON) PipPerfCounters.free(target.width, target.height);
         frame.close();
     }
 }

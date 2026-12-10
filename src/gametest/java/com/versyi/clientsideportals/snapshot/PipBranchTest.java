@@ -30,8 +30,12 @@ public final class PipBranchTest implements FabricClientGameTest {
     private static final PortalOpening DEEP = ow(-10, 20, 5), DEEP_LAND = nether(-10, 40, 5);
 
     @Override public void runTest(ClientGameTestContext context) {
-        if (!Boolean.getBoolean("clientSidePortals.testPipBranches")) return;
-        try (var world = context.worldBuilder().create()) {
+        var profile = System.getProperty("clientSidePortals.testPipPerf");
+        if (profile == null && !Boolean.getBoolean("clientSidePortals.testPipBranches")) return;
+        int height = profile == null ? 0 : Integer.getInteger("clientSidePortals.testPipPerfHeight");
+        var builder = context.worldBuilder();
+        if (profile != null) builder.adjustSettings(state -> state.setSeed("609846234788765"));
+        try (var world = builder.create()) {
             var server = world.getServer();
             var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
             context.runOnClient(client -> {
@@ -39,6 +43,14 @@ public final class PipBranchTest implements FabricClientGameTest {
                     throw new AssertionError("Branch fixture audio must be muted");
                 client.options.fovEffectScale().set(0d);
                 client.options.bobView().set(false);
+                if (profile != null) {
+                    var window = client.getWindow();
+                    int width = Math.round(height * 16 / 18f) * 2;
+                    window.setWindowed(Math.round(width / window.getPixelDensity()),
+                            Math.round(height / window.getPixelDensity()));
+                    client.options.enableVsync().set(false);
+                    client.options.framerateLimit().set(260);
+                }
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
@@ -67,6 +79,10 @@ public final class PipBranchTest implements FabricClientGameTest {
             position(server, OW, -1.5, 0);
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() + 1.5) < .03, 240);
+            if (profile != null) {
+                profile(context, profile, height);
+                return;
+            }
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             try {
                 context.waitFor(client -> proof(LEFT) != null && proof(RIGHT) != null && proof(DEEP) != null, 390);
@@ -95,6 +111,68 @@ public final class PipBranchTest implements FabricClientGameTest {
                     Arrays.toString(readback), rightPixels);
         }
     }
+
+    private record Start(long wall, long rootFrames, long fallback) {}
+
+    private static void profile(ClientGameTestContext context, String mode, int height) {
+        // 854 is the nearest even width to the nominal 16:9 480p request (853.33).
+        int width = Math.round(height * 16 / 18f) * 2;
+        context.waitFor(client -> {
+            var actual = client.gameRenderer.mainRenderTarget();
+            return actual.width == width && actual.height == height;
+        }, 60);
+        var begin = context.computeOnClient(client -> {
+            PipPerfCounters.reset();
+            var start = new Start(System.nanoTime(), PreviewSession.frameCount(), PreviewSession.firstVisibleFallbackFrames());
+            AutomaticPreviews.enable(true);
+            return start;
+        });
+        var times = new long[2];
+        boolean branching = mode.equals("branch");
+        context.waitFor(client -> {
+            if (times[0] == 0 && PreviewSession.frameCount() > begin.rootFrames()) times[0] = System.nanoTime();
+            if (branching && times[1] == 0 && proof(LEFT) != null && proof(RIGHT) != null && proof(DEEP) != null)
+                times[1] = System.nanoTime();
+            return times[0] != 0 && (!branching || times[1] != 0);
+        }, 390);
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        context.runOnClient(client -> {
+            var lookup = PipPerfCounters.lookupReady();
+            if (lookup == 0 || lookup > times[0]) throw new AssertionError("Missing cache-lookup completion marker");
+            log.info("PIP warmup mode={} size={}x{} workers={} request->root-observed={}ms "
+                            + "cache-ready->root-observed={}ms request->all-branches-observed={} root-first-fallback-frames={} stats={}",
+                    mode, width, height, Runtime.getRuntime().availableProcessors(), millis(times[0] - begin.wall()),
+                    millis(times[0] - lookup), branching ? millis(times[1] - begin.wall()) + "ms" : "n/a",
+                    PreviewSession.firstVisibleFallbackFrames() - begin.fallback(), PipPerfCounters.sample());
+        });
+        if (branching) {
+            var left = context.computeOnClient(client -> proof(LEFT));
+            var right = context.computeOnClient(client -> proof(RIGHT));
+            var deep = context.computeOnClient(client -> proof(DEEP));
+            // The smallest view can resolve fewer pixels; still require actual colors.
+            int minimum = height <= 480 ? 5 : 20;
+            if (Arrays.stream(colors(context, left, right, deep)).anyMatch(n -> n < minimum))
+                throw new AssertionError("PIP recorded coverage without valid branch pixels");
+        }
+        context.waitTicks(30);
+        var drawStart = context.computeOnClient(client -> {
+            PipPerfCounters.reset();
+            PreviewTiming.startOrRead();
+            return new long[]{PreviewSession.frameCount(), PreviewSession.pipDrawCount()};
+        });
+        String pacing = FramePacing.measure(context);
+        context.runOnClient(client -> {
+            var samples = PipPerfCounters.sample();
+            long rootDraw = PreviewSession.frameCount() - drawStart[0];
+            if (rootDraw == 0) throw new AssertionError("No visible root during steady-state sampling");
+            log.info("PIP steady mode={} pixels={}x{} workers={} rootSubmissions={} branchRepaints={} "
+                            + "wall-clock={} GPU-timer=n/a stats={} CPU-timing={}",
+                    mode, width, height, Runtime.getRuntime().availableProcessors(), rootDraw,
+                    PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead());
+        });
+    }
+
+    private static double millis(long nanos) { return Math.round(nanos / 1_000.0) / 1_000.0; }
 
     private static PreviewSession.PipBranchProof proof(PortalOpening opening) {
         return PreviewSession.pipBranchProofs().stream().filter(item -> opening.equals(item.opening())).findFirst().orElse(null);
