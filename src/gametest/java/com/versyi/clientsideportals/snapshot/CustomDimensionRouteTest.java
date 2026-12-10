@@ -100,6 +100,7 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Fresh custom route retained vanilla before any remote terrain was observed");
 
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
             server.runCommand(CUSTOM + "tp @a 4.5 80 4.5 0 10");
             waitForLevel(context, Level.END, new BlockPos(100, 49, 0));
             var entryArrival = awaitArrival(context, dir, entry, Level.END);
