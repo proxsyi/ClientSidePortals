@@ -21,6 +21,12 @@ import java.util.function.BiConsumer;
 
 /** Rebuilds Minecraft block and, in the Overworld, sky light against detached snapshot data. */
 final class SnapshotBlockLight {
+    private static final java.util.concurrent.ExecutorService SKY_COLUMNS =
+            java.util.concurrent.Executors.newFixedThreadPool(3, job -> {
+                var thread = new Thread(job, "Client Side Portals fixture sky columns");
+                thread.setDaemon(true);
+                return thread;
+            });
     private final SnapshotRegion region;
     private final LevelLightEngine engine;
 
@@ -39,15 +45,17 @@ final class SnapshotBlockLight {
         var columns = new java.util.HashSet<Long>();
         for (long key : region.columns()) {
             ChunkPos column = ChunkPos.unpack(key);
-            if (Math.abs(column.x() - (root.getX() >> 4)) <= 3
-                    && Math.abs(column.z() - (root.getZ() >> 4)) <= 3) columns.add(key);
+            if (Math.abs(column.x() - (root.getX() >> 4)) <= 2
+                    && Math.abs(column.z() - (root.getZ() >> 4)) <= 2) columns.add(key);
         }
         return rebuild(region, columns);
     }
 
     private static SnapshotBlockLight rebuild(SnapshotRegion region, java.util.Set<Long> columns) {
+        long started = System.nanoTime();
         boolean skylight = region.hasSkyLight();
         var source = new Source(region, skylight, columns);
+        long sourcesReady = System.nanoTime();
         var engine = new LevelLightEngine(source, true, skylight);
         for (long key : columns) {
             ChunkPos chunk = ChunkPos.unpack(key);
@@ -58,14 +66,21 @@ final class SnapshotBlockLight {
             }
         }
         engine.runLightUpdates();
+        long initialized = System.nanoTime();
         for (long key : columns) {
             engine.propagateLightSources(ChunkPos.unpack(key));
         }
+        long seeded = System.nanoTime();
         // Native light work is synchronous here; call this only on the preview worker.
         for (int i = 0; engine.hasLightWork(); i++) {
             if (i == 32) throw new IllegalStateException("Snapshot block-light propagation did not converge");
             engine.runLightUpdates();
         }
+        if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+            org.slf4j.LoggerFactory.getLogger("client_side_portals").info(
+                    "Detached light columns={} source={}us init={}us seed={}us propagate={}us",
+                    columns.size(), (sourcesReady - started) / 1000, (initialized - sourcesReady) / 1000,
+                    (seeded - initialized) / 1000, (System.nanoTime() - seeded) / 1000);
         return new SnapshotBlockLight(region, engine);
     }
 
@@ -105,8 +120,26 @@ final class SnapshotBlockLight {
 
         Source(SnapshotRegion region, boolean skylight, java.util.Set<Long> domain) {
             this.region = region;
-            for (long key : domain) {
-                columns.put(key, new Column(ChunkPos.unpack(key), skylight));
+            if (skylight && domain.size() < region.columns().size()
+                    && Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
+                // Fixture only: each height scan owns its own mutable positions and light sources.
+                // The engine's propagation still runs serially after all columns are prepared.
+                var ordered = new java.util.ArrayList<>(domain);
+                var build = new java.util.ArrayList<java.util.concurrent.CompletableFuture<java.util.Map<Long, Column>>>();
+                for (int lane = 0; lane < 3; lane++) {
+                    final int start = lane;
+                    build.add(java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        var part = new java.util.HashMap<Long, Column>();
+                        for (int i = start; i < ordered.size(); i += 3) {
+                            long key = ordered.get(i);
+                            part.put(key, new Column(ChunkPos.unpack(key), true, true));
+                        }
+                        return part;
+                    }, SKY_COLUMNS));
+                }
+                for (var part : build) columns.putAll(part.join());
+            } else for (long key : domain) {
+                columns.put(key, new Column(ChunkPos.unpack(key), skylight, false));
             }
         }
 
@@ -127,7 +160,7 @@ final class SnapshotBlockLight {
             private final ChunkPos pos;
             private final ChunkSkyLightSources sky;
 
-            Column(ChunkPos pos, boolean skylight) {
+            Column(ChunkPos pos, boolean skylight, boolean fastScan) {
                 this.pos = pos;
                 sky = new ChunkSkyLightSources(this);
                 if (!skylight) return;
@@ -135,6 +168,7 @@ final class SnapshotBlockLight {
                 // ChunkSkyLightSources.update uses local x/z. Its native occlusion logic receives
                 // a local-coordinate view, backed by the snapshot at this column's exact origin.
                 int worldX = pos.x() * 16, worldZ = pos.z() * 16;
+                var lookup = fastScan ? region.scanColumn(pos.x(), pos.z()) : null;
                 BlockGetter local = new BlockGetter() {
                     private final BlockPos.MutableBlockPos world = new BlockPos.MutableBlockPos();
                     @Override public int getHeight() { return Column.this.getHeight(); }
@@ -144,7 +178,9 @@ final class SnapshotBlockLight {
                         if (p.getY() < getMinY() || p.getY() >= getMinY() + getHeight()) {
                             return Blocks.AIR.defaultBlockState();
                         }
-                        return Column.this.getBlockState(world.set(worldX + p.getX(), p.getY(), worldZ + p.getZ()));
+                        return lookup == null
+                                ? Column.this.getBlockState(world.set(worldX + p.getX(), p.getY(), worldZ + p.getZ()))
+                                : lookup.apply(p);
                     }
                     @Override public FluidState getFluidState(BlockPos p) { return getBlockState(p).getFluidState(); }
                 };

@@ -254,6 +254,22 @@ final class SnapshotRegion {
                 : palette.get(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15));
     }
 
+    /** Read-only lookup for a single full-height snapshot column, indexed in local X/Z. */
+    java.util.function.Function<BlockPos, BlockState> scanColumn(int columnX, int columnZ) {
+        var palettes = new java.util.ArrayList<PalettedContainer<BlockState>>(maxY - minY);
+        for (int y = minY; y < maxY; y++)
+            palettes.add(blocks.get(new SectionKey(columnX, y, columnZ)));
+        BlockState air = Blocks.AIR.defaultBlockState();
+        return pos -> {
+            int y = (pos.getY() >> 4) - minY;
+            if (y < 0 || y >= palettes.size()) return air;
+            if ((pos.getX() & ~15) != 0 || (pos.getZ() & ~15) != 0)
+                return blockState(pos.offset(columnX * 16, 0, columnZ)).orElseGet(Blocks.BEDROCK::defaultBlockState);
+            var palette = palettes.get(y);
+            return palette == null ? air : palette.get(pos.getX(), pos.getY() & 15, pos.getZ());
+        };
+    }
+
     net.minecraft.resources.Identifier biomeAt(BlockPos pos) {
         var part = biomes.get(new SectionKey(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
         return part == null ? null : part.at(pos);

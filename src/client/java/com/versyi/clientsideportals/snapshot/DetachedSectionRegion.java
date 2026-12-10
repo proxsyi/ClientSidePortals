@@ -35,16 +35,27 @@ final class DetachedSectionRegion extends RenderSectionRegion {
             new java.util.IdentityHashMap<>();
 
     DetachedSectionRegion(ClientLevel clientLevel, SnapshotRegion snapshot, SnapshotBlockLight light) {
-        // The vanilla constructor reads client metadata; none of its stored level getters are used.
+        this(clientLevel, snapshot, light, Metadata.freeze(clientLevel));
+    }
+
+    record Metadata(Registry<Biome> biomeRegistry, BiomeManager baseBiomes, int tintRadius) {
+        static Metadata freeze(ClientLevel level) {
+            return new Metadata(level.registryAccess().lookupOrThrow(Registries.BIOME),
+                    level.getBiomeManager(), Minecraft.getInstance().options.biomeBlendRadius().get());
+        }
+    }
+
+    DetachedSectionRegion(ClientLevel clientLevel, SnapshotRegion snapshot, SnapshotBlockLight light, Metadata metadata) {
+        // The vanilla constructor reads two level metadata references; none of its stored level getters are used.
         super(clientLevel, 0, 0, 0, new SectionCopy[0]);
         this.snapshot = snapshot;
         this.light = light;
-        this.biomeRegistry = clientLevel.registryAccess().lookupOrThrow(Registries.BIOME);
+        this.biomeRegistry = metadata.biomeRegistry();
         // The stock dimensions in this world's cache scope share the connection's
         // obfuscated biome-zoom seed. Supply ONLY captured destination biome cells.
-        this.destinationBiomes = clientLevel.getBiomeManager().withDifferentSource((x, y, z) ->
+        this.destinationBiomes = metadata.baseBiomes().withDifferentSource((x, y, z) ->
                 resolveAt(sampleBiomePos.set(x << 2, y << 2, z << 2)));
-        this.tintRadius = Minecraft.getInstance().options.biomeBlendRadius().get();
+        this.tintRadius = metadata.tintRadius();
     }
 
     void forEachSectionState(net.minecraft.core.SectionPos section, java.util.function.Consumer<BlockState> each) {

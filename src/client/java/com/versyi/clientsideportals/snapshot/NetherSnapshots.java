@@ -67,6 +67,7 @@ public final class NetherSnapshots {
 
     // Invoked after packet dispatch reaches the client thread, before the old level is detached.
     public static void beforeRespawn(Minecraft minecraft, ClientLevel next) {
+        if (pending != null) pending.prepared.discard();
         pending = null;
         ClientLevel old = minecraft.level;
         LocalPlayer player = minecraft.player;
@@ -81,7 +82,7 @@ public final class NetherSnapshots {
             if (bakedLight != null && Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 bakedLight.verifyNear(old, origin.get().corner());
             pending = new Pending(scope, next, origin.get(), snapshot,
-                    AutomaticPreviews.prepareReturn(origin.get(), snapshot, bakedLight), 80);
+                    AutomaticPreviews.prepareReturn(minecraft, next, origin.get(), snapshot, bakedLight), 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
         } catch (RuntimeException ex) {
@@ -95,6 +96,7 @@ public final class NetherSnapshots {
         LocalPlayer player = minecraft.player;
         if (!current.scope.equals(PortalCacheScope.current(minecraft)) || minecraft.level != current.next ||
                 player == null || current.remaining-- <= 0) {
+            current.prepared.discard();
             pending = null;
             return;
         }
@@ -348,11 +350,11 @@ public final class NetherSnapshots {
         final ClientLevel next;
         final PortalOpening origin;
         final Capture capture;
-        final java.util.concurrent.CompletableFuture<AutomaticPreviews.PreparedReturn> prepared;
+        final AutomaticPreviews.ReturnPreparation prepared;
         int remaining;
 
         Pending(PortalCacheScope scope, ClientLevel next, PortalOpening origin, Capture capture,
-                java.util.concurrent.CompletableFuture<AutomaticPreviews.PreparedReturn> prepared, int remaining) {
+                AutomaticPreviews.ReturnPreparation prepared, int remaining) {
             this.scope = scope;
             this.next = next;
             this.origin = origin;

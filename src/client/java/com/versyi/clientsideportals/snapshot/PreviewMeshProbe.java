@@ -183,18 +183,35 @@ public final class PreviewMeshProbe {
             this.models = models;
         }
 
+        record FrozenContext(SectionCompiler compiler, net.minecraft.client.renderer.block.BlockStateModelSet models,
+                             DetachedSectionRegion.Metadata metadata) {
+            static FrozenContext freeze(Minecraft client, ClientLevel level) {
+                return new FrozenContext(terrainCompiler(client), client.getModelManager().getBlockStateModelSet(),
+                        DetachedSectionRegion.Metadata.freeze(level));
+            }
+
+            NativeMesher detached(Minecraft client, ClientLevel level, SnapshotRegion region, SnapshotBlockLight light) {
+                return new NativeMesher(client, level, region, light, compiler, models);
+            }
+        }
+
         /**
-         * Submit from the client thread. Null is normal backpressure, not a failed chunk.
+         * Submit from the client thread.  Null is normal backpressure, not a failed chunk.
          * Only the client/render thread may upload; either thread may discard/close.
          */
         CompletableFuture<NativeMesh> submit(SectionPos section) {
             if (!client.isSameThread()) throw new IllegalStateException("Portal mesh submission needs the client thread");
+            return submitDetached(section, DetachedSectionRegion.Metadata.freeze(level));
+        }
+
+        // Only the fixture uses this worker-side overload, with metadata frozen on the client.
+        CompletableFuture<NativeMesh> submitDetached(SectionPos section, DetachedSectionRegion.Metadata metadata) {
             if (!NATIVE_SLOTS.tryAcquire()) return null;
             try {
                 // The wrapper has its own biome-resolution cache. Capture its
                 // live level metadata here; worker getters only read the detached
                 // palettes and the fully propagated, now immutable light maps.
-                var input = new DetachedSectionRegion(level, region, light);
+                var input = new DetachedSectionRegion(level, region, light, metadata);
                 var future = new CompletableFuture<NativeMesh>();
                 NATIVE_MESH_WORKERS.execute(() -> build(section, input, future));
                 return future;

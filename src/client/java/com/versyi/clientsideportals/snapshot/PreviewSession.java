@@ -128,16 +128,17 @@ final class PreviewSession {
 
     static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
                                   SnapshotRegion region, SnapshotBlockLight light) {
-        startNativeNether(client, level, viewer, region, light, false);
+        startNativeNether(client, level, viewer, region, light, false, null);
     }
 
     static void startConfirmedReturn(Minecraft client, ClientLevel level, PortalOpening viewer,
-                                     SnapshotRegion region, SnapshotBlockLight light) {
-        startNativeNether(client, level, viewer, region, light, true);
+                                     SnapshotRegion region, SnapshotBlockLight light, AutomaticPreviews.EarlyReturnMeshes early) {
+        startNativeNether(client, level, viewer, region, light, true, early);
     }
 
     private static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
-                                          SnapshotRegion region, SnapshotBlockLight light, boolean confirmedReturn) {
+                                          SnapshotRegion region, SnapshotBlockLight light, boolean confirmedReturn,
+                                          AutomaticPreviews.EarlyReturnMeshes early) {
         Active previous = active;
         boolean established = previous != null && previous.level == level && viewer.equals(previous.viewer)
                 && region.destination().equals(previous.destination) && previous.establishedLive;
@@ -148,6 +149,10 @@ final class PreviewSession {
         try {
             active = next;
             queueNearby(client, region, light);
+            if (early != null && early.sameInputs(client)) {
+                next.pendingNative.putAll(early.jobs);
+                early.jobs.clear();
+            }
             next.pumpNative();
         } catch (RuntimeException failure) {
             stop();
