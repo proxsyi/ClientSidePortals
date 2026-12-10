@@ -64,12 +64,14 @@ final class PreviewSession {
     private static long pipIndexedLinks;
     private static String pipLastDirty = "no paint yet";
     private static List<PipDepth> pipLastDraw = List.of();
+    private static List<PipScreenMask> pipLastMasks = List.of();
 
     record PipDepth(int depth, int width, int height) {}
     static long pipDrawCount() { return pipDraws; }
     static String pipLastDirty() { return pipLastDirty; }
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
+    static List<PipScreenMask> pipLastMasks() { return pipLastMasks; }
     static String pipStageSummary() {
         var current = active;
         if (current == null || current.pip == null) return "active=" + (current == null ? "none" : current.viewer)
@@ -1317,7 +1319,7 @@ final class PreviewSession {
                         new PipPaint(item.view().work(), extent, scene.layers, dynamics)));
             }
             return order.isEmpty() ? null : new PipFrame(List.copyOf(order),
-                    new PipDepth(1, frame.width(), frame.height()));
+                    new PipDepth(1, frame.width(), frame.height()), outer);
         }
 
         private PipView project(Minecraft client, PortalCacheScope scope, PipParent parent, int depth,
@@ -1479,7 +1481,7 @@ final class PreviewSession {
         }
     }
 
-    private record PipFrame(List<PipRenderable> sorted, PipDepth outer) {
+    private record PipFrame(List<PipRenderable> sorted, PipDepth outer, PipScreenMask outerMask) {
         List<PipPaint> paint() { return sorted.stream().map(PipRenderable::paint).toList(); }
 
         void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
@@ -1527,6 +1529,12 @@ final class PreviewSession {
             if (changed.length() > 0) pipLastDirty = changed.toString();
             sizes.add(outer);
             pipLastDraw = List.copyOf(sizes.reversed());
+            if (Boolean.getBoolean("clientSidePortals.testPipMixed")) {
+                var masks = new ArrayList<PipScreenMask>();
+                masks.add(outerMask);
+                for (var draw : sorted.reversed()) masks.add(draw.view.clip);
+                pipLastMasks = List.copyOf(masks);
+            }
         }
     }
 
