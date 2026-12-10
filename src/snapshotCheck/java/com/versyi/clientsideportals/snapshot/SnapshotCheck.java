@@ -366,6 +366,7 @@ public final class SnapshotCheck {
 
     public static void main(String[] args) throws Exception {
         checkPipClip();
+        PipProjectiveCheck.verify();
         checkPipFilmInputs();
         checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
