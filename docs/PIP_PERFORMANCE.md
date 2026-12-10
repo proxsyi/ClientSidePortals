@@ -21,6 +21,8 @@ work. It checks and logs SDL logical and physical drawable separately, requires
 both samples in a pair to have the same drawable as well as render extent, and
 stops if either drifts. A Retina client may use a physical 1708x960 drawable for
 854x480 internal rendering; that is a 480p-*render* test, not physical 480p.
+Pin that physical drawable explicitly in both samples with
+`PIP_EXPECTED_DRAWABLE=1708x960`.
 For an explicitly chosen observed render target, use
 `PIP_OBSERVED_EXTENT=856x482`; the pair is labeled by exact extent.
 Run alone and keep the app in focus.

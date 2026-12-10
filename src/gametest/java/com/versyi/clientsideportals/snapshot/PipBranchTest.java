@@ -186,6 +186,9 @@ public final class PipBranchTest implements FabricClientGameTest {
     private static void profile(ClientGameTestContext context, String mode, Extent requested) {
         int width = requested.width(), height = requested.height();
         var chosen = configureExtent(context, requested);
+        var expectedDrawable = System.getProperty("clientSidePortals.testPipPerfDrawable");
+        if (expectedDrawable != null && !expectedDrawable.equals(chosen.drawable().toString()))
+            throw new AssertionError("PIP requires physical drawable " + expectedDrawable + "; got " + chosen);
         var begin = context.computeOnClient(client -> {
             PipPerfCounters.reset();
             var start = new Start(System.nanoTime(), PreviewSession.frameCount(), PreviewSession.firstVisibleFallbackFrames());

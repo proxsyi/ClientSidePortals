@@ -317,7 +317,11 @@ tasks.named('runClientGameTest', JavaExec) {
         if (!fixtureProcessors.isPresent() || !((height in ['480', '720', '1080']) && !extent
                 || !height && extent ==~ /[1-9][0-9]{2,3}x[1-9][0-9]{2,3}/))
             throw new GradleException('PIP benchmark requires a preset height or explicit WxH extent, and a worker limit.')
+        def drawable = providers.gradleProperty('portalPipPerfDrawable').getOrElse('')
+        if (drawable && !(drawable ==~ /[1-9][0-9]{2,3}x[1-9][0-9]{2,3}/))
+            throw new GradleException('PIP physical drawable, if pinned, must be WxH.')
         systemProperty 'clientSidePortals.testPipPerf', pipPerf.get()
+        if (drawable) systemProperty 'clientSidePortals.testPipPerfDrawable', drawable
         if (extent) systemProperty 'clientSidePortals.testPipPerfExtent', extent
         else systemProperty 'clientSidePortals.testPipPerfHeight', height
     }

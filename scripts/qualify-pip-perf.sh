@@ -26,6 +26,7 @@ if [[ -n "${PIP_OBSERVED_EXTENT:-}" ]]; then
 else
     sizes="${PIP_HEIGHTS:-480 720 1080}"
 fi
+drawable_arg="-PportalPipPerfDrawable=${PIP_EXPECTED_DRAWABLE:-}"
 for size in $sizes; do
     if [[ "$size" == extent-* ]]; then
         size_arg="-PportalPipPerfExtent=${size#extent-}"
@@ -41,7 +42,7 @@ for size in $sizes; do
         for mode in $modes; do
             log="$output/$label-${workers}workers-$repeat-$mode.log"
             ./gradlew --offline --console=plain runClientGameTest -PportalPipBranchFixtureOnly \
-                "-PportalPipPerf=$mode" "$size_arg" "-PportalFixtureProcessors=$workers" > "$log" 2>&1
+                "-PportalPipPerf=$mode" "$size_arg" "$drawable_arg" "-PportalFixtureProcessors=$workers" > "$log" 2>&1
             grep -Fx 'soundCategory_master:0.0' "$run_dir/options.txt" >/dev/null
             geometry="$(sed -n 's/.*PIP steady mode=[^ ]* \(render=[^ ]* drawable=[^ ]*\) workers=.*/\1/p' "$log")"
             test -n "$geometry"
