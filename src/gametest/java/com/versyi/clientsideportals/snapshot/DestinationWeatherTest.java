@@ -160,6 +160,10 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
                 "Real Nether return aperture drew captured weather and received a named Overworld clock outside its dimension");
         // Expire the actual portal cooldown while keeping the wet route visible and prepared.
         context.waitTicks(320);
+        if (Boolean.getBoolean("clientSidePortals.testTimedWetArrival")) {
+            verifyTimedWetArrival(context, server);
+            return;
+        }
         server.runCommand(NETHER + "tp @a 4.5 49 5.075 180 0");
         context.waitFor(client -> client.player != null && client.player.getZ() > 5.03
                 && client.player.getZ() < 5.1, 30);
@@ -182,6 +186,62 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             System.clearProperty(hold);
         }
         context.waitFor(client -> PortalTransitions.instantPreviewBlendCount() > blends, 120);
+    }
+
+    private static void verifyTimedWetArrival(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        server.runCommand(NETHER + "gamemode survival @a");
+        server.runCommand("gamerule minecraft:players_nether_portal_default_delay 20");
+        server.runCommand(NETHER + "tp @a 4.5 49 5.075 180 0");
+        context.waitFor(c -> c.player != null && !c.player.isCreative()
+                && c.player.getZ() > 5.03 && c.player.getZ() < 5.1, 50);
+        long beforeContact = context.computeOnClient(c -> PortalWeather.renderedPasses());
+        context.waitFor(c -> PortalWeather.renderedPasses() > beforeContact, 30);
+        long arrival = context.computeOnClient(c -> PreviewSession.arrivalWeatherPassCount());
+        long loads = context.computeOnClient(c -> PortalTransitions.survivalSnapshotLoadingFrameCount());
+        long peels = context.computeOnClient(c -> PortalTransitions.survivalPixelFadeFrameCount());
+        long blends = context.computeOnClient(c -> PortalTransitions.survivalTerrainBlendFrameCount());
+        long completed = context.computeOnClient(c -> PortalTransitions.completedCount());
+        String hold = "clientSidePortals.testHoldCreativeArrivalScene";
+        String loading = "clientSidePortals.testHoldLevelReadiness";
+        System.setProperty(hold, "true");
+        System.setProperty(loading, "true");
+        try {
+            context.getInput().holdKeyFor(options -> options.keyUp, 6);
+            context.waitFor(c -> c.level.dimension().equals(Level.OVERWORLD)
+                    && c.gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen
+                    && PortalTransitions.survivalSnapshotLoadingFrameCount() > loads
+                    && PortalTransitions.survivalPixelFadeFrameCount() > peels, 120);
+            context.waitFor(c -> PreviewSession.arrivalWeatherPassCount() >= arrival + 2, 50);
+            long loadingRain = context.computeOnClient(c -> PreviewSession.arrivalWeatherPassCount());
+            PortalShowcaseCapture.still(context, "timed-wet-loading");
+            System.clearProperty(loading);
+            context.waitFor(c -> c.gui.screen() == null && PreviewSession.arrivalWeatherPassCount() > loadingRain, 90);
+            var held = context.computeOnClient(c -> new long[] {
+                    PortalTransitions.snapshotFrameCount(), PreviewSession.arrivalWeatherPassCount()
+            });
+            context.waitTicks(8);
+            var next = context.computeOnClient(c -> new long[] {
+                    PortalTransitions.snapshotFrameCount(), PreviewSession.arrivalWeatherPassCount()
+            });
+            long heldFrames = next[0] - held[0];
+            if (heldFrames < 2 || next[1] - held[1] != heldFrames
+                    || context.computeOnClient(c -> PortalTransitions.survivalTerrainBlendFrameCount()) != blends
+                    || context.computeOnClient(c -> PortalTransitions.completedCount()) != completed)
+                throw new AssertionError("Wet timed snapshot paused or blended while the live scene was still held");
+            PortalShowcaseCapture.still(context, "timed-wet-held");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Timed wet crossing: rain rendered through the aperture before contact, during the loading veil, and on every one of {} sampled held frames before any live blend", heldFrames);
+        } finally {
+            System.clearProperty(hold);
+            System.clearProperty(loading);
+        }
+        context.waitFor(c -> PortalTransitions.survivalTerrainBlendFrameCount() > blends
+                && PortalTransitions.completedCount() == completed + 1
+                && c.level.getRainLevel(1) > 0.9f, 120);
+        PortalShowcaseCapture.still(context, "timed-wet-live");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Timed wet crossing blended into live Overworld with actual rain strength above 0.9");
     }
 
     private static SnapshotWeather capture(Minecraft client) {
