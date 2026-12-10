@@ -59,7 +59,9 @@ final class PreviewSession {
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
     private static final boolean PIP_MIXED_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipMixed");
-    private static final boolean PIP_BRANCH_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipBranches");
+    private static final boolean PIP_END_ROOT_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipEndRoot")
+            && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
+    private static final boolean PIP_BRANCH_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipBranches") || PIP_END_ROOT_FIXTURE;
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || PIP_MIXED_FIXTURE || PIP_BRANCH_FIXTURE)
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
@@ -882,7 +884,13 @@ final class PreviewSession {
             session.target(aperture.width(host.width, host.height), aperture.height(host.width, host.height));
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
-            session.terrain(client, encoder, layers, target, plane, destinationEye, cameraView, List.of(), facing);
+            PipRenderFrame endGraph = null;
+            if (PIP_END_ROOT_FIXTURE && complete && session.snapshotForDisplay != null) {
+                if (session.pip == null) session.pip = new PipChain();
+                endGraph = session.pip.prepareEnd(client, session, target, plane, destinationEye, source,
+                        quads, eye, aperture, facing, host.width, host.height, System.nanoTime());
+            }
+            session.terrain(client, encoder, layers, target, plane, destinationEye, cameraView, List.of(), facing, endGraph);
             if (!complete) {
                 UnreadySections.draw(encoder, session.target.target(), session.anchor,
                         session.visibleMissingSections(), target, plane, session.terrainCache.rasterWindow());
@@ -1263,14 +1271,8 @@ final class PreviewSession {
 
         PipRenderFrame prepare(Minecraft client, Active root, Matrix4f clip, Vector4f exit, Vec3 eye, Matrix4f source,
                          List<? extends Vector3fc> mask, TextCameraAngles angles, long now) {
-            var scope = PortalCacheScope.current(client);
+            var scope = refreshScope(client);
             var output = client.gameRenderer.mainRenderTarget();
-            if (!Objects.equals(scope, indexedScope)) {
-                closeTail(0);
-                clearBranches();
-                index.clear();
-                indexedScope = scope;
-            }
             if (scope == null || output == null) return null;
             var frame = new PortalPixelPolicy.Framebuffer(output.width, output.height);
             // The test uses a rectangular straight-on outer film. Both stock faces
@@ -1342,6 +1344,36 @@ final class PreviewSession {
             }
             return order.isEmpty() ? null : new PipFrame(List.copyOf(order),
                     new PipDepth(1, frame.width(), frame.height()), outer);
+        }
+
+        private PortalCacheScope refreshScope(Minecraft client) {
+            var scope = PortalCacheScope.current(client);
+            if (!Objects.equals(scope, indexedScope)) {
+                closeTail(0);
+                clearBranches();
+                index.clear();
+                indexedScope = scope;
+            }
+            return scope;
+        }
+
+        PipRenderFrame prepareEnd(Minecraft client, Active root, Matrix4f clip, Vector4f exit, Vec3 eye,
+                Matrix4f source, List<List<Vector3fc>> tiles, Vec3 sourceEye, EndViewTransform.Aperture aperture,
+                TextCameraAngles angles, int hostWidth, int hostHeight, long now) {
+            var scope = refreshScope(client);
+            if (scope == null) return null;
+            var host = new PortalPixelPolicy.Framebuffer(hostWidth, hostHeight);
+            var uvWindow = PipProjectiveWindow.ROOT.throughEnd(source, aperture, sourceEye);
+            if (uvWindow == null) return null;
+            var outer = PipScreenMask.projectTiles(source, tiles, host, null, PipProjectiveWindow.ROOT);
+            if (outer == null || !outer.coverage().onScreen()) return null;
+            var bounds = outer.boundsIn(uvWindow, host);
+            if (bounds == null) return null;
+            var extent = new PortalPixelPolicy.Framebuffer(aperture.width(hostWidth, hostHeight), aperture.height(hostWidth, hostHeight));
+            proof = "exact projected End tiles=" + tiles.size() + " mask=" + outer.coverage();
+            var start = new PipWork(root, new Matrix4f(clip), new Vector4f(exit), eye, angles, outer, uvWindow);
+            var parent = new PipParent(root, clip, exit, eye, bounds, angles, outer, uvWindow, extent);
+            return prepareBranches(client, scope, parent, start, host, now);
         }
 
         private PipRenderFrame prepareBranches(Minecraft client, PortalCacheScope scope, PipParent root,
@@ -2461,6 +2493,13 @@ final class PreviewSession {
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera) {
+            terrain(client, encoder, layers, clip, plane, eye, sourceClip, mask, textCamera, null);
+        }
+
+        void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                     List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
+                     Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera,
+                     PipRenderFrame endGraph) {
             PreviewAnimatedSprites.markActive(client, visibleSprites);
             long now = System.nanoTime();
             var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
@@ -2477,15 +2516,16 @@ final class PreviewSession {
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
             var weather = weatherFor(client);
-            PipRenderFrame pipFrame = null;
-            boolean fixture = PIP_VERTICAL_FIXTURE && !nested && viewer != null && nestedHandoff == null
+            PipRenderFrame pipFrame = endGraph;
+            boolean netherFixture = PIP_VERTICAL_FIXTURE && !nested && viewer != null && nestedHandoff == null
                     && snapshotForDisplay != null && !mask.isEmpty();
-            if (fixture) {
+            if (netherFixture) {
                 if (pip == null) pip = new PipChain();
                 pipFrame = pip.prepare(client, this, clip, plane, eye, sourceClip, mask, textCamera, now);
             }
             var pipPaint = pipFrame == null ? List.of() : pipFrame.signature();
-            var child = fixture ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
+            var child = netherFixture || PIP_END_ROOT_FIXTURE && !nested && endOpening != null
+                    ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
             boolean sameNested = child == null ? lastCompositedNested == null
                     : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
             if (sameNested && lastPipPaint.equals(pipPaint) && !movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
