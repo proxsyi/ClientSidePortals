@@ -213,11 +213,19 @@ def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFi
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 def endFixtureOnly = providers.gradleProperty('portalEndFixtureOnly').isPresent()
 def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixtureOnly').isPresent()
+def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFixture').isPresent()
+if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
+    throw new GradleException('Select the nested handoff fixture before choosing its End route.')
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
 def customDimensionFixtureOnly = providers.gradleProperty('portalCustomDimensionFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
 def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
+    if (nestedHandoffFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+            || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || endFixtureOnly
+            || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly || contentFixturesOnly
+            || irisRoute || providers.gradleProperty('portalVanillaPort').isPresent()))
+        throw new GradleException('Run the nested handoff fixture independently.')
     inputs.property('portalMaximumFixtureOnly', maximumPortalFixtureOnly)
     if (maximumPortalFixtureOnly && (turnbackFixtureOnly || arrivalReplayIsolation || nativeFallbackFixtureOnly ||
             weatherFixtureOnly || endFixtureOnly || nestedFixtureOnly || netherPropsFixtureOnly ||
@@ -324,7 +332,7 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.previewWeather', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
-    if (providers.gradleProperty('portalNestedEndHandoffFixture').isPresent())
+    if (nestedEndHandoffFixture)
         systemProperty 'clientSidePortals.testNestedEndHandoff', 'true'
     if (providers.gradleProperty('portalTextFixture').isPresent())
         systemProperty 'clientSidePortals.portalTextFixture', 'true'
