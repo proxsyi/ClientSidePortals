@@ -85,7 +85,12 @@ public final class InstantParityCapture {
                         for (int x = cx - 8; x <= cx + 8; x++) {
                             int pix = image.getPixel(x, y), r = pix >>> 16 & 255, g = pix >>> 8 & 255, b = pix & 255;
                             if (g > r + 20 && b > r + 20) counts[side]++;
-                            if (r > b + 40 && g > b + 40) counts[2 + side]++;
+                            // Low sun attenuates brightness; in atmosphere-only controls use
+                            // gold chroma, not a daylight-only fixed brightness gap.
+                            boolean gold = ArrivalAtmosphereTrace.ENABLED
+                                    ? r >= g && (long) r + g >= 4L * b && g >= b + 8
+                                    : r > b + 40 && g > b + 40;
+                            if (gold) counts[2 + side]++;
                         }
                 }
                 String directory = System.getProperty("clientSidePortals.mediaDir", "");

@@ -27,7 +27,8 @@ public final class ArrivalAtmosphereTrace {
     static void disarm() { armed = false; DETACHED.clear(); shown = null; alpha = 0; }
 
     public static void detachedDraw(RenderTarget target, Object atmosphere) {
-        if (armed && atmosphere instanceof SnapshotAtmosphere sample) DETACHED.put(target, sample);
+        // An arrival may reuse a sky rendered immediately before arming the witness.
+        if (ENABLED && atmosphere instanceof SnapshotAtmosphere sample) DETACHED.put(target, sample);
     }
 
     public static void overlay(RenderTarget target, int opacity) {
