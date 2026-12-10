@@ -32,7 +32,7 @@ import java.util.concurrent.CompletableFuture;
 public final class PipNetherCrossingTest implements FabricClientGameTest {
     private static final String N = "execute in minecraft:the_nether run ";
     private static final String OW = "execute in minecraft:overworld run ";
-    private static final PortalOpening OUTER = opening("minecraft:overworld", 62, 85, 2);
+    private static final PortalOpening OUTER = opening("minecraft:overworld", 62, 65, 2);
     private static final PortalOpening LANDING = opening("minecraft:the_nether", 6, 65, 0);
     private static final PortalOpening CHILD = opening("minecraft:the_nether", 6, 65, 8);
     private static final PortalOpening CHILD_EXIT = opening("minecraft:overworld", 62, 65, 68);
@@ -63,8 +63,8 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             server.runCommand(OW + "forceload add 48 -16 79 111");
             server.runCommand(N + "forceload add 0 -16 15 31");
             context.waitTicks(38);
-            server.runCommand(OW + "fill 55 85 -9 74 97 16 minecraft:air");
-            server.runCommand(OW + "fill 55 84 -9 74 84 16 minecraft:stone");
+            server.runCommand(OW + "fill 55 65 -9 74 77 16 minecraft:air");
+            server.runCommand(OW + "fill 55 64 -9 74 64 16 minecraft:stone");
             server.runCommand(OW + "fill 55 65 56 74 77 108 minecraft:air");
             server.runCommand(OW + "fill 55 64 56 74 64 108 minecraft:stone");
             server.runCommand(N + "fill 1 65 -8 14 77 25 minecraft:air");
@@ -105,7 +105,7 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
 
             context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
             cooldown(server);
-            server.runCommand(OW + "tp @a 64.5 85 -.5 0 0");
+            server.runCommand(OW + "tp @a 64.5 65 -.5 0 0");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
                     && Math.abs(client.player.getZ() + .5) < .025, 220);
             context.runOnClient(client -> { watch.armed = true; AutomaticPreviews.enable(true); });
