@@ -32,7 +32,9 @@ import java.util.concurrent.CompletableFuture;
 public final class PipNetherCrossingTest implements FabricClientGameTest {
     private static final String N = "execute in minecraft:the_nether run ";
     private static final String OW = "execute in minecraft:overworld run ";
-    private static final PortalOpening OUTER = opening("minecraft:overworld", 62, 65, 2);
+    private static final boolean RELINK = Boolean.getBoolean("clientSidePortals.testPipNetherRelink");
+    private static final int OUTER_Y = RELINK ? 85 : 65;
+    private static final PortalOpening OUTER = opening("minecraft:overworld", 62, OUTER_Y, 2);
     private static final PortalOpening LANDING = opening("minecraft:the_nether", 6, 65, 0);
     private static final PortalOpening CHILD = opening("minecraft:the_nether", 6, 65, 8);
     private static final PortalOpening CHILD_EXIT = opening("minecraft:overworld", 62, 65, 68);
@@ -63,8 +65,8 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             server.runCommand(OW + "forceload add 48 -16 79 111");
             server.runCommand(N + "forceload add 0 -16 15 31");
             context.waitTicks(38);
-            server.runCommand(OW + "fill 55 65 -9 74 77 16 minecraft:air");
-            server.runCommand(OW + "fill 55 64 -9 74 64 16 minecraft:stone");
+            server.runCommand(OW + "fill 55 " + OUTER_Y + " -9 74 " + (OUTER_Y + 12) + " 16 minecraft:air");
+            server.runCommand(OW + "fill 55 " + (OUTER_Y - 1) + " -9 74 " + (OUTER_Y - 1) + " 16 minecraft:stone");
             server.runCommand(OW + "fill 55 65 56 74 77 108 minecraft:air");
             server.runCommand(OW + "fill 55 64 56 74 64 108 minecraft:stone");
             server.runCommand(N + "fill 1 65 -8 14 77 25 minecraft:air");
@@ -105,7 +107,7 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
 
             context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
             cooldown(server);
-            server.runCommand(OW + "tp @a 64.5 65 -.5 0 0");
+            server.runCommand(OW + "tp @a 64.5 " + OUTER_Y + " -.5 0 0");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
                     && Math.abs(client.player.getZ() + .5) < .025, 220);
             context.runOnClient(client -> { watch.armed = true; AutomaticPreviews.enable(true); });
@@ -129,6 +131,7 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             var prior = context.computeOnClient(client -> transitionCounters());
             long beforeHeld = context.computeOnClient(client -> PreviewSession.pipHeldFrames());
             long beforeLive = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
+            long beforeFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             cooldown(server);
             // Natural input keeps the client's frame-relative position current
             // when the integrated server commits the actual instant crossing.
@@ -139,13 +142,22 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             } finally {
                 input.releaseKey(options -> options.keyUp);
             }
-            if (stale) {
+            if (RELINK || stale) {
                 context.waitFor(client -> client.gui.screen() == null, 220);
                 context.waitTicks(15);
                 if (context.computeOnClient(client -> PreviewSession.pipHeldFrames()) != beforeHeld
                         || context.computeOnClient(client -> PreviewSession.pipLiveFrames()) != beforeLive
                         || !context.computeOnClient(client -> PreviewSession.pipCrossingWitness()).isEmpty())
-                    throw new AssertionError("Stale grandchild crossed the actual Nether outer");
+                    throw new AssertionError("A rejected child crossed the actual Nether outer");
+                if (RELINK) {
+                    if (context.computeOnClient(client -> client.player.getY()) < 91
+                            || context.computeOnClient(client -> PortalTransitions.instantFallbackCount()) != beforeFallback + 1
+                            || context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts()) != beforeChecks)
+                        throw new AssertionError("Wrong actual Nether link failed to use native fallback before any pins");
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Stock Nether linked to actual high exit; native fallback and 0/0/0 stale held/live/pinned");
+                    return;
+                }
                 verifyChecks(context, beforeChecks, false);
                 var visible = new CompletableFuture<Integer>();
                 context.runOnClient(client -> Watch.capture(client.gameRenderer.mainRenderTarget(), visible));

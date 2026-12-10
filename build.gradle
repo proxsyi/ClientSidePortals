@@ -220,6 +220,9 @@ def pipNetherHandoffFixtureOnly = providers.gradleProperty('portalPipNetherHando
 def pipNetherStaleControl = providers.gradleProperty('portalPipNetherStaleControl').isPresent()
 if (pipNetherStaleControl && !pipNetherHandoffFixtureOnly)
     throw new GradleException('Select the stock Nether crossing fixture for its stale-cache control.')
+def pipNetherRelinkControl = providers.gradleProperty('portalPipNetherRelinkControl').isPresent()
+if (pipNetherRelinkControl && (!pipNetherHandoffFixtureOnly || pipNetherStaleControl))
+    throw new GradleException('Run the native Nether relink with its own selector.')
 def pipEndCrossingFixtureOnly = providers.gradleProperty('portalPipEndCrossingFixtureOnly').isPresent()
 def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPresent()
 if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
@@ -333,6 +336,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipNetherHandoff', 'true'
     if (pipNetherStaleControl)
         systemProperty 'clientSidePortals.testPipNetherStale', 'true'
+    if (pipNetherRelinkControl)
+        systemProperty 'clientSidePortals.testPipNetherRelink', 'true'
     if (pipSharpenFixture)
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
     if (timedArrivalFixtureOnly)
