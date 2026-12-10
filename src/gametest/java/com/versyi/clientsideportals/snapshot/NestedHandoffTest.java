@@ -26,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 /** Real outer travel using cached/confirmed child geometry. Only the disposable fixture synthesizes its old cache. */
 @SuppressWarnings("UnstableApiUsage")
 public final class NestedHandoffTest implements FabricClientGameTest {
+    private static final String OVERWORLD = "execute in minecraft:overworld run ";
     private static final String NETHER = "execute in minecraft:the_nether run ";
     private static final String END = "execute in minecraft:the_end run ";
     private static final PortalOpening OUTER = new PortalOpening("minecraft:overworld",
@@ -101,7 +102,7 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             childRoot.put("arrival", position);
             write(endFile, childRoot);
 
-            server.runCommand("tp @a 64.25 85 0.62 0 8");
+            server.runCommand(OVERWORLD + "tp @a 64.25 85 0.62 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() - 0.62) < 0.025, 280);
             var witness = context.computeOnClient(client -> {
@@ -121,7 +122,8 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             // Let the source player make a real timed transfer; no synthetic respawn or preview state activation.
             server.runCommand("gamerule minecraft:players_nether_portal_default_delay 30");
             server.runCommand("gamemode survival @a");
-            server.runCommand("tp @a 64.25 85 2.28 0 8");
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+            server.runCommand(OVERWORLD + "tp @a 64.25 85 2.28 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.NETHER) && witness.held.isDone(), 330);
             int heldPixels = witness.held.join();
             context.waitFor(client -> witness.live.isDone(), 140);
@@ -178,14 +180,14 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             server.runCommand(END + "fill 93 49 -8 104 56 8 minecraft:air");
             server.runCommand(END + "fill 91 48 -8 105 48 8 minecraft:stone");
             server.runCommand(END + "fill 95 49 -1 95 51 1 minecraft:nether_portal[axis=z]");
-            server.runCommand("tp @a 4.5 80 -2.25 0 8");
+            server.runCommand(OVERWORLD + "tp @a 4.5 80 -2.25 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.level.getBlockState(source).is(Blocks.END_PORTAL), 200);
             var opening = context.computeOnClient(client -> EndPortalPatch.at(client.level, source).orElseThrow());
 
             // Learn the real stock End landing and its absolute yaw/relative pitch using vanilla travel.
             long captures = EndSnapshotCapture.completedCount();
-            server.runCommand("tp @a 4.5 80 4.5 0 8");
+            server.runCommand(OVERWORLD + "tp @a 4.5 80 4.5 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null, 320);
             context.waitFor(client -> EndSnapshotCapture.completedCount() > captures, 320);
             var endRoot = NetherSnapshots.fileFor(cache.resolve("end-routes"), opening.key());
@@ -209,7 +211,7 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             root.put("destination", exit.toTag());
             write(NetherSnapshots.fileFor(cache, child), root);
 
-            server.runCommand("tp @a 4.5 80 -2.25 0 8");
+            server.runCommand(OVERWORLD + "tp @a 4.5 80 -2.25 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() + 2.25) < 0.025, 240);
             var test = context.computeOnClient(client -> {
@@ -228,7 +230,7 @@ public final class NestedHandoffTest implements FabricClientGameTest {
                 throw new AssertionError("End entrance did not show the cached Nether child before entry: " + outside);
 
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
-            server.runCommand("tp @a 4.5 80 3.18 0 8");
+            server.runCommand(OVERWORLD + "tp @a 4.5 80 3.18 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.END) && test.held.isDone(), 360);
             context.waitFor(client -> test.live.isDone(), 150);
             int held = test.held.join(), live = test.live.join();
