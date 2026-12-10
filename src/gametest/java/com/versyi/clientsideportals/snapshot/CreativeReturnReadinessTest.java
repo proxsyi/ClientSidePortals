@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import com.versyi.clientsideportals.transition.PortalTransitions;
 import com.versyi.clientsideportals.transition.ArrivalBlendCheck;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
@@ -25,14 +26,34 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     private static final PortalOpening NETHER_OPENING =
             new PortalOpening("minecraft:the_nether", new BlockPos(4, 49, 4), Direction.Axis.X, 2, 3);
 
+    private static final boolean RESIDENCY = Boolean.getBoolean("clientSidePortals.testPortalResidency");
+    private static final java.util.concurrent.atomic.AtomicReference<TurnWitness> TURN = new java.util.concurrent.atomic.AtomicReference<>();
+
+    private static final class TurnWitness {
+        final long before;
+        volatile Boolean drew;
+        TurnWitness(long before) { this.before = before; }
+    }
+
     @Override
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
         ArrivalBlendCheck.verify();
+        if (RESIDENCY) LevelRenderEvents.END_MAIN.register(render -> {
+            var witness = TURN.get();
+            var camera = render.levelState().cameraRenderState;
+            if (witness == null || witness.drew != null || camera == null
+                    || !camera.initialized || Math.abs(Math.abs(Mth.wrapDegrees(camera.yRot)) - 180) > 3) return;
+            witness.drew = PreviewSession.frameCount() > witness.before;
+        });
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
+            if (RESIDENCY) {
+                runFixture(context, false, true, true);
+                return;
+            }
             runFixture(context, true, true, false);
             if (Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly")
                     || Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) return;
@@ -66,12 +87,19 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 long approachTime = System.nanoTime() + 650_000_000L;
                 context.waitFor(c -> System.nanoTime() >= approachTime, 160);
             }
+            long entered = context.computeOnClient(client -> NetherSnapshots.usedEntrySnapshots());
             server.runCommand("tp @a 39.5 81 4.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
                     && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null
                     && client.level.getBlockState(NETHER_OPENING.corner()).is(Blocks.NETHER_PORTAL), 240);
             if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 verifyTurnback(context, server, NETHER, "4.5 49 7.5", NETHER_OPENING);
+            if (RESIDENCY) {
+                if (context.computeOnClient(c -> NetherSnapshots.usedEntrySnapshots()) <= entered)
+                    throw new AssertionError("Timed entry did not reuse the contact snapshot");
+                verifyResidency(context, server);
+                return;
+            }
             var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
             context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
             if (replay != null) replay.updateLiveAfterDeparting(server, cache, NETHER_OPENING);
@@ -275,8 +303,41 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 ? "turnback-in-nether" : "turnback-in-overworld");
     }
 
+    private static void verifyResidency(ClientGameTestContext context, TestServerContext server) {
+        var scene = context.computeOnClient(c -> PreviewSession.confirmedInstance(c.level, NETHER_OPENING));
+        if (scene == null) throw new AssertionError("Newly crossed portal has no confirmed scene");
+        server.runCommand(NETHER + "tp @a 4.5 49 7.5 0 0");
+        context.waitFor(c -> c.player != null && Math.abs(c.player.getYRot()) < 1, 30);
+        long draws = context.computeOnClient(c -> PreviewSession.frameCount());
+        context.waitTicks(45);
+        if (context.computeOnClient(c -> PreviewSession.frameCount()) != draws
+                || context.computeOnClient(c -> PreviewSession.confirmedInstance(c.level, NETHER_OPENING)) != scene)
+            throw new AssertionError("Looking away drew or discarded the resident portal snapshot");
+        var witness = new TurnWitness(draws);
+        try {
+            context.runOnClient(c -> {
+                TURN.set(witness);
+                c.player.setYRot(180);
+            });
+            context.waitFor(c -> witness.drew != null, 10);
+            if (!Boolean.TRUE.equals(witness.drew))
+                throw new AssertionError("The first camera frame toward a resident portal did not composite it");
+        } finally {
+            TURN.set(null);
+        }
+        server.runCommand(NETHER + "tp @a 4.5 49 38.5 0 0");
+        context.waitFor(c -> c.player != null && c.player.getZ() > 37
+                && PreviewSession.confirmedInstance(c.level, NETHER_OPENING) == null, 40);
+        LoggerFactory.getLogger("client_side_portals_test")
+                .info("Contact snapshot persisted offscreen, drew on first return frame, and released beyond range");
+    }
+
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,
                                                               TestSingleplayerContext game, boolean checkReplay) {
+        if (RESIDENCY) context.runOnClient(c -> {
+            c.options.renderDistance().set(8);
+            c.options.simulationDistance().set(8);
+        });
         game.getConnection().waitForChunksRender();
         var server = game.getServer();
         buildPortals(context, server);

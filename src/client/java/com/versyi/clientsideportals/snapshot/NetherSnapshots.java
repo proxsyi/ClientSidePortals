@@ -63,6 +63,24 @@ public final class NetherSnapshots {
             }, new ThreadPoolExecutor.DiscardOldestPolicy());
     private static Pending pending;
     private static ApproachLight approach;
+    private static PortalEntry entry;
+    private static long usedEntrySnapshots;
+
+    static long usedEntrySnapshots() { return usedEntrySnapshots; }
+
+    private record PortalEntry(PortalCacheScope scope, ClientLevel level, PortalOpening opening, Capture data,
+                               java.util.concurrent.CompletableFuture<AutomaticPreviews.PreparedReturn> prepared) {}
+
+    private static PortalEntry takeEntry() {
+        var result = entry;
+        entry = null;
+        return result;
+    }
+
+    private static void discardEntry() {
+        var old = takeEntry();
+        if (old != null) AutomaticPreviews.discardReturn(old.prepared());
+    }
 
     private record ApproachLight(PortalCacheScope scope, ClientLevel level, PortalOpening opening,
                                  java.util.concurrent.CompletableFuture<PreparedLight> future,
@@ -75,13 +93,29 @@ public final class NetherSnapshots {
     public static void beforeRespawn(Minecraft minecraft, ClientLevel next) {
         if (pending != null) AutomaticPreviews.discardReturn(pending.prepared);
         pending = null;
+        var entered = takeEntry();
         var previousApproach = approach;
         approach = null;
         ClientLevel old = minecraft.level;
         LocalPlayer player = minecraft.player;
         PortalCacheScope scope = PortalCacheScope.current(minecraft);
-        if (old == null || player == null || scope == null || !isNetherPair(old, next)) return;
+        if (old == null || player == null || scope == null || !isNetherPair(old, next)) {
+            if (entered != null) AutomaticPreviews.discardReturn(entered.prepared());
+            return;
+        }
         Optional<PortalOpening> origin = PortalOpening.nearPlayer(old, player.getBoundingBox(), 0.35);
+        if (entered != null) {
+            if (entered.level() == old && scope.equals(entered.scope())
+                    && origin.filter(entered.opening()::equals).isPresent()
+                    && !entered.prepared().isCompletedExceptionally()) {
+                pending = new Pending(scope, next, entered.opening(), entered.data(), entered.prepared(), 80);
+                ++usedEntrySnapshots;
+                LOGGER.info("Reused snapshot from portal contact ({} loaded chunks, {} sections)",
+                        entered.data().columns().size(), entered.data().sections().size());
+                return;
+            }
+            AutomaticPreviews.discardReturn(entered.prepared());
+        }
         if (origin.isEmpty()) return;
         try {
             long start = System.nanoTime();
@@ -95,12 +129,49 @@ public final class NetherSnapshots {
                             bakedLight == null ? CrossingLight.copyBlock(old, snapshot.columns()) : null,
                             previousApproach != null && previousApproach.level() == old
                                     && previousApproach.scope().equals(scope) && previousApproach.opening().equals(origin.get())
-                                    ? previousApproach.future().getNow(null) : null), 80);
+                                    ? previousApproach.future().getNow(null) : null, 4), 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
         } catch (RuntimeException ex) {
             LOGGER.warn("Could not capture the departing level; keeping vanilla portal rendering", ex);
         }
+    }
+
+    // Stage the actual source as soon as the player's collision box reaches this opening.
+    // Only a server-confirmed link can later publish or persist this snapshot.
+    private static void stageEntry(Minecraft client) {
+        ClientLevel level = client.level;
+        LocalPlayer player = client.player;
+        if (!AutomaticPreviews.enabled() || level == null || player == null
+                || !level.dimension().equals(Level.OVERWORLD) && !level.dimension().equals(Level.NETHER)
+                || player.isOnPortalCooldown()) {
+            discardEntry();
+            return;
+        }
+        var opening = PortalOpening.nearPlayer(level, player.getBoundingBox(), 0.12);
+        if (opening.isEmpty()) {
+            discardEntry();
+            return;
+        }
+        var scope = PortalCacheScope.current(client);
+        if (scope == null) {
+            discardEntry();
+            return;
+        }
+        if (entry != null && entry.level() == level && scope.equals(entry.scope())
+                && entry.opening().equals(opening.get())) return;
+        discardEntry();
+        var source = opening.get();
+        var snapshot = capture(level, player.chunkPosition(), player.getEyePosition(), client.options.getEffectiveRenderDistance());
+        var baked = level.dimension().equals(Level.NETHER) ? CrossingLight.capture(level, snapshot.columns()) : null;
+        var prewarmed = approach != null && approach.level() == level && scope.equals(approach.scope())
+                && approach.opening().equals(source) ? approach.future().getNow(null) : null;
+        // The stock dimensions share this connection's biome registry and exact zoom seed.
+        var prepared = AutomaticPreviews.prepareReturn(client, level, level, player.getYRot(), source, snapshot, baked,
+                baked == null ? copySkySources(level, snapshot.columns()) : java.util.Map.of(),
+                baked == null ? CrossingLight.copyBlock(level, snapshot.columns()) : null, prewarmed, 3);
+        entry = new PortalEntry(scope, level, source, snapshot, prepared);
+        LOGGER.debug("Staged source snapshot at first contact with {}", source);
     }
 
     private static java.util.Map<Long, int[]> copySkySources(ClientLevel level, List<ChunkPos> columns) {
@@ -180,7 +251,7 @@ public final class NetherSnapshots {
                 new ListTag(), new ListTag(), new ListTag(), level.getMinSectionY(), level.getMaxSectionY(), null,
                 SnapshotAtmosphere.capture(level, eye), SnapshotLighting.capture(level, eye),
                 level.dimensionType().hasSkyLight(), level.dimensionType().cardinalLightType(),
-                SnapshotWeather.capture(level, eye, new java.util.HashSet<>(columns)));
+                SnapshotWeather.DRY);
     }
 
     private static final ExecutorService APPROACH_WORKER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
@@ -227,16 +298,27 @@ public final class NetherSnapshots {
 
     public static void tick(Minecraft minecraft) {
         try {
+            stageEntry(minecraft);
             stageApproach(minecraft);
         } catch (RuntimeException failure) {
             approach = null;
             LOGGER.debug("Skipped speculative approach lighting", failure);
         }
+        tryPublishArrival(minecraft, true);
+    }
+
+    /** The position packet can bind a prepared exit without waiting for the next tick. */
+    public static void onArrivalPosition(Minecraft minecraft) {
+        tryPublishArrival(minecraft, false);
+    }
+
+    private static void tryPublishArrival(Minecraft minecraft, boolean expireTick) {
         Pending current = pending;
         if (current == null) return;
         LocalPlayer player = minecraft.player;
         if (!current.scope.equals(PortalCacheScope.current(minecraft)) || minecraft.level != current.next ||
-                player == null || current.remaining-- <= 0) {
+                player == null || expireTick && current.remaining-- <= 0) {
+            if (!expireTick) return;
             AutomaticPreviews.discardReturn(current.prepared);
             pending = null;
             return;

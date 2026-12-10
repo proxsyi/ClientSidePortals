@@ -37,6 +37,8 @@ import java.util.Objects;
 /** Developer-only live pass for bounded captured regions and aligned Nether openings. */
 final class PreviewSession {
     private static final double MAX_DISTANCE = 20;
+    // Hysteresis past the draw cutoff: looking away never releases this scene.
+    private static final double RESIDENCY_DISTANCE = 26;
     private static final int MAX_RESIDENT_SECTIONS = 192; // legacy End path
     private static final int MAX_NATIVE_NETHER_SECTIONS = 960;
     private static final long MAX_NATIVE_NETHER_BYTES = 112L * 1024 * 1024;
@@ -91,6 +93,8 @@ final class PreviewSession {
                 return;
             }
             if (client.level != session.level || !stillLit(session)
+                    || session.confirmedReturn && (client.player == null
+                        || !inResidencyRange(session.viewer, client.player.position()))
                     || session.ambientOcclusion != client.options.ambientOcclusion().get()
                     || session.biomeBlendRadius != client.options.biomeBlendRadius().get()
                     || session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
@@ -315,6 +319,23 @@ final class PreviewSession {
 
     static LocalOverworldEnvironment.Reading renderedOverworld() {
         return active == null ? null : active.renderedOverworld;
+    }
+
+    static boolean inResidencyRange(PortalOpening opening, Vec3 position) {
+        return NetherViewTransform.center(opening).distanceToSqr(position) <= RESIDENCY_DISTANCE * RESIDENCY_DISTANCE;
+    }
+
+    /** Identity of the currently retained instance, for first-frame and lifetime fixtures. */
+    static Object confirmedInstance(ClientLevel level, PortalOpening opening) {
+        var current = active;
+        return current != null && current.confirmedReturn && current.level == level && opening.equals(current.viewer)
+                ? current : null;
+    }
+
+    static boolean keepsNearbyReturn(Minecraft client, ClientLevel level) {
+        var session = active;
+        return session != null && session.confirmedReturn && session.level == level && client.player != null
+                && inResidencyRange(session.viewer, client.player.position()) && stillLit(session);
     }
 
     static boolean isActiveFor(ClientLevel level, PortalOpening portal) {
@@ -615,7 +636,8 @@ final class PreviewSession {
             if (faces.size() == 2 && !camera.cullFrustum.isVisible(box)) {
                 // Already-loaded cache only. While looking away, prepare the
                 // direction the player would see if they turned toward this opening.
-                session.predictTurn(Minecraft.getInstance(), position, camera.projectionMatrix);
+                session.predictTurn(client, position, camera.projectionMatrix);
+                if (session.confirmedReturn) session.pumpNative();
                 return;
             }
         }

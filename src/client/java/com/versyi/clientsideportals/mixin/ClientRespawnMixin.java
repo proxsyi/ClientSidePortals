@@ -34,7 +34,9 @@ abstract class ClientRespawnMixin {
 
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))
     private void clientSidePortals$afterAuthoritativeMove(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
-        PortalTransitions.onServerPosition(Minecraft.getInstance());
+        var client = Minecraft.getInstance();
+        PortalTransitions.onServerPosition(client);
+        NetherSnapshots.onArrivalPosition(client);
     }
 
     @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"))

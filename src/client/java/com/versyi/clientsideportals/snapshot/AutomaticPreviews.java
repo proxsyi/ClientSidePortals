@@ -99,6 +99,9 @@ final class AutomaticPreviews {
             return;
         }
         if (fresh != null && (fresh.level() != level || !fresh.scope().equals(scope))) fresh = null;
+        // An already bound return is a resident scene, not a discovery-ray result.
+        // Do not let a different offscreen or glanced-at cache replace it while nearby.
+        if (PreviewSession.keepsNearbyReturn(client, level)) return;
         var next = sight(client, level, scope);
         if (wantedLevel != level || !java.util.Objects.equals(wanted, next)) {
             wantedLevel = level;
@@ -139,7 +142,8 @@ final class AutomaticPreviews {
                 LOGGER.debug("Portal cache unavailable; keeping vanilla", failure);
                 return;
             }
-            if (prepared == null || !next.equals(sight(client, level, scope))) return;
+            if (prepared == null || PreviewSession.keepsNearbyReturn(client, level)
+                    || !next.equals(sight(client, level, scope))) return;
             if (next.route.opening() instanceof PortalOpening opening) DISTANT_WARMUP.confirm(scope, opening);
             try {
                 var current = (java.util.function.BooleanSupplier) () -> enabled && generation == started && client.level == level;
@@ -164,7 +168,7 @@ final class AutomaticPreviews {
         private boolean ao;
 
         static EarlyMeshes stage(Minecraft client, ClientLevel departing, ClientLevel arrived, float yaw, PortalOpening source,
-                                 NetherSnapshots.Capture data, NetherSnapshots.PreparedLight earlier) throws IOException {
+                                 NetherSnapshots.Capture data, NetherSnapshots.PreparedLight earlier, int meshLimit) throws IOException {
             var result = new EarlyMeshes();
             result.exact = SnapshotRegion.fromCapture(source, data);
             boolean readyApproach = earlier != null && NetherSnapshots.sameGuardLightInputs(earlier.capture(), data, source);
@@ -198,7 +202,7 @@ final class AutomaticPreviews {
                     })).toList();
             try {
                 for (var section : queue) {
-                    if (result.jobs.size() >= 4) break; // keep capacity for exact uncovered work
+                    if (result.jobs.size() >= meshLimit) break; // keep capacity for exact uncovered work
                     var future = compiler.submit(section);
                     if (future == null) break;
                     result.jobs.put(section, future);
@@ -277,12 +281,12 @@ final class AutomaticPreviews {
     static CompletableFuture<PreparedReturn> prepareReturn(Minecraft client, ClientLevel departing, ClientLevel arrived, float yaw,
                                                                PortalOpening source, NetherSnapshots.Capture data,
                                                                CrossingLight lights, Map<Long, int[]> skySources,
-                                                               CrossingLight.Layer block, NetherSnapshots.PreparedLight prewarmed) {
+                                                               CrossingLight.Layer block, NetherSnapshots.PreparedLight prewarmed, int meshLimit) {
         if (!enabled) return CompletableFuture.completedFuture(null);
         EarlyMeshes early = new EarlyMeshes();
         if (lights == null) {
             try {
-                early = EarlyMeshes.stage(client, departing, arrived, yaw, source, data, prewarmed);
+                early = EarlyMeshes.stage(client, departing, arrived, yaw, source, data, prewarmed, meshLimit);
             } catch (IOException | RuntimeException failure) {
                 LOGGER.debug("Could not stage early guarded meshes; using full detached lighting", failure);
             }
@@ -316,7 +320,7 @@ final class AutomaticPreviews {
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back binding at {} to {}", client.player == null ? null : client.player.position(), viewer);
                 if (prepared == null || client.player == null
-                        || PortalOpening.nearPlayer(arrived, client.player.getBoundingBox(), 5).filter(viewer::equals).isEmpty()
+                        || !PreviewSession.inResidencyRange(viewer, client.player.position())
                         || PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
                 DISTANT_WARMUP.confirm(scope, viewer);
                 try {
