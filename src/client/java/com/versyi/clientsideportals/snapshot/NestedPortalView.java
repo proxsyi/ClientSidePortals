@@ -37,6 +37,14 @@ final class NestedPortalView {
             });
     private static final BlockPos OCCLUDED = new BlockPos(0, Integer.MIN_VALUE, 0);
 
+    static CompletableFuture<PipApertureIndex> indexForPip(PortalCacheScope scope, SnapshotRegion snapshot) {
+        try {
+            return CompletableFuture.supplyAsync(() -> PipApertureIndex.forScene(null, scope, snapshot, 0), READER);
+        } catch (java.util.concurrent.RejectedExecutionException exhausted) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
     record Candidate(CachedPortalRoute.Sighting<?> sighting, BlockPos witness) {}
     record Geometry(Matrix4f source, Matrix4f target, Vector4f exit, Vec3 eye,
                     ApertureSectionCull.Bounds bounds, List<List<Vector3fc>> quads, List<Vector3fc> points,

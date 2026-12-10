@@ -58,6 +58,7 @@ final class PreviewSession {
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
+    private static final boolean PIP_MIXED_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipMixed");
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || Boolean.getBoolean("clientSidePortals.testPipMixed"))
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
@@ -1343,8 +1344,25 @@ final class PreviewSession {
                 edges.add(edge);
             }
             var origin = sectionOrigin(parent.scene.anchor);
-            var candidate = edge.reader.find(parent.scene.snapshotForDisplay, parent.scene.destination, origin,
-                    parent.eye, parent.clip, parent.exit, parent.bounds, now);
+            NestedPortalView.Candidate candidate;
+            if (PIP_MIXED_FIXTURE) {
+                var indexed = edge.indexed(scope, parent.scene.snapshotForDisplay, now);
+                if (indexed == null) { edge.proof = "awaiting exact scene index"; return null; }
+                var destination = parent.scene.destination;
+                var skipped = destination == null ? null : new CachedPortalRoute.Sighting<>(CachedPortalRoute.NETHER, destination);
+                var query = indexed.visible(scope, parent.scene.snapshotForDisplay, 0, parent.scene, origin,
+                        parent.eye, parent.clip, parent.exit, frame, parent.inherited, parent.window, skipped);
+                // The first mixed proof is one chain only. An unresolved or unobserved
+                // winning candidate leaves its vanilla surface; never invent another route.
+                var projected = query.candidates().stream()
+                        .max(java.util.Comparator.comparingDouble(item -> item.mask().coverage().coveredPixels()))
+                        .orElse(null);
+                if (projected == null && !query.complete()) { edge.proof = "projected aperture work deferred"; return null; }
+                candidate = projected == null ? null : new NestedPortalView.Candidate(projected.sighting(), projected.witness());
+            } else {
+                candidate = edge.reader.find(parent.scene.snapshotForDisplay, parent.scene.destination, origin,
+                        parent.eye, parent.clip, parent.exit, parent.bounds, now);
+            }
             if (candidate == null) {
                 edge.proof = "no visible cached opening, origin=" + origin + ", eye=" + origin.add(parent.eye)
                         + ", clip=" + parent.clip + ", exit=" + parent.exit + ", bounds=" + parent.bounds;
@@ -1427,6 +1445,7 @@ final class PreviewSession {
             while (edges.size() > from) {
                 var removed = edges.removeLast();
                 removed.reader.discard();
+                removed.clearIndex();
                 removed.release();
             }
         }
@@ -1444,6 +1463,36 @@ final class PreviewSession {
         PortalOpening checkedChildFilm;
         boolean uncoveredFilm;
         String proof = "unprepared";
+        SnapshotRegion indexedSnapshot;
+        java.util.concurrent.CompletableFuture<PipApertureIndex> indexWork;
+        PipApertureIndex apertureIndex;
+        long indexRetry;
+
+        PipApertureIndex indexed(PortalCacheScope scope, SnapshotRegion snapshot, long now) {
+            if (indexedSnapshot != snapshot) {
+                clearIndex();
+                indexedSnapshot = snapshot;
+            }
+            if (apertureIndex != null && apertureIndex.current(scope, snapshot, 0)) return apertureIndex;
+            if (indexWork == null) {
+                if (now < indexRetry) return null;
+                indexWork = NestedPortalView.indexForPip(scope, snapshot);
+            }
+            if (indexWork.isDone()) {
+                try { apertureIndex = indexWork.getNow(null); }
+                catch (java.util.concurrent.CompletionException unavailable) { apertureIndex = null; }
+                indexWork = null;
+                indexRetry = now + 100_000_000L;
+            }
+            return apertureIndex;
+        }
+
+        void clearIndex() {
+            if (indexWork != null) indexWork.cancel(false);
+            indexWork = null;
+            apertureIndex = null;
+            indexRetry = 0;
+        }
 
         boolean uncoveredFilm(PortalOpening paintedChild) {
             var sections = scene.selectedNativeSections;
@@ -1540,7 +1589,7 @@ final class PreviewSession {
             if (changed.length() > 0) pipLastDirty = changed.toString();
             sizes.add(outer);
             pipLastDraw = List.copyOf(sizes.reversed());
-            if (Boolean.getBoolean("clientSidePortals.testPipMixed")) {
+            if (PIP_MIXED_FIXTURE) {
                 var masks = new ArrayList<PipScreenMask>();
                 masks.add(outerMask);
                 for (var draw : sorted.reversed()) masks.add(draw.view.clip);
