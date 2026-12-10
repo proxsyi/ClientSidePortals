@@ -84,7 +84,7 @@ final class InstantTurnCapture {
     }
 
     private static void align(ClientGameTestContext context, TestServerContext server, int yaw) {
-        server.runCommand("tp @a 40 81 7.5 " + yaw + " 0");
+        server.runCommand("tp @a 40.0 81 7.5 " + yaw + " 0");
         context.waitFor(c -> c.player != null && Math.abs(c.player.getX()-40) < .01
                 && Math.abs(c.player.getZ()-7.5) < .01 && Math.abs(Mth.wrapDegrees(c.player.getYRot()-yaw)) < .1f, 30);
     }
