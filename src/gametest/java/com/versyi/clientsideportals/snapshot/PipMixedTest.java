@@ -183,8 +183,10 @@ public final class PipMixedTest implements FabricClientGameTest {
             Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
                 var counts = new int[3];
-                for (int y = image.getHeight() / 5; y < image.getHeight() * 4 / 5; y++) {
-                    for (int x = image.getWidth() / 5; x < image.getWidth() * 4 / 5; x++) {
+                // Use projected portal geometry, never an arbitrary centered screenshot crop.
+                var outer = masks.getFirst().coverage();
+                for (int y = (int) Math.floor(outer.top()); y < Math.ceil(outer.bottom()) && y < image.getHeight(); y++) {
+                    for (int x = (int) Math.floor(outer.left()); x < Math.ceil(outer.right()) && x < image.getWidth(); x++) {
                         int c = image.getPixel(x, y);
                         int r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
                         if (!masks.get(0).containsPixel(x, y)) continue;
