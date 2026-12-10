@@ -356,11 +356,19 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
 
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,
                                                               TestSingleplayerContext game, boolean checkReplay) {
-        if (RESIDENCY) context.runOnClient(c -> {
-            c.options.renderDistance().set(8);
-            c.options.simulationDistance().set(8);
-        });
-        game.getConnection().waitForChunksRender();
+        if (RESIDENCY) {
+            context.runOnClient(c -> {
+                c.options.renderDistance().set(8);
+                c.options.simulationDistance().set(8);
+            });
+            // Vanilla's view distance has clipped corners, so Fabric's nominal
+            // full-square render wait never finishes at 8. Independently assert
+            // the required 260 actual columns above at the source portal.
+            context.waitFor(c -> c.player != null && c.level != null && c.gui.screen() == null
+                    && c.level.hasChunk(c.player.chunkPosition().x(), c.player.chunkPosition().z()), 120);
+        } else {
+            game.getConnection().waitForChunksRender();
+        }
         var server = game.getServer();
         buildPortals(context, server);
         return checkReplay ? ArrivalReplayIsolationCheck.prepare(context, server) : null;
