@@ -146,16 +146,9 @@ public final class PortalTexts {
 
     static void drawDetached(Minecraft client, CommandEncoder encoder, RenderTarget target, Matrix4f clip,
                              Vector4f plane, Vec3 origin, Vec3 eye, GpuTextureView lightmap,
-                             List<SnapshotTexts> labels) {
+                             List<SnapshotTexts> labels, TextCameraAngles orientation) {
         if (labels.isEmpty()) return;
-        // Recover the destination camera's forward vector from the actual world
-        // projection. This follows both rotated Nether and horizontal End views.
-        var inverse = new Matrix4f(clip).invert();
-        var mid = new Vector4f(0, 0, 0.5f, 1).mul(inverse);
-        if (!mid.isFinite() || mid.w == 0) return;
-        var forward = new Vec3(mid.x / mid.w, mid.y / mid.w, mid.z / mid.w).subtract(eye).normalize();
-        float yaw = (float) Math.toDegrees(Math.atan2(-forward.x, forward.z));
-        float pitch = (float) Math.toDegrees(Math.asin(Math.clamp(-forward.y, -1, 1)));
+        float yaw = orientation.yaw(), pitch = orientation.pitch();
         var geometry = new Geometry(client.font);
         var pose = new PoseStack();
         var camera = new CameraRenderState();

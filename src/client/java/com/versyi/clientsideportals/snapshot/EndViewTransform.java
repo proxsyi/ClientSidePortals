@@ -24,9 +24,12 @@ final class EndViewTransform {
     }
 
     Vec3 mapPoint(Vec3 point) {
-        Vec3 delta = point.subtract(from);
-        var mapped = rotation.transform(new Vector3f((float) delta.x, (float) delta.y, (float) delta.z));
-        return to.add(mapped.x, mapped.y, mapped.z);
+        return to.add(mapVector(point.subtract(from)));
+    }
+
+    Vec3 mapVector(Vec3 direction) {
+        var mapped = rotation.transform(new Vector3f((float) direction.x, (float) direction.y, (float) direction.z));
+        return new Vec3(mapped.x, mapped.y, mapped.z);
     }
 
     Matrix4f orientForTarget(Matrix4f sourceView) {

@@ -447,7 +447,8 @@ final class PreviewSession {
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
             var drawAtmosphere = current.terrainAtmosphere(client, eye, clock);
             current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, drawAtmosphere);
-            current.drawProps(client, encoder, eye, clip, plane, current.propsForRender());
+            current.drawProps(client, encoder, eye, clip, plane, current.propsForRender(),
+                    new TextCameraAngles(yaw, pitch));
             PreviewChests.draw(client, encoder, current.target, current.chests, sectionOrigin(current.anchor),
                     eye, clip, plane, current.snapshotLight,
                     current.snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
@@ -686,7 +687,8 @@ final class PreviewSession {
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
-            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points);
+            session.terrain(Minecraft.getInstance(), encoder, layers, clip, plane, localEye, common, points,
+                    mapping.mapTextCamera(camera.yRot, camera.xRot));
             if (!complete) {
                 var raster = session.terrainCache.rasterWindow();
                 UnreadySections.draw(encoder, session.target.target(), session.anchor, session.visibleMissingSections(),
@@ -764,7 +766,9 @@ final class PreviewSession {
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!refreshing.isEmpty()) session.terrainCache.invalidate();
-            session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points);
+            session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points,
+                    TextCameraAngles.fromBasis(map.mapVector(Vec3.directionFromRotation(camera.xRot, camera.yRot)),
+                            map.mapVector(Vec3.directionFromRotation(0, camera.yRot + 90))));
             if (!refreshing.isEmpty()) {
                 UnreadySections.draw(encoder, session.target.target(), session.anchor, refreshing, target, plane,
                         session.terrainCache.rasterWindow());
@@ -1643,7 +1647,8 @@ final class PreviewSession {
         }
 
         void drawProps(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
-                       Vec3 eye, Matrix4f clip, Vector4f plane, LocalPreviewProps.View props) {
+                       Vec3 eye, Matrix4f clip, Vector4f plane, LocalPreviewProps.View props,
+                       TextCameraAngles textCamera) {
             Vec3 origin = sectionOrigin(anchor);
             if (props == null) {
                 dropDraws += PreviewDrops.draw(client, encoder, target.target(), decor, origin, eye, clip, plane);
@@ -1654,7 +1659,7 @@ final class PreviewSession {
                         snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                         target.lightmap(client));
                 PortalTexts.drawDetached(client, encoder, target.target(), clip, plane, origin, eye,
-                        target.lightmap(client), props.texts());
+                        target.lightmap(client), props.texts(), textCamera);
             } catch (RuntimeException failure) {
                 // A broken or unsupported prop must never turn off the aperture.
                 if (!propFailureLogged) {
@@ -1713,7 +1718,7 @@ final class PreviewSession {
 
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
-                     Matrix4f sourceClip, List<? extends Vector3fc> mask) {
+                     Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera) {
             PreviewAnimatedSprites.markActive(client, visibleSprites);
             long now = System.nanoTime();
             var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
@@ -1758,7 +1763,7 @@ final class PreviewSession {
             renderedOverworld = clock;
             PreviewTiming.terrain(record);
             long decorations = PreviewTiming.start();
-            drawProps(client, encoder, eye, clip, plane, props);
+            drawProps(client, encoder, eye, clip, plane, props, textCamera);
             lastTargetProps = props;
             lastPropsDrawNanos = now;
             PreviewChests.draw(client, encoder, target, chests, sectionOrigin(anchor), eye, clip, plane, snapshotLight,
