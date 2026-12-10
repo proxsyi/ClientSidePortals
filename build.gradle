@@ -317,6 +317,17 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipVertical', 'true'
     if (pipMixedFixtureOnly)
         systemProperty 'clientSidePortals.testPipMixed', 'true'
+    def pipPerf = providers.gradleProperty('portalPipCombinedPerfHeight').getOrElse('')
+    if (pipPerf) {
+        if (!pipBranchFixtureOnly || !(pipPerf in ['480', '720']) || fixtureProcessors.getOrElse('') != '2')
+            throw new GradleException('Combined performance fixture requires branch proof, 480/720 render, and exactly two visible processors.')
+        def drawable = providers.gradleProperty('portalPipCombinedPerfDrawable').getOrElse('')
+        if (!(drawable ==~ /[1-9][0-9]{2,3}x[1-9][0-9]{2,3}/))
+            throw new GradleException('The matching physical drawable must be explicitly pinned.')
+        systemProperty 'clientSidePortals.testPipPerf', 'branch'
+        systemProperty 'clientSidePortals.testPipPerfHeight', pipPerf
+        systemProperty 'clientSidePortals.testPipPerfDrawable', drawable
+    }
     if (pipBranchFixtureOnly || pipLoopFixtureOnly)
         systemProperty 'clientSidePortals.testPipBranches', 'true'
     if (pipLoopFixtureOnly)

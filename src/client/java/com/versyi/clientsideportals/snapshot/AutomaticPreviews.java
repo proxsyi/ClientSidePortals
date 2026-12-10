@@ -148,7 +148,10 @@ final class AutomaticPreviews {
             try {
                 var current = (java.util.function.BooleanSupplier) () -> enabled && generation == started && client.level == level;
                 if (next.kind == Discovery.DISTANT) prepared.prewarm(client, level, current);
-                else prepared.start(client, level, current);
+                else {
+                    if (PipPerfCounters.ON) PipPerfCounters.lookup();
+                    prepared.start(client, level, current);
+                }
             } catch (RuntimeException e) {
                 LOGGER.warn("Could not activate the cached portal preview", e);
             }

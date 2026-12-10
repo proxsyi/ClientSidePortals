@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -10,6 +11,8 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
+import org.lwjgl.sdl.SDLVideo;
+import org.lwjgl.system.MemoryStack;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -30,8 +33,11 @@ public final class PipBranchTest implements FabricClientGameTest {
     private static final PortalOpening DEEP = ow(-10, 20, 5), DEEP_LAND = nether(-10, 40, 5);
 
     @Override public void runTest(ClientGameTestContext context) {
-        if (!Boolean.getBoolean("clientSidePortals.testPipBranches")) return;
-        try (var world = context.worldBuilder().create()) {
+        var profile = System.getProperty("clientSidePortals.testPipPerf");
+        if (profile == null && !Boolean.getBoolean("clientSidePortals.testPipBranches")) return;
+        var builder = context.worldBuilder();
+        if (profile != null) builder.adjustSettings(state -> state.setSeed("609846234788765"));
+        try (var world = builder.create()) {
             var server = world.getServer();
             var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
             context.runOnClient(client -> {
@@ -39,6 +45,10 @@ public final class PipBranchTest implements FabricClientGameTest {
                     throw new AssertionError("Branch fixture audio must be muted");
                 client.options.fovEffectScale().set(0d);
                 client.options.bobView().set(false);
+                if (profile != null) {
+                    client.options.enableVsync().set(false);
+                    client.options.framerateLimit().set(260);
+                }
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
@@ -67,6 +77,10 @@ public final class PipBranchTest implements FabricClientGameTest {
             position(server, OW, -1.5, 0);
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() + 1.5) < .03, 240);
+            if (profile != null) {
+                profile(context, server, requestedExtent());
+                return;
+            }
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             try {
                 context.waitFor(client -> proof(LEFT) != null && proof(RIGHT) != null && proof(DEEP) != null, 390);
@@ -95,6 +109,175 @@ public final class PipBranchTest implements FabricClientGameTest {
                     Arrays.toString(readback), rightPixels);
         }
     }
+
+    private record Start(long wall, long rootFrames, long fallback) {}
+
+    private record Extent(int width, int height) {
+        @Override public String toString() { return width + "x" + height; }
+    }
+
+    private record Sizes(Extent logical, Extent drawable, Extent target, float density) {
+    }
+
+    private static Extent requestedExtent() {
+        var explicit = System.getProperty("clientSidePortals.testPipPerfExtent");
+        if (explicit != null) {
+            var parts = explicit.split("x", -1);
+            return new Extent(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        }
+        int height = Integer.getInteger("clientSidePortals.testPipPerfHeight");
+        // 854 is the nearest even width to the nominal 16:9 480p request (853.33).
+        return new Extent(Math.round(height * 16 / 18f) * 2, height);
+    }
+
+    private static Sizes sizes(Minecraft client) {
+        var window = client.getWindow();
+        try (var stack = MemoryStack.stackPush()) {
+            var w = stack.mallocInt(1);
+            var h = stack.mallocInt(1);
+            if (!SDLVideo.SDL_GetWindowSize(window.handle(), w, h))
+                throw new AssertionError("SDL did not report the logical window size");
+            var drawable = window.queryFramebufferSize();
+            var target = client.gameRenderer.mainRenderTarget();
+            return new Sizes(new Extent(w.get(0), h.get(0)), new Extent(drawable.width(), drawable.height()),
+                    new Extent(target.width, target.height), window.getPixelDensity());
+        }
+    }
+
+    private static Sizes configureExtent(ClientGameTestContext context, Extent requested) {
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        Sizes observed = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            observed = context.computeOnClient(client -> sizes(client));
+            if (observed.target().equals(requested)) {
+                context.waitTicks(5);
+                var settled = context.computeOnClient(client -> sizes(client));
+                if (settled.equals(observed)) {
+                    log.info("PIP exact render target {} verified: {}", requested, settled);
+                    return settled;
+                }
+                observed = settled;
+            }
+            // Minecraft's main target can track logical rather than physical drawable
+            // pixels. Calibrate against the actual target consumers use, not SDL density.
+            var before = observed;
+            int logicalW = Math.round((float) requested.width() * before.logical().width() / before.target().width());
+            int logicalH = Math.round((float) requested.height() * before.logical().height() / before.target().height());
+            log.info("PIP resize {} / 3: observed {}, requesting logical {}x{} for render target {}", attempt, before,
+                    logicalW, logicalH, requested);
+            context.runOnClient(client -> client.getWindow().setWindowed(logicalW, logicalH));
+            context.waitTicks(8);
+        }
+        observed = context.computeOnClient(client -> sizes(client));
+        if (!observed.target().equals(requested))
+            throw new AssertionError("PIP requires exact render target " + requested + "; got " + observed);
+        context.waitTicks(5);
+        requireExtent(context, observed);
+        log.info("PIP exact render target {} verified: {}", requested, observed);
+        return observed;
+    }
+
+    private static void requireExtent(ClientGameTestContext context, Sizes expected) {
+        var observed = context.computeOnClient(client -> sizes(client));
+        if (!observed.equals(expected))
+            throw new AssertionError("PIP size drift: wanted " + expected + "; got " + observed);
+    }
+
+    private static void profile(ClientGameTestContext context, TestServerContext server, Extent requested) {
+        int width = requested.width(), height = requested.height();
+        var chosen = configureExtent(context, requested);
+        var expectedDrawable = System.getProperty("clientSidePortals.testPipPerfDrawable");
+        if (expectedDrawable != null && !expectedDrawable.equals(chosen.drawable().toString()))
+            throw new AssertionError("PIP requires physical drawable " + expectedDrawable + "; got " + chosen);
+        var begin = context.computeOnClient(client -> {
+            PipPerfCounters.reset();
+            var start = new Start(System.nanoTime(), PreviewSession.frameCount(), PreviewSession.firstVisibleFallbackFrames());
+            AutomaticPreviews.enable(true);
+            return start;
+        });
+        var times = new long[2];
+        var mode = "combined-full";
+        context.waitFor(client -> {
+            if (times[0] == 0 && PreviewSession.frameCount() > begin.rootFrames()) times[0] = System.nanoTime();
+            if (times[1] == 0 && proof(LEFT) != null && proof(RIGHT) != null && proof(DEEP) != null)
+                times[1] = System.nanoTime();
+            return times[0] != 0 && times[1] != 0;
+        }, 390);
+        requireExtent(context, chosen);
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        context.runOnClient(client -> {
+            var lookup = PipPerfCounters.lookupReady();
+            if (lookup == 0 || lookup > times[0]) throw new AssertionError("Missing cache-lookup completion marker");
+            log.info("PIP warmup mode={} render={}x{} drawable={} workers={} request->root-observed={}ms "
+                            + "cache-ready->root-observed={}ms request->all-branches-observed={} root-first-fallback-frames={} stats={}",
+                    mode, width, height, chosen.drawable(), Runtime.getRuntime().availableProcessors(), millis(times[0] - begin.wall()),
+                    millis(times[0] - lookup), millis(times[1] - begin.wall()) + "ms",
+                    PreviewSession.firstVisibleFallbackFrames() - begin.fallback(), PipPerfCounters.sample());
+        });
+        var owner = context.computeOnClient(client -> new PreviewSession.PipBranchProof[]{proof(LEFT), proof(RIGHT), proof(DEEP)});
+        expectColors(context, owner);
+        context.waitTicks(30);
+        requireExtent(context, chosen);
+        measureStationary(context, chosen, "initial", requested, owner);
+        position(server, OW, -1.5, -47);
+        context.waitFor(client -> client.player.getYRot() < -45 && proof(LEFT) == null && proof(RIGHT) != null, 160);
+        if (context.computeOnClient(client -> proof(RIGHT).target()) != owner[1].target())
+            throw new AssertionError("Turning away from one sibling disturbed the other sibling target");
+        var idle = context.computeOnClient(client -> {
+            PipPerfCounters.reset();
+            return PipPerfCounters.sample();
+        });
+        context.waitTicks(100);
+        var parked = context.computeOnClient(client -> PipPerfCounters.sample());
+        if (parked.allocations() != 0 || parked.liveBytes() != idle.liveBytes())
+            throw new AssertionError("Stationary PIP targets churned offscreen: " + idle + " -> " + parked);
+        log.info("PIP retained offscreen sibling at render={} drawable={} 100 idle ticks: before={} after={}",
+                requested, chosen.drawable(), idle, parked);
+
+        position(server, OW, -1.5, 0);
+        context.waitFor(client -> Math.abs(client.player.getYRot()) < 1
+                && proof(LEFT) != null && proof(RIGHT) != null && proof(DEEP) != null, 180);
+        var returned = context.computeOnClient(client -> new PreviewSession.PipBranchProof[]{proof(LEFT), proof(RIGHT), proof(DEEP)});
+        for (int i = 0; i < owner.length; i++)
+            if (owner[i].target() != returned[i].target())
+                throw new AssertionError("Return allocated a new attachment for branch " + i);
+        expectColors(context, returned);
+        context.waitTicks(30);
+        measureStationary(context, chosen, "return", requested, returned);
+    }
+
+    private static void expectColors(ClientGameTestContext context, PreviewSession.PipBranchProof[] proofs) {
+        if (Arrays.stream(colors(context, proofs[0], proofs[1], proofs[2])).anyMatch(n -> n < 20))
+            throw new AssertionError("Missing color from one of the same three portal branches");
+    }
+
+    private static void measureStationary(ClientGameTestContext context, Sizes chosen, String phase, Extent requested,
+                                          PreviewSession.PipBranchProof[] owners) {
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        var drawStart = context.computeOnClient(client -> {
+            PipPerfCounters.reset();
+            PreviewTiming.startOrRead();
+            return new long[]{PreviewSession.frameCount(), PreviewSession.pipDrawCount()};
+        });
+        String pacing = FramePacing.measure(context);
+        requireExtent(context, chosen);
+        context.runOnClient(client -> {
+            var samples = PipPerfCounters.sample();
+            long rootDraw = PreviewSession.frameCount() - drawStart[0];
+            if (rootDraw == 0) throw new AssertionError("No visible root during steady-state sampling");
+            if (samples.allocations() != 0) throw new AssertionError("Stationary frame window allocated attachments: " + samples);
+            if (proof(LEFT) == null || proof(LEFT).target() != owners[0].target()
+                    || proof(RIGHT) == null || proof(RIGHT).target() != owners[1].target()
+                    || proof(DEEP) == null || proof(DEEP).target() != owners[2].target())
+                throw new AssertionError("Stationary frame window lost the same visible workload");
+            log.info("PIP steady phase={} render={} drawable={} workers={} rootSubmissions={} branchRepaints={} "
+                            + "wall-clock={} GPU-timer=n/a stats={} CPU-timing={}",
+                    phase, requested, chosen.drawable(), Runtime.getRuntime().availableProcessors(), rootDraw,
+                    PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead(true));
+        });
+    }
+
+    private static double millis(long nanos) { return Math.round(nanos / 1_000.0) / 1_000.0; }
 
     private static PreviewSession.PipBranchProof proof(PortalOpening opening) {
         return PreviewSession.pipBranchProofs().stream().filter(item -> opening.equals(item.opening())).findFirst().orElse(null);

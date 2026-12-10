@@ -2148,6 +2148,7 @@ final class PreviewSession {
         void draw(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                   RenderTarget host, RenderTarget texture) {
             if (texture == host) return; // Graph SCC filtering is the primary guard.
+            if (PipPerfCounters.ON) PipPerfCounters.composite(mask.coverage().coveredPixels());
             DetachedPortalRenderer.compose(encoder, aperture.aperture() == null
                     ? PortalDrawRequest.screen(texture, host, aperture.source(), aperture.quads(), 0)
                     : PortalDrawRequest.stable(texture, host, aperture.source(), aperture.quads(), aperture.apertureUvs()));

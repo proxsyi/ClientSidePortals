@@ -31,7 +31,9 @@ final class PreviewTiming {
     static void decor(long start) { TIMER.decor.add(start); }
     static void submit(long start) { TIMER.submit.add(start); }
 
-    static String startOrRead() {
+    static String startOrRead() { return startOrRead(false); }
+
+    static String startOrRead(boolean includeTail) {
         if (!TIMER.enabled) {
             TIMER.draw.clear();
             TIMER.decoratedDraw.clear();
@@ -44,10 +46,10 @@ final class PreviewTiming {
             return "Collecting portal CPU timings. Run the command again to read and stop.";
         }
         TIMER.enabled = false;
-        return "Portal CPU only — plain draw " + TIMER.draw.report() + ", draw with overlay " + TIMER.decoratedDraw.report()
-                + ", section " + TIMER.compile.report() + ", overlay recording " + TIMER.effect.report()
-                + ", terrain recording " + TIMER.terrain.report() + ", decoration recording " + TIMER.decor.report()
-                + ", encoder submit " + TIMER.submit.report();
+        return "Portal CPU only — plain draw " + TIMER.draw.report(includeTail) + ", draw with overlay " + TIMER.decoratedDraw.report(includeTail)
+                + ", section " + TIMER.compile.report(includeTail) + ", overlay recording " + TIMER.effect.report(includeTail)
+                + ", terrain recording " + TIMER.terrain.report(includeTail) + ", decoration recording " + TIMER.decor.report(includeTail)
+                + ", encoder submit " + TIMER.submit.report(includeTail);
     }
 
     private static final class Samples {
@@ -65,13 +67,16 @@ final class PreviewTiming {
 
         void clear() { written = 0; }
 
-        String report() {
+        String report(boolean includeTail) {
             int count = (int) Math.min(written, WINDOW);
             if (count == 0) return "no samples";
             long[] sorted = Arrays.copyOf(values, count);
             Arrays.sort(sorted);
             long p95 = sorted[Math.max(0, (int) Math.ceil(count * 0.95) - 1)];
-            return String.format(Locale.ROOT, "%d samples, p95 %.2f ms", count, p95 / 1_000_000.0);
+            var p95Report = String.format(Locale.ROOT, "%d samples, p95 %.2f ms", count, p95 / 1_000_000.0);
+            if (!includeTail) return p95Report;
+            long p99 = sorted[(int) Math.ceil(count * 0.99) - 1];
+            return p95Report + String.format(Locale.ROOT, ", p99 %.2f ms", p99 / 1_000_000.0);
         }
     }
 }
