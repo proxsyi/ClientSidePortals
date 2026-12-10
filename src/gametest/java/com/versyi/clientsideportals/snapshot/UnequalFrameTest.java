@@ -82,6 +82,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            // The opt-in scene/timing benchmark leaves the ordinary fixture unchanged.
+            if (HostDrawMeasurement.enabled()) {
+                HostDrawMeasurement.collect(context, server, LARGE);
+                return;
+            }
             verifyOutlineSuppression(context);
             verifyCapturedRoots(folder);
             verifyObservedProjectile(context, server);

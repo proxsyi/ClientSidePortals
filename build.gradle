@@ -147,15 +147,20 @@ loom.runs.named('clientGameTest') {
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
+def hostDrawMeasurement = providers.gradleProperty('portalHostDrawMeasurement').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
     inputs.property('portalIrisRoute', irisRoute)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
+    inputs.property('portalHostDrawMeasurement', hostDrawMeasurement)
+    if (hostDrawMeasurement && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly))
+        throw new GradleException('Run host draw measurement independently.')
     if (netherPropsFixtureOnly && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute))
         throw new GradleException('Run the Nether aperture prop fixture independently.')
-    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly) {
-        def route = netherPropsFixtureOnly ? 'NetherAperturePropsTest'
+    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || hostDrawMeasurement) {
+        def route = hostDrawMeasurement ? 'UnequalFrameTest'
+                : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
                 : weatherFixtureOnly ? 'DestinationWeatherTest'
                 : irisRoute == 'end' ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
         filesMatching('fabric.mod.json') {
@@ -169,6 +174,8 @@ tasks.named('processGametestResources', ProcessResources) {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (hostDrawMeasurement)
+        systemProperty 'clientSidePortals.hostDrawMeasurement', 'true'
     if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
         systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
     if (irisRoute)
