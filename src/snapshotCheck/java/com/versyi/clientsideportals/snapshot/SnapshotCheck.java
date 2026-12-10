@@ -97,6 +97,32 @@ public final class SnapshotCheck {
                 "text snapshot keeps valid labels and rejects oversized transforms, labels and foreign columns");
     }
 
+    private static void checkMaximumOpening() {
+        int width = net.minecraft.world.level.portal.PortalShape.MAX_WIDTH;
+        int height = net.minecraft.world.level.portal.PortalShape.MAX_HEIGHT;
+        String dimension = "minecraft:overworld";
+        for (var axis : new Direction.Axis[]{Direction.Axis.X, Direction.Axis.Z}) {
+            var opening = new PortalOpening(dimension, new BlockPos(-19, 76, -19), axis, width, height);
+            BlockState portal = Blocks.NETHER_PORTAL.defaultBlockState().setValue(NetherPortalBlock.AXIS, axis);
+            java.util.function.Function<BlockPos, java.util.Optional<BlockState>> blocks = pos ->
+                    java.util.Optional.of(opening.contains(pos) ? portal : Blocks.OBSIDIAN.defaultBlockState());
+            for (int x : new int[]{0, width / 2, width - 1}) {
+                for (int y : new int[]{0, height / 2, height - 1}) {
+                    var tile = opening.corner().offset(axis == Direction.Axis.X ? x : 0, y,
+                            axis == Direction.Axis.Z ? x : 0);
+                    require(PortalOpening.at(dimension, tile, blocks, true).filter(opening::equals).isPresent(),
+                            "maximum vanilla opening is stable across corner, center and edge seeds: " + axis + " " + tile);
+                }
+            }
+            var missingEdge = opening.corner().offset(axis == Direction.Axis.X ? width : 0, height - 1,
+                    axis == Direction.Axis.Z ? width : 0);
+            require(PortalOpening.at(dimension, opening.corner(), pos -> pos.equals(missingEdge)
+                    ? java.util.Optional.empty() : blocks.apply(pos), true).isEmpty(),
+                    "maximum opening recovery must not invent unresolved frame-edge chunks");
+        }
+        System.out.println("Verified maximum vanilla Nether aperture " + width + "x" + height + " on both axes");
+    }
+
     private static void checkWeatherPayload() {
         var origin = new BlockPos(-1, 81, -1);
         int light = net.minecraft.util.LightCoordsUtil.pack(0, 15);
@@ -195,6 +221,7 @@ public final class SnapshotCheck {
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        checkMaximumOpening();
         checkVisualText();
         checkPortalTextCamera();
         checkWeatherPayload();

@@ -567,7 +567,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             throw new AssertionError("Mismatched frames scaled geometry or used the destination mask");
     }
 
-    private static void setFrame(TestServerContext server, PortalOpening opening) {
+    static void setFrame(TestServerContext server, PortalOpening opening) {
         var corner = opening.corner();
         int x = corner.getX(), y = corner.getY(), z = corner.getZ();
         String prefix = "execute in " + opening.dimension() + " run ";
@@ -578,7 +578,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         server.runCommand(prefix + "setblock " + x + " " + y + " " + z + " minecraft:fire");
     }
 
-    private static void assertLink(Path folder, PortalOpening viewer, PortalOpening target) {
+    static void assertLink(Path folder, PortalOpening viewer, PortalOpening target) {
         Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC,
                 Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
         try {
@@ -590,7 +590,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         }
     }
 
-    private static void verifyAperture(ClientGameTestContext context, PortalOpening viewer, String name) {
+    static void verifyAperture(ClientGameTestContext context, PortalOpening viewer, String name) {
+        verifyAperture(context, viewer, name, true);
+    }
+
+    static void verifyAperture(ClientGameTestContext context, PortalOpening viewer, String name, boolean unequal) {
         var baseline = new CompletableFuture<int[]>();
         var active = new CompletableFuture<int[]>();
         context.runOnClient(client -> {
@@ -607,9 +611,11 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         long source = context.computeOnClient(client -> PortalSeam.sourceDrawCount());
         long destination = context.computeOnClient(client -> PortalSeam.destinationDrawCount());
         long caps = context.computeOnClient(client -> PortalFrameCaps.drawCount());
+        long complete = context.computeOnClient(client -> PreviewSession.frameCount());
         context.waitFor(client -> PreviewSession.isPreparedFor(client.level, viewer)
-                && PortalSeam.sourceDrawCount() > source && PortalSeam.destinationDrawCount() > destination
-                && PortalFrameCaps.drawCount() > caps, 220);
+                && PreviewSession.frameCount() > complete
+                && (!unequal || PortalSeam.sourceDrawCount() > source && PortalSeam.destinationDrawCount() > destination
+                && PortalFrameCaps.drawCount() > caps), 220);
         context.waitTicks(10);
         context.runOnClient(client -> {
             var target = PreviewSession.activeTarget().target();
@@ -624,10 +630,10 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         int changed = 0;
         for (int i = 0; i < active.join().length; i++)
             if (active.join()[i] != baseline.join()[i]) changed++;
-        if (changed < 400) throw new AssertionError("Unequal-size route did not draw in the local aperture: " + changed);
+        if (changed < 400) throw new AssertionError("Route did not draw in the local aperture: " + changed);
         PortalShowcaseCapture.still(context, name);
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Actual {} unequal portal changed {} center pixels in its own {}x{} opening",
+                "Actual {} portal changed {} center pixels in its own {}x{} opening",
                 name, changed, viewer.width(), viewer.height());
     }
 
