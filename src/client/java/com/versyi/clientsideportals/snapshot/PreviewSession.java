@@ -56,8 +56,8 @@ final class PreviewSession {
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
-    private static final boolean PIP_VERTICAL_FIXTURE = net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment()
-            && Boolean.getBoolean("clientSidePortals.testPipVertical");
+    private static final boolean PIP_VERTICAL_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipVertical")
+            && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
     private static final int PIP_DISCOVERY_WORK = 16;
     private static long pipDraws;
     private static long pipIndexedLinks;
@@ -67,6 +67,17 @@ final class PreviewSession {
     static long pipDrawCount() { return pipDraws; }
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
+    static String pipStageSummary() {
+        var current = active;
+        if (current == null || current.pip == null) return "active=" + (current == null ? "none" : current.viewer)
+                + ", native frames=" + frames;
+        return "active=" + current.viewer + ", native frames=" + frames + ", indexed=" + pipIndexedLinks
+                + ", last sizes=" + pipLastDraw + ", stages=" + current.pip.edges.stream()
+                .map(edge -> edge.scene == null ? "unprepared" : edge.scene.viewer + ":resident=" + edge.scene.resident.size()
+                        + ", visible=" + edge.scene.visible.size() + ", exact missing=" + edge.scene.visibleMissingSections().size()
+                        + ", pending=" + edge.scene.pendingNative.size()).toList();
+    }
+
     // One exact, already-drawn child may outlive its parent. Never an extra discovery slot.
     private static NestedHandoff nestedHandoff;
     private static long heldChildFrames;
