@@ -166,6 +166,24 @@ tasks.named('check') {
     dependsOn snapshotCheck, portalResidentVisibility
 }
 
+// Run separately on demand: these processes intentionally exercise different loader startup states.
+def nativeBackendPolicy = []
+['Bundled', 'Missing'].each { mode ->
+    nativeBackendPolicy.add(tasks.register("checkPortalNativeBackend${mode}", JavaExec) {
+        dependsOn tasks.named('snapshotCheckClasses')
+        classpath = sourceSets.snapshotCheck.runtimeClasspath
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        mainClass = 'com.versyi.clientsideportals.snapshot.NativeBackendPolicyCheck'
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        args mode.toLowerCase(Locale.ROOT)
+        if (mode == 'Missing')
+            systemProperty 'clientSidePortals.nativeGeometry',
+                    layout.buildDirectory.file('test-invalid-native/does-not-exist').get().asFile.absolutePath
+    })
+}
+tasks.register('checkPortalNativeBackendPolicy') { dependsOn nativeBackendPolicy }
+
+
 fabricApi {
     configureTests {
         createSourceSet = true
