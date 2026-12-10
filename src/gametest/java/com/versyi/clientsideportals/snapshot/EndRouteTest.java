@@ -121,12 +121,13 @@ public final class EndRouteTest implements FabricClientGameTest {
             int[] cached = sampleCenter(context);
             int changed = 0;
             for (int i = 0; i < vanilla.length; i++) if (vanilla[i] != cached[i]) changed++;
-            if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Automatic End preview changed {} of {} pixel samples in the horizontal aperture", changed, vanilla.length);
             PortalShowcaseCapture.still(context, "end-preview");
-            if (Boolean.getBoolean("clientSidePortals.requireIrisShader"))
+            if (System.getProperty("clientSidePortals.expectedIrisPack") != null) {
                 PortalShowcaseCapture.clip(context, "end-iris-preview-observation", 12, 1);
+            }
+            if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
             long beforeBreak = context.computeOnClient(client -> PreviewSession.endFrameCount());
             server.runCommand("fill 3 80 3 5 80 5 minecraft:air");
             context.waitFor(client -> !PreviewSession.isActiveFor(client.level, entrance), 100);
