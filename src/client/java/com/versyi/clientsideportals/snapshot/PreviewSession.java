@@ -61,6 +61,9 @@ final class PreviewSession {
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
+    // This is an alternative to, never an additional slot alongside, active.
+    // It never participates in draw/arrival/outline or visibility indicators.
+    private static Active distant;
     private static long frames;
     private static long worldFrames;
     private static long endFrames;
@@ -82,7 +85,10 @@ final class PreviewSession {
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Active session = active;
-            if (session == null) return;
+            if (session == null) {
+                tickDistant(client);
+                return;
+            }
             if (client.level != session.level || !stillLit(session)
                     || session.ambientOcclusion != client.options.ambientOcclusion().get()
                     || session.biomeBlendRadius != client.options.biomeBlendRadius().get()
@@ -137,6 +143,60 @@ final class PreviewSession {
         }
     }
 
+    static boolean canStartDistant() { return active == null && distant == null; }
+
+    static boolean hasDistant(ClientLevel level, Object opening) {
+        return distant != null && distant.level == level && distant.viewer.equals(opening);
+    }
+
+    // Read-only fixture diagnostic; ordinary active mesh counts do not include it.
+    static int distantMeshedSectionCount() { return distant == null ? 0 : distant.resident.size(); }
+
+    static void startDistant(Minecraft client, ClientLevel level, PortalOpening viewer,
+                             SnapshotRegion region, SnapshotBlockLight light) {
+        if (!canStartDistant()) return;
+        var next = new Active(level, viewer, region.destination(), null, null);
+        try {
+            queueNearby(next, client, region, light);
+            distant = next;
+        } catch (RuntimeException failure) {
+            next.close();
+            throw failure;
+        }
+    }
+
+    // The ordinary discovery ray validated this exact opening on this tick.
+    static void promoteDistant() {
+        if (active != null || distant == null) return;
+        active = distant;
+        distant = null;
+    }
+
+    static void stopDistant() {
+        Active previous = distant;
+        distant = null;
+        if (previous != null) RenderSystem.queueFencedTask(previous::close);
+    }
+
+    private static void tickDistant(Minecraft client) {
+        Active session = distant;
+        if (session == null) return;
+        if (client.level != session.level || !stillLit(session)
+                || session.ambientOcclusion != client.options.ambientOcclusion().get()
+                || session.biomeBlendRadius != client.options.biomeBlendRadius().get()
+                || session.cutoutLeaves != client.options.cutoutLeaves().get()
+                || session.models != client.getModelManager().getBlockStateModelSet()) {
+            stopDistant();
+            return;
+        }
+        try {
+            session.pumpNative();
+        } catch (RuntimeException failure) {
+            LoggerFactory.getLogger("client_side_portals").warn("Could not warm a remote aperture", failure);
+            stopDistant();
+        }
+    }
+
     static void startEnd(Minecraft client, ClientLevel level, EndPortalPatch opening, SnapshotRegion.EndArrival arrival,
                          SnapshotBlockLight light) {
         stop();
@@ -155,7 +215,10 @@ final class PreviewSession {
     }
 
     static void queueNearby(Minecraft client, SnapshotRegion region, SnapshotBlockLight light) {
-        Active session = active;
+        queueNearby(active, client, region, light);
+    }
+
+    private static void queueNearby(Active session, Minecraft client, SnapshotRegion region, SnapshotBlockLight light) {
         if (session == null || !Objects.equals(session.destination, region.destination())
                 || session.endArrival != null && session.endArrival.region() != region) return;
         session.configureSnapshot(client, region);
@@ -398,6 +461,7 @@ final class PreviewSession {
     }
 
     static void stop() {
+        stopDistant();
         Active previous = active;
         active = null;
         if (previous != null) {
@@ -439,7 +503,14 @@ final class PreviewSession {
         Active session = active;
         // A respawn or settings edit can occur before the next cleanup tick.
         var client = Minecraft.getInstance();
-        if (session == null || session.level != client.level) return;
+        if (session == null) {
+            var camera = context.levelState().cameraRenderState;
+            if (distant != null && distant.level == client.level && camera != null
+                    && camera.initialized && !camera.isPanoramicMode)
+                distant.predictTurn(client, camera.pos, camera.projectionMatrix);
+            return;
+        }
+        if (session.level != client.level) return;
         if (session.models != null && session.models != client.getModelManager().getBlockStateModelSet()) {
             // A frame can run between atlas publication and the next client tick.
             // Never composite resident vertices with UVs from the old atlas.
@@ -1082,7 +1153,18 @@ final class PreviewSession {
             Vec3 fromCenter = sourceEye.subtract(NetherViewTransform.center(viewer));
             if (fromCenter.lengthSqr() > 32 * 32
                     || turnView != null && turnEye != null && sourceEye.distanceToSqr(turnEye) < 0.04) return;
-            turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
+            // A distant aperture projects a small cone that is not useful for
+            // the wide frustum we need when arriving near it. Predict a pose on
+            // the same side and bearing, then apply the existing strict queue
+            // and visibility budgets. Only real camera data ever reaches draw.
+            double signed = viewer.axis() == Direction.Axis.X ? fromCenter.z : fromCenter.x;
+            if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
+                var approaching = fromCenter.scale(6 / Math.abs(signed));
+                turnView = predictFacingOpening(client,
+                        NetherViewTransform.center(viewer).add(approaching), projection, approaching);
+            } else {
+                turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
+            }
             turnEye = sourceEye;
             warmExhausted = false;
         }

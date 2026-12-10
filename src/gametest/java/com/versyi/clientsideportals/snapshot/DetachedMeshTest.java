@@ -433,6 +433,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         if (context.computeOnClient(client -> PreviewSession.frameCount()) != initialFrames) {
             throw new AssertionError("Activated through an opaque occluder");
         }
+        if (rotated) {
+            // The first real reveal confirmed this opening in the same world.
+            // With only the new orientation cached and the wall still present,
+            // useful meshes may warm, but none may become active or draw.
+            context.waitFor(client -> PreviewSession.distantMeshedSectionCount() >= 2, 120);
+            context.runOnClient(client -> {
+                if (PreviewSession.isActiveFor(client.level, portal) || PreviewSession.activeTarget() != null
+                        || PreviewSession.frameCount() != initialFrames)
+                    throw new AssertionError("Remembered hidden terrain escaped its non-rendering prewarm slot");
+            });
+        }
         server.runCommand("fill -1 80 0 2 84 0 minecraft:air");
         try {
             context.waitFor(client -> PreviewSession.meshedSectionCount() >= 2

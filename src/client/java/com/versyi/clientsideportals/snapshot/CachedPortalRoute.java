@@ -17,7 +17,8 @@ import java.util.Optional;
 
 /** Internal extension point for confirmed portal types; detection, cache reads and drawing stay separate. */
 interface CachedPortalRoute<P> {
-    List<CachedPortalRoute<?>> VANILLA = List.of(new Nether(), new End());
+    CachedPortalRoute<PortalOpening> NETHER = new Nether();
+    List<CachedPortalRoute<?>> VANILLA = List.of(NETHER, new End());
 
     boolean matches(BlockState block);
     Optional<P> opening(ClientLevel level, BlockPos pos, Vec3 eye);
@@ -35,6 +36,7 @@ interface CachedPortalRoute<P> {
         /** Client thread: recheck scene and sighting before activation. */
         void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent);
 
+        default void prewarm(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {}
         default void start(Minecraft client, ClientLevel level) {
             start(client, level, () -> client.level == level);
         }
@@ -68,8 +70,16 @@ interface CachedPortalRoute<P> {
 
         static Activation prepare(SnapshotRegion region, PortalOpening opening) {
             var light = SnapshotBlockLight.rebuild(region);
-            return (client, level, stillCurrent) -> {
-                if (stillCurrent.getAsBoolean()) PreviewSession.startNativeNether(client, level, opening, region, light);
+            return new Activation() {
+                @Override
+                public void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {
+                    if (stillCurrent.getAsBoolean()) PreviewSession.startNativeNether(client, level, opening, region, light);
+                }
+
+                @Override
+                public void prewarm(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {
+                    if (stillCurrent.getAsBoolean()) PreviewSession.startDistant(client, level, opening, region, light);
+                }
             };
         }
     }

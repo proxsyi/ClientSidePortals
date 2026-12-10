@@ -92,6 +92,29 @@ Stationary previews reuse their detached terrain texture for up to 48 ms, while 
 The larger stationary fixture uses 631 saved sections and builds a view-dependent subset. Changing Minecraft’s render distance can admit new sections without opening the entire capture. The offscreen terrain pass uses a conservative raster window and checks identical final pixels for a 512×288 asymmetric aperture. Combined wall-frame results vary across runs; these tests do not guarantee refresh-rate or GPU timing on other systems.
 
 
+### Confirmed Nether link prewarm
+
+A bounded list remembers confirmed Nether links in the current world session.
+With no visible or nearby match, an already-loaded, still-lit opening can
+prepare its saved terrain before the player turns toward it. A distant
+approach prioritizes a closer predicted view; the actual camera still
+governs the full-resolution draw mask and exact first-frame readiness.
+A remembered link uses a non-rendering slot until an ordinary clear sight
+ray hits the exact local opening. It cannot draw, suppress the native portal
+outline, or coexist with another active preview. This does not discover
+unknown links, load chunks, or widen the draw range.
+
+The opt-in measurement lives on the isolated benchmark checkout at
+`822ecc5`, not in the playable build. With the pinned Sodium test JAR installed,
+run `./gradlew --offline --console=plain runClientGameTest -PportalHostDrawMeasurement`
+there. One Apple M5 run using the same 8×6 approach and final pose reported
+520 ms to the exact 854×480 frame without remembered-link discovery and
+112 ms with it (0 versus 184 resident sections while looking away). Both
+cases drew zero off-range apertures. Those historical timings predate the
+non-rendering slot and do not characterize the combined build. The ordinary
+Sodium regression also checks that a remembered opening can warm behind an
+opaque wall without drawing, then draws only after removal.
+
 ## Developer beta fixtures
 
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame and projectile test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.
