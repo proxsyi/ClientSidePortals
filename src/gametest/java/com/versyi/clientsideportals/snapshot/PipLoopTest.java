@@ -136,10 +136,10 @@ public final class PipLoopTest implements FabricClientGameTest {
     }
 
     private static void ring(TestServerContext server, String dimension, int z, String block) {
-        marker(server, dimension, block, -14, z, -10);
-        marker(server, dimension, block, 9, z, 13);
-        server.runCommand(dimension + "fill -14 142 " + z + " 13 144 " + z + " minecraft:" + block);
-        server.runCommand(dimension + "fill -14 159 " + z + " 13 161 " + z + " minecraft:" + block);
+        marker(server, dimension, block, -15, z, -11);
+        marker(server, dimension, block, 10, z, 14);
+        server.runCommand(dimension + "fill -15 141 " + z + " 14 143 " + z + " minecraft:" + block);
+        server.runCommand(dimension + "fill -15 160 " + z + " 14 162 " + z + " minecraft:" + block);
     }
 
     private static void capture(ClientGameTestContext context, Runnable waitForChunks, TestServerContext server, Path cache,
@@ -149,6 +149,9 @@ public final class PipLoopTest implements FabricClientGameTest {
                 && client.gui.screen() == null && Math.abs(client.player.getZ() - z) < .03
                 && PortalOpening.at(client.level, destination.corner()).filter(destination::equals).isPresent(), 240);
         waitForChunks.run();
+        var repeated = destination.dimension().equals("minecraft:overworld") ? O_REPEAT : N_REPEAT;
+        if (!context.computeOnClient(client -> PortalOpening.at(client.level, repeated.corner()).filter(repeated::equals).isPresent()))
+            throw new AssertionError("The fixture removed its own visible repeated portal before capture: " + repeated);
         var root = context.computeOnClient(client -> NetherSnapshots.encodeRegion(
                 NetherSnapshots.capture(client.level, client.player.chunkPosition(), client.player.getEyePosition(), 1)));
         root.put("viewer", viewer.toTag());
@@ -176,9 +179,15 @@ public final class PipLoopTest implements FabricClientGameTest {
     private static void fillPortal(TestServerContext server, PortalOpening portal) {
         var p = portal.corner();
         var dimension = portal.dimension().equals("minecraft:overworld") ? OW : N;
+        // Valid frames still exist after putting decorative color around them;
+        // neighbor updates are allowed to remove a free-standing portal.
+        server.runCommand(dimension + "fill " + (p.getX() - 1) + " " + (p.getY() - 1) + " " + p.getZ() + " "
+                + (p.getX() + portal.width()) + " " + (p.getY() + portal.height()) + " " + p.getZ()
+                + " minecraft:obsidian");
         server.runCommand(dimension + "fill " + p.getX() + " " + p.getY() + " " + p.getZ() + " "
                 + (p.getX() + portal.width() - 1) + " " + (p.getY() + portal.height() - 1) + " " + p.getZ()
-                + " minecraft:nether_portal[axis=x]");
+                + " minecraft:air");
+        server.runCommand(dimension + "setblock " + p.getX() + " " + p.getY() + " " + p.getZ() + " minecraft:fire");
     }
 
     private static PortalOpening ow(int x, int z, int width) { return opening("minecraft:overworld", x, z, width); }
