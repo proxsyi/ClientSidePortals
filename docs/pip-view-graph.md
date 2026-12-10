@@ -9,3 +9,9 @@ This is a CPU policy layer, not a new in-game rendering path. The installed mod 
 - The lease holds opaque assets without graphics dependencies. Rebind requires authoritative arrival, exact loaded aperture, and matching world/route/revision identity. Unknown/offscreen does not itself retire a resource; an unload or proven difference does.
 
 Run `tools/check-pip.sh` with the project JDK for deterministic CPU tests. No graphics client or save is opened. A renderer bridge, cache readiness integration, stable recomposition under a real GPU budget, and in-game 3/5/8-level and multi-branch witnesses are separate gates before this can replace the default path.
+
+## Isolated vertical fixture
+
+`./gradlew --offline runClientGameTest -PportalPipVerticalFixtureOnly` selects a muted, development-only test and enables the bridge for that launch. The contract is four visible aperture depths (three entire nested links), using exact scoped snapshot records with stock Nether transforms. The fixture expects red, blue, yellow and lime readbacks from the successive scenes and reports each actual framebuffer extent. Level 1 and level 2 retain native physical density with scissor; their full-frame allocations are not cropped. Level 3 and level 4 use explicit smaller full-view targets to preserve normalized sampling without modifying the aperture shader.
+
+This slice follows one visible candidate at each depth. It does not yet wire mixed End UV projections, arbitrary multiple child branches, in-game rebind of the new PIP graph, production activation or shader parity. The fixture is prepared, but its pixel and sizing assertions remain unverified until a graphics run is authorized.
