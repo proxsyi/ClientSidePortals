@@ -1,10 +1,11 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.DetachedPortalRenderer;
+import com.versyi.clientsideportals.render.PortalRasterWindow;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
@@ -61,6 +62,7 @@ final class PreviewTarget implements AutoCloseable {
     }
 
     private static final int VIEW_BYTES = 128;
+    private final DetachedPortalRenderer.Frame frame;
     private final TextureTarget target;
     private SnapshotLighting lighting;
     private SnapshotLighting renderedLighting;
@@ -77,7 +79,8 @@ final class PreviewTarget implements AutoCloseable {
 
     PreviewTarget(int width, int height, SnapshotLighting lighting) {
         this.lighting = lighting;
-        target = new TextureTarget("Detached portal preview", width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+        frame = new DetachedPortalRenderer.Frame(width, height);
+        target = frame.target();
     }
 
     void setLighting(SnapshotLighting next) {
@@ -248,6 +251,6 @@ final class PreviewTarget implements AutoCloseable {
 
     @Override public void close() {
         if (lightmap != null) lightmap.close();
-        target.destroyBuffers();
+        frame.close();
     }
 }

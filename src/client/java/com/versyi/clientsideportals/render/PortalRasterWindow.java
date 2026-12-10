@@ -1,4 +1,4 @@
-package com.versyi.clientsideportals.snapshot;
+package com.versyi.clientsideportals.render;
 
 import org.joml.Matrix4fc;
 import org.joml.Vector3fc;
@@ -7,16 +7,16 @@ import org.joml.Vector4f;
 import java.util.List;
 
 /** Conservative offscreen scissor; the full aperture is still composited at native depth. */
-record PortalRasterWindow(int x, int y, int width, int height) {
+public record PortalRasterWindow(int x, int y, int width, int height) {
     private static final int GUARD = 2;
     private static final int TILE = 8;
 
-    boolean contains(PortalRasterWindow other) {
+    public boolean contains(PortalRasterWindow other) {
         return x <= other.x && y <= other.y
                 && x + width >= other.x + other.width && y + height >= other.y + other.height;
     }
 
-    static PortalRasterWindow fromMask(Matrix4fc view, List<? extends Vector3fc> corners, int width, int height) {
+    public static PortalRasterWindow fromMask(Matrix4fc view, List<? extends Vector3fc> corners, int width, int height) {
         if (corners.isEmpty()) return null;
         float left = 1, right = -1, vertical = 0;
         var p = new Vector4f();

@@ -261,6 +261,7 @@ public final class SnapshotCheck {
         checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
         checkMaximumOpening();
         checkVisualText();
         checkChestPosePayload();

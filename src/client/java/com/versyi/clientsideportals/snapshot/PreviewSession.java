@@ -1,5 +1,8 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.DetachedPortalRenderer;
+import com.versyi.clientsideportals.render.PortalDrawRequest;
+import com.versyi.clientsideportals.render.PortalRasterWindow;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -747,8 +750,9 @@ final class PreviewSession {
                 session.terrainCache.invalidate();
             }
             float filmOpacity = survivalFilmOpacity(client, local, position, signed, crossing.reveal());
-            PortalComposite.drawTiles(encoder, session.target.target(), host, common, faces, crossing.reveal(),
-                    client, filmOpacity, local.width(), local.height());
+            var film = DetachedPortalRenderer.film(client, filmOpacity, local.width(), local.height());
+            DetachedPortalRenderer.compose(encoder, PortalDrawRequest.screen(
+                    session.target.target(), host, common, faces, crossing.reveal(), film));
             if (session.unequal())
                 PortalSeam.draw(encoder, host, common, local, position, surfaceBias + sign * 0.025,
                         crossing.reveal(), false);
@@ -837,7 +841,8 @@ final class PreviewSession {
                         session.visibleMissingSections(), target, plane, session.terrainCache.rasterWindow());
                 session.terrainCache.invalidate();
             }
-            PortalComposite.drawStableTiles(encoder, session.target.target(), host, source, quads, uv);
+            DetachedPortalRenderer.compose(encoder, PortalDrawRequest.stable(session.target.target(), host,
+                    source, quads, uv));
             long submit = PreviewTiming.start();
             encoder.submit();
             PreviewTiming.submit(submit);
@@ -1893,13 +1898,14 @@ final class PreviewSession {
                     scene.target(width, height);
                     scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(),
                             view.points(), view.textCamera());
-                    PortalComposite.drawTiles(encoder, scene.target.target(), parent, view.source(), view.quads(), 0);
+                    DetachedPortalRenderer.compose(encoder, PortalDrawRequest.screen(scene.target.target(), parent,
+                            view.source(), view.quads(), 0));
                 } else {
                     scene.target(aperture.width(width, height), aperture.height(width, height));
                     scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.target(),
                             List.of(), view.textCamera());
-                    PortalComposite.drawStableTiles(encoder, scene.target.target(), parent, view.source(),
-                            view.quads(), view.apertureUvs());
+                    DetachedPortalRenderer.compose(encoder, PortalDrawRequest.stable(scene.target.target(), parent,
+                            view.source(), view.quads(), view.apertureUvs()));
                 }
                 nestedCompositeFrames++;
             }
