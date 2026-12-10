@@ -1011,7 +1011,8 @@ final class PreviewSession {
         var scene = parent.nestedChild;
         if (!com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews() || scope == null
                 || scene == null || parent.nestedPrepared == null || scene.target == null || !scene.hasTerrain()
-                || parent.lastCompositedNested != scene || parent.nestedView == null
+                || scene.models != client.getModelManager().getBlockStateModelSet()
+                || scene.cutoutLeaves != client.options.cutoutLeaves().get() || parent.nestedView == null
                 || !parent.nestedView.currentScope(scope)) return null;
         if (nestedHandoff != null) closeHandoff(nestedHandoff);
         var lease = new NestedHandoff(scene, parent.nestedPrepared, scope);
@@ -1906,7 +1907,8 @@ final class PreviewSession {
 
         private NestedDraw nestedDraw(Minecraft client, Matrix4f clip, Vector4f plane, Vec3 eye,
                                       Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera, long now) {
-            if (nested || snapshotForDisplay == null || !com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews()) {
+            if (nested || nestedHandoff != null || snapshotForDisplay == null
+                    || !com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews()) {
                 discardNested();
                 return null;
             }
