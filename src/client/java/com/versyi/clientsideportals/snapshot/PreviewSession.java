@@ -51,6 +51,11 @@ final class PreviewSession {
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
+    // One exact, already-drawn child may outlive its parent. Never an extra discovery slot.
+    private static NestedHandoff nestedHandoff;
+    private static long heldChildFrames;
+    private static long liveChildFrames;
+    private static long nestedSceneLoads;
     // This is an alternative to, never an additional slot alongside, active.
     // It never participates in draw/arrival/outline or visibility indicators.
     private static Active distant;
@@ -79,6 +84,7 @@ final class PreviewSession {
         PortalTexts.register();
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            tickNestedHandoff(client);
             Active session = active;
             if (session == null) {
                 tickDistant(client);
@@ -325,15 +331,18 @@ final class PreviewSession {
     }
 
     static boolean isActiveFor(ClientLevel level, PortalOpening portal) {
-        return active != null && active.level == level && portal.equals(active.viewer);
+        return active != null && active.level == level && portal.equals(active.viewer)
+                || adoptedHandoff(level, portal);
     }
 
     static boolean isPreparedFor(ClientLevel level, PortalOpening portal) {
-        return isActiveFor(level, portal) && active.hasTerrain();
+        return active != null && active.level == level && portal.equals(active.viewer) && active.hasTerrain()
+                || adoptedHandoff(level, portal);
     }
 
     static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
-        return active != null && active.level == level && portal.equals(active.endOpening);
+        return active != null && active.level == level && portal.equals(active.endOpening)
+                || adoptedHandoff(level, portal);
     }
 
     static NetherLanding predictedNetherLanding(Minecraft client) {
@@ -346,12 +355,34 @@ final class PreviewSession {
         Active current = active;
         if (!hasArrivalSource(client, current, landing)) return null;
         return drawArrival(client, current, landing.position().add(0, client.player.getEyeHeight(), 0),
-                landing.yaw(), landing.pitch(), current.lastProjection, true);
+                landing.yaw(), landing.pitch(), current.lastProjection, true, null);
     }
 
     static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client, NetherLanding landing) {
         Active current = active;
-        if (!hasArrivalSource(client, current, landing)) return null;
+        return hasArrivalSource(client, current, landing) ? retainObservedArrival(client, landing, current) : null;
+    }
+
+    static com.versyi.clientsideportals.transition.SnapshotArrival retainEndArrival(Minecraft client,
+            ClientLevel destination, BlockPos tile, NetherLanding landing) {
+        Active current = active;
+        if (current == null || current.level != client.level || current.endOpening == null
+                || destination == null || !current.endOpening.tiles().contains(tile)
+                || current.target == null || current.lastProjection == null || landing == null || client.player == null
+                || !client.options.getCameraType().isFirstPerson()) return null;
+        var arrival = current.endArrival;
+        String target = destination.dimension().identifier().toString();
+        if (!arrival.region().destinationDimension().equals(target)
+                || arrival.position().distanceToSqr(landing.position()) > 1e-6) return null;
+        var facing = arrival.facing(client.player.getYRot(), client.player.getXRot(),
+                client.hasSingleplayerServer() && target.equals("minecraft:the_end"));
+        if (Math.abs(net.minecraft.util.Mth.wrapDegrees(facing.yaw() - landing.yaw())) > 1f
+                || Math.abs(facing.pitch() - landing.pitch()) > 1f) return null;
+        return retainObservedArrival(client, landing, current);
+    }
+
+    private static com.versyi.clientsideportals.transition.SnapshotArrival retainObservedArrival(
+            Minecraft client, NetherLanding landing, Active current) {
         // Validate coverage without submitting a GPU frame before the respawn
         // packet can install the destination. This view is never shown until the
         // committed destination actually draws its authoritative camera.
@@ -362,6 +393,7 @@ final class PreviewSession {
                 || current.select(view.clip(), view.bounds(), view.eye(),
                         client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
         current.arrivalReferences++;
+        var child = detachNestedForArrival(client, current);
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
             private boolean closed;
 
@@ -372,16 +404,30 @@ final class PreviewSession {
                         || current.snapshotForDisplay == null
                         || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
                 current.target(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
-                return drawArrival(minecraft, current, eye, yaw, pitch, projection == null ? current.lastProjection : projection, false);
+                if (child != null && !child.closed) child.observeDestination(minecraft);
+                return drawArrival(minecraft, current, eye, yaw, pitch,
+                        projection == null ? current.lastProjection : projection, false, child);
             }
 
             @Override public void warm() {
-                if (!closed) current.pumpNative();
+                if (!closed) {
+                    current.pumpNative();
+                    if (child != null && !child.closed && child.recentlyDrawn()) child.scene.pumpNative();
+                }
+            }
+
+            @Override public boolean canReveal() {
+                return child == null || child.closed
+                        || child.liveLevel != null && (!child.heldVisible || child.liveDrawFrame == worldFrames);
             }
 
             @Override public void close() {
                 if (closed) return;
                 closed = true;
+                if (child != null) {
+                    child.heldOutput = null;
+                    if (!child.closed && child.liveLevel == null) closeHandoff(child);
+                }
                 current.arrivalReferences--;
                 retireIfUnused(current);
             }
@@ -410,7 +456,7 @@ final class PreviewSession {
     }
 
     private static com.mojang.blaze3d.pipeline.RenderTarget drawArrival(Minecraft client, Active current,
-            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate) {
+            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate, NestedHandoff child) {
         var view = arrivalView(current, worldEye, yaw, pitch, projection);
         var eye = view.eye();
         var clip = view.clip();
@@ -432,6 +478,14 @@ final class PreviewSession {
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
             var drawAtmosphere = current.terrainAtmosphere(client, eye, clock);
             current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, drawAtmosphere);
+            if (child != null && !child.closed && child.matchesScene(client)) {
+                child.heldVisible = child.draw(client, encoder, current.target.target(), sectionOrigin(current.anchor),
+                        eye, clip, new TextCameraAngles(yaw, pitch));
+                if (child.heldVisible) {
+                    child.heldOutput = current.target.target();
+                    heldChildFrames++;
+                }
+            }
             current.drawProps(client, encoder, eye, clip, plane, current.propsForRender(),
                     new TextCameraAngles(yaw, pitch));
             PreviewChests.draw(client, encoder, current.target, current.chests, sectionOrigin(current.anchor),
@@ -538,6 +592,14 @@ final class PreviewSession {
         NetherSnapshots.noteRenderFrame();
         if (!NativeScreenPlanes.available()) return;
         worldFrames++;
+        try {
+            drawPrimary(context);
+        } finally {
+            drawAdoptedChild(context);
+        }
+    }
+
+    private static void drawPrimary(LevelRenderContext context) {
         Active session = active;
         // A respawn or settings edit can occur before the next cleanup tick.
         var client = Minecraft.getInstance();
@@ -738,6 +800,8 @@ final class PreviewSession {
         var client = Minecraft.getInstance();
         var player = client.player;
         if (player == null) return;
+        if (session.lastProjection == null) session.lastProjection = new Matrix4f();
+        session.lastProjection.set(camera.projectionMatrix);
         var arrival = session.endArrival;
         // Legacy local caches predate packet rotation flags. Stock End entrances
         // preserve source pitch, but a remote legacy route might have custom rules.
@@ -936,10 +1000,170 @@ final class PreviewSession {
         }
     }
 
+    private static boolean adoptedHandoff(ClientLevel level, Object opening) {
+        var carried = nestedHandoff;
+        return carried != null && carried.liveLevel == level && !carried.closed
+                && (opening.equals(carried.prepared.nether()) || opening.equals(carried.prepared.end()));
+    }
+
+    private static NestedHandoff detachNestedForArrival(Minecraft client, Active parent) {
+        var scope = PortalCacheScope.current(client);
+        var scene = parent.nestedChild;
+        if (!com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews() || scope == null
+                || scene == null || parent.nestedPrepared == null || scene.target == null || !scene.hasTerrain()
+                || parent.lastCompositedNested != scene || parent.nestedView == null
+                || !parent.nestedView.currentScope(scope)) return null;
+        if (nestedHandoff != null) closeHandoff(nestedHandoff);
+        var lease = new NestedHandoff(scene, parent.nestedPrepared, scope);
+        // The parent may retire immediately following respawn. Transfer, do not close/reload.
+        parent.nestedChild = null;
+        parent.nestedPrepared = null;
+        nestedHandoff = lease;
+        return lease;
+    }
+
+    private static void tickNestedHandoff(Minecraft client) {
+        var lease = nestedHandoff;
+        if (lease == null) return;
+        if (client.level == null || !lease.matchesScene(client)
+                || lease.liveLevel != null && !lease.matchesLive(client)) {
+            closeHandoff(lease);
+        } else if (lease.liveLevel != null && lease.recentlyDrawn()) {
+            try { lease.scene.pumpNative(); }
+            catch (RuntimeException unavailable) { closeHandoff(lease); }
+        }
+    }
+
+    private static void drawAdoptedChild(LevelRenderContext context) {
+        var client = Minecraft.getInstance();
+        var lease = nestedHandoff;
+        if (lease == null || lease.liveLevel != client.level || !lease.matchesScene(client)
+                || !lease.matchesLive(client)) return;
+        var camera = context.levelState().cameraRenderState;
+        var host = context.gameRenderer().mainRenderTarget();
+        if (camera == null || !camera.initialized || !camera.isFirstPerson || camera.isPanoramicMode
+                || host == null || !host.hasDepth()) return;
+        var origin = sectionOrigin(SectionPos.of(BlockPos.containing(lease.prepared.center())));
+        var eye = camera.pos.subtract(origin);
+        var clip = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix)
+                .translate((float) -eye.x, (float) -eye.y, (float) -eye.z);
+        try {
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            if (lease.draw(client, encoder, host, origin, eye, clip, new TextCameraAngles(camera.yRot, camera.xRot))) {
+                encoder.submit();
+                lease.liveDrawFrame = worldFrames;
+                liveChildFrames++;
+            }
+        } catch (RuntimeException unavailable) {
+            closeHandoff(lease);
+        }
+    }
+
+    private static void closeHandoff(NestedHandoff lease) {
+        if (lease.closed) return;
+        lease.closed = true;
+        lease.fileCurrent.cancel(false);
+        if (nestedHandoff == lease) nestedHandoff = null;
+        RenderSystem.queueFencedTask(lease.scene::close);
+    }
+
+    static Object nestedSceneIdentity() {
+        return nestedHandoff != null ? nestedHandoff.scene : active == null ? null : active.nestedChild;
+    }
+    static Object nestedTargetIdentity() {
+        var scene = nestedHandoff != null ? nestedHandoff.scene : active == null ? null : active.nestedChild;
+        return scene == null ? null : scene.target;
+    }
+    static Object nestedMeshIdentity(SectionPos section) {
+        var scene = nestedHandoff != null ? nestedHandoff.scene : active == null ? null : active.nestedChild;
+        return scene == null ? null : scene.resident.get(section);
+    }
+    static com.mojang.blaze3d.pipeline.RenderTarget heldChildOutput() {
+        return nestedHandoff == null ? null : nestedHandoff.heldOutput;
+    }
+    static long nestedSceneLoadCount() { return nestedSceneLoads; }
+    static long heldChildFrameCount() { return heldChildFrames; }
+    static long liveChildFrameCount() { return liveChildFrames; }
+
+    private static final class NestedHandoff {
+        final Active scene;
+        final CachedPortalRoute.PreparedNested prepared;
+        final PortalCacheScope scope;
+        final java.util.concurrent.CompletableFuture<Boolean> fileCurrent;
+        ClientLevel liveLevel;
+        boolean closed;
+        long lastDraw;
+        long liveDrawFrame;
+        boolean heldVisible;
+        com.mojang.blaze3d.pipeline.RenderTarget heldOutput;
+
+        NestedHandoff(Active scene, CachedPortalRoute.PreparedNested prepared, PortalCacheScope scope) {
+            this.scene = scene;
+            this.prepared = prepared;
+            this.scope = scope;
+            fileCurrent = NestedPortalView.verifyHandoff(prepared);
+        }
+
+        boolean matchesScene(Minecraft client) {
+            return !closed && scope.equals(PortalCacheScope.current(client))
+                    && com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews()
+                    && scene.models == client.getModelManager().getBlockStateModelSet()
+                    && scene.ambientOcclusion == client.options.ambientOcclusion().get()
+                    && scene.biomeBlendRadius == client.options.biomeBlendRadius().get()
+                    && scene.cutoutLeaves == client.options.cutoutLeaves().get();
+        }
+
+        boolean matchesLive(Minecraft client) {
+            return liveLevel == client.level && client.player != null
+                    && prepared.center().distanceToSqr(client.player.position()) <= RESIDENCY_DISTANCE * RESIDENCY_DISTANCE
+                    && prepared.live(liveLevel) == CachedPortalRoute.PreparedNested.Live.EXACT;
+        }
+
+        void observeDestination(Minecraft client) {
+            // Called only after the original server landing packet authenticated the held scene.
+            if (!matchesScene(client) || !prepared.viewerDimension().equals(client.level.dimension().identifier().toString())
+                    || fileCurrent.isDone() && !fileCurrent.getNow(false)) {
+                closeHandoff(this);
+                return;
+            }
+            if (liveLevel != null || !fileCurrent.getNow(false)) return;
+            var proof = prepared.live(client.level);
+            if (proof == CachedPortalRoute.PreparedNested.Live.DIFFERENT) {
+                closeHandoff(this);
+                return;
+            }
+            if (proof != CachedPortalRoute.PreparedNested.Live.EXACT) return;
+            liveLevel = client.level;
+            scene.level = liveLevel;
+            // Only later/new sections should read the new client metadata. Already uploaded
+            // meshes, in-flight immutable inputs and the target remain the same objects.
+            scene.nativeMesher = PreviewMeshProbe.nativeMesher(client, liveLevel, prepared.region(), prepared.light());
+        }
+
+        boolean recentlyDrawn() { return System.nanoTime() - lastDraw < 200_000_000L; }
+
+        boolean draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                     com.mojang.blaze3d.pipeline.RenderTarget output, Vec3 origin, Vec3 eye, Matrix4f clip,
+                     TextCameraAngles angles) {
+            var geometry = NestedPortalView.geometry(prepared, origin, scene.anchor, eye, clip,
+                    new Vector4f(0, 0, 0, 1), ApertureSectionCull.Bounds.FULL, angles, client.options.fov().get(),
+                    client.options.getEffectiveRenderDistance() * 64f);
+            if (geometry == null || scene.plan == null) return false;
+            lastDraw = System.nanoTime();
+            var layers = scene.select(geometry.target(), geometry.bounds(), geometry.eye(),
+                    client.options.getEffectiveRenderDistance(), geometry.exit());
+            if (layers.isEmpty()) return false;
+            // On motion outside the originally visible frustum, keep drawing the resident
+            // sections while newly relevant sections stream, rather than restoring vanilla film.
+            new Active.NestedDraw(scene, geometry, layers).draw(client, encoder, output);
+            return true;
+        }
+    }
+
     private static final class Active implements AutoCloseable {
         int arrivalReferences;
         boolean detached;
-        final ClientLevel level;
+        ClientLevel level;
         final PortalOpening viewer;
         final PortalOpening destination;
         final EndPortalPatch endOpening;
@@ -1659,13 +1883,18 @@ final class PreviewSession {
             void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                       com.mojang.blaze3d.pipeline.RenderTarget parent) {
                 var aperture = view.aperture();
+                // All phases choose the same render-target dimensions. An End parent
+                // uses a smaller UV canvas, but its child must not resize at the crossing.
+                var viewport = client.gameRenderer.mainRenderTarget();
+                int width = viewport == null ? parent.width : viewport.width;
+                int height = viewport == null ? parent.height : viewport.height;
                 if (aperture == null) {
-                    scene.target(parent.width, parent.height);
+                    scene.target(width, height);
                     scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(),
                             view.points(), view.textCamera());
                     PortalComposite.drawTiles(encoder, scene.target.target(), parent, view.source(), view.quads(), 0);
                 } else {
-                    scene.target(aperture.width(parent.width, parent.height), aperture.height(parent.width, parent.height));
+                    scene.target(aperture.width(width, height), aperture.height(width, height));
                     scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.target(),
                             List.of(), view.textCamera());
                     PortalComposite.drawStableTiles(encoder, scene.target.target(), parent, view.source(),
@@ -1705,6 +1934,7 @@ final class PreviewSession {
                     queueNearby(scene, client, prepared.region(), prepared.light());
                     nestedChild = scene;
                     nestedPrepared = prepared;
+                    nestedSceneLoads++;
                 } catch (RuntimeException unavailable) {
                     scene.close();
                     return null;

@@ -27,7 +27,52 @@ interface CachedPortalRoute<P> {
     PreparedNested prepareNested(Path directory, P opening, Codec<PalettedContainer<BlockState>> codec) throws IOException;
 
     record PreparedNested(PortalOpening nether, EndPortalPatch end, SnapshotRegion.EndArrival arrival,
-                          SnapshotRegion region, SnapshotBlockLight light) {}
+                          SnapshotRegion region, SnapshotBlockLight light, CacheStamp stamp) {
+        enum Live { UNKNOWN, EXACT, DIFFERENT }
+
+        Live live(ClientLevel level) {
+            String dimension = level.dimension().identifier().toString();
+            if (!viewerDimension().equals(dimension)) return Live.DIFFERENT;
+            if (nether != null) {
+                for (int x = -1; x <= nether.width(); x++) {
+                    var edge = nether.corner().relative(nether.axis() == net.minecraft.core.Direction.Axis.X
+                            ? net.minecraft.core.Direction.EAST : net.minecraft.core.Direction.SOUTH, x);
+                    if (!hasColumn(level, edge)) return Live.UNKNOWN;
+                }
+                return PortalOpening.at(dimension, nether.corner(), pos -> hasColumn(level, pos)
+                        ? Optional.of(level.getBlockState(pos)) : Optional.empty(), true)
+                        .filter(nether::equals).isPresent() ? Live.EXACT : Live.DIFFERENT;
+            }
+            for (BlockPos tile : end.tiles()) {
+                if (!hasColumn(level, tile) || !hasColumn(level, tile.north()) || !hasColumn(level, tile.south())
+                        || !hasColumn(level, tile.east()) || !hasColumn(level, tile.west())) return Live.UNKNOWN;
+            }
+            return EndPortalPatch.at(level, end.tiles().getFirst()).filter(end::equals).isPresent()
+                    ? Live.EXACT : Live.DIFFERENT;
+        }
+
+        private static boolean hasColumn(ClientLevel level, BlockPos position) {
+            return level.hasChunk(position.getX() >> 4, position.getZ() >> 4);
+        }
+
+        String viewerDimension() { return nether != null ? nether.dimension() : end.dimension(); }
+
+        Vec3 center() { return nether != null ? NetherViewTransform.center(nether) : EndViewTransform.center(end); }
+    }
+
+    record CacheStamp(Path file, Object identity, java.nio.file.attribute.FileTime modified, long size) {
+        static CacheStamp read(Path file) throws IOException {
+            var attributes = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isRegularFile()) throw new IOException("Nested cache is not a regular file");
+            return new CacheStamp(file, attributes.fileKey(), attributes.lastModifiedTime(), attributes.size());
+        }
+
+        boolean current() {
+            try { return identity != null && equals(read(file)); }
+            catch (IOException | RuntimeException unavailable) { return false; }
+        }
+    }
 
     default Optional<Sighting<P>> snapshotSight(SnapshotRegion region, BlockPos pos, Vec3 eye) {
         return snapshotOpening(region, pos, eye).map(opening -> new Sighting<>(this, opening));
@@ -78,8 +123,9 @@ interface CachedPortalRoute<P> {
                 Codec<PalettedContainer<BlockState>> codec) throws IOException {
             Path file = NetherSnapshots.fileFor(directory, opening);
             if (!Files.isRegularFile(file)) return null;
+            var stamp = CacheStamp.read(file);
             var region = SnapshotRegion.read(file, opening, codec);
-            return new PreparedNested(opening, null, null, region, SnapshotBlockLight.rebuild(region));
+            return new PreparedNested(opening, null, null, region, SnapshotBlockLight.rebuild(region), stamp);
         }
 
         @Override public boolean active(ClientLevel level, PortalOpening opening) {
@@ -126,8 +172,9 @@ interface CachedPortalRoute<P> {
                 Codec<PalettedContainer<BlockState>> codec) throws IOException {
             Path file = NetherSnapshots.fileFor(directory.resolve("end-routes"), opening.key());
             if (!Files.isRegularFile(file)) return null;
+            var stamp = CacheStamp.read(file);
             var arrival = SnapshotRegion.readEnd(file, opening, codec);
-            return new PreparedNested(null, opening, arrival, arrival.region(), SnapshotBlockLight.rebuild(arrival.region()));
+            return new PreparedNested(null, opening, arrival, arrival.region(), SnapshotBlockLight.rebuild(arrival.region()), stamp);
         }
 
         @Override public boolean active(ClientLevel level, EndPortalPatch opening) {

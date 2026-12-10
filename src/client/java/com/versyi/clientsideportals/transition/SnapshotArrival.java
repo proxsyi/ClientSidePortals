@@ -9,5 +9,6 @@ import org.joml.Matrix4f;
 public interface SnapshotArrival extends AutoCloseable {
     RenderTarget draw(Minecraft client, Vec3 eye, float yaw, float pitch, Matrix4f projection);
     void warm();
+    default boolean canReveal() { return true; }
     @Override void close();
 }
