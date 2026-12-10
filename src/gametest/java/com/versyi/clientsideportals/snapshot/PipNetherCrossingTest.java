@@ -365,8 +365,11 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
         List<PreviewSession.PipIdentity> source = List.of(), during = List.of(), adopted = List.of();
         void observe(Minecraft client, LevelRenderContext render) {
             if (!armed || client.level == null) return;
-            if (timed != null && client.level.dimension().equals(Level.NETHER))
-                timed.camera(affectedAperture(render), client.gameRenderer.mainRenderTarget(), PreviewSession.worldFrameCount());
+            if (timed != null && client.level.dimension().equals(Level.NETHER)) {
+                var camera = render.levelState().cameraRenderState;
+                if (camera != null) timed.camera(affectedAperture(render), client.gameRenderer.mainRenderTarget(),
+                        PreviewSession.worldFrameCount(), camera.pos + " yRot=" + camera.yRot + " xRot=" + camera.xRot);
+            }
             if (measureNegative && !capturedNegative && client.level.dimension().equals(Level.NETHER)) {
                 var footprint = affectedAperture(render);
                 if (footprint != null && footprint.coverage().coveredPixels() >= 512) {

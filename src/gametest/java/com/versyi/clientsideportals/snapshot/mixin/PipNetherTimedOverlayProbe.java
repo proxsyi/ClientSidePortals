@@ -16,7 +16,8 @@ abstract class PipNetherTimedOverlayProbe {
             at = @At("RETURN"))
     private static void cspFixtureTimedBase(RenderTarget source, GuiGraphicsExtractor gui, int opacity,
                                             CallbackInfoReturnable<Boolean> ci) {
-        if (ci.getReturnValueZ()) PipTimedNetherTrace.noteBase(opacity);
+        if (ci.getReturnValueZ()) PipTimedNetherTrace.noteBase(opacity, source, gui.guiWidth(), gui.guiHeight(),
+                String.valueOf(gui.pose()));
     }
 
     @Inject(method = "drawTimedPixels", at = @At("TAIL"))
