@@ -36,6 +36,7 @@ final class SnapshotRegion {
     private static final long MAX_BYTES = 96L * 1024 * 1024;
     private final PortalOpening destination;
     private final String destinationDimension;
+    private final DetachedDestination destinationContext;
     private final BlockPos destinationAnchor;
     private final int minY;
     private final int maxY;
@@ -55,6 +56,7 @@ final class SnapshotRegion {
                            CardinalLighting.Type cardinalLight, SnapshotWeather weather) {
         this.destination = destination;
         this.destinationDimension = dimension;
+        this.destinationContext = DetachedDestination.observed(dimension, atmosphere.skybox());
         this.destinationAnchor = anchor;
         this.minY = minY;
         this.maxY = maxY;
@@ -305,6 +307,10 @@ final class SnapshotRegion {
 
     String destinationDimension() {
         return destinationDimension;
+    }
+
+    DetachedDestination destinationContext() {
+        return destinationContext;
     }
 
     BlockPos destinationAnchor() {

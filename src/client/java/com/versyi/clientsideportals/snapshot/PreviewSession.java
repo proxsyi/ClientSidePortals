@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.compat.iris.IrisEndResolve;
+import com.versyi.clientsideportals.compat.iris.NativeArrivalPipelines;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -560,7 +562,8 @@ final class PreviewSession {
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
         if (session.endOpening != null) {
-            if (!IrisEndResolve.defer(client.level, camera, host)) drawEnd(camera, host, session);
+            if (!IrisEndResolve.defer(client.level, camera, host, PreviewSession::drawDeferredEnd))
+                drawEnd(camera, host, session);
             return;
         }
         Vec3 position = camera.pos;
@@ -715,14 +718,16 @@ final class PreviewSession {
         }
     }
 
-    static void drawDeferredEnd(ClientLevel level, CameraRenderState camera,
+    private static boolean drawDeferredEnd(ClientLevel level, CameraRenderState camera,
                                 com.mojang.blaze3d.pipeline.RenderTarget host) {
         Active session = active;
         var client = Minecraft.getInstance();
         if (session == null || session.endOpening == null || session.level != level || client.level != level
                 || client.gameRenderer.mainRenderTarget() != host || !host.hasDepth()
-                || session.models != client.getModelManager().getBlockStateModelSet()) return;
+                || session.models != client.getModelManager().getBlockStateModelSet()) return false;
+        long before = endFrameCount();
         drawEnd(camera, host, session);
+        return endFrameCount() > before;
     }
 
     private static void drawEnd(CameraRenderState camera, com.mojang.blaze3d.pipeline.RenderTarget host, Active session) {
@@ -1059,7 +1064,9 @@ final class PreviewSession {
             atmosphere = region.atmosphere();
             netherFog = SnapshotNetherFog.create(level, region);
             lighting = region.lighting();
-            overworldEnvironment = region.destinationDimension().equals("minecraft:overworld")
+            var observedDestination = region.destinationContext();
+            overworldEnvironment = observedDestination != null
+                    && observedDestination.level().equals(net.minecraft.world.level.Level.OVERWORLD)
                     ? new LocalOverworldEnvironment(region) : null;
             passiveOverworldSky = overworldEnvironment == null ? null : new PassiveOverworldSky();
             renderedWeather = region.weather();

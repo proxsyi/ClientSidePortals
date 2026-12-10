@@ -97,6 +97,42 @@ public final class SnapshotCheck {
                 "text snapshot keeps valid labels and rejects oversized transforms, labels and foreign columns");
     }
 
+    private static void checkDetachedDestinationIdentity() {
+        var overworld = net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD;
+        var end = net.minecraft.world.level.dimension.DimensionType.Skybox.END;
+        var nonAliasedSky = java.util.Arrays.stream(net.minecraft.world.level.dimension.DimensionType.Skybox.values())
+                .filter(sky -> sky != overworld && sky != end).findFirst().orElseThrow();
+        var custom = DetachedDestination.observed("fixture:subworld/example", overworld);
+        require(custom.level().identifier().toString().equals("fixture:subworld/example"),
+                "keep exact registered destination id, not active host or skybox alias");
+        require(com.versyi.clientsideportals.compat.iris.IrisDestinationSelection.key(custom,
+                id -> id.equals(custom.level().identifier())).equals(custom.level().identifier()),
+                "explicit pack mapping takes priority over an Overworld skybox alias");
+        require(com.versyi.clientsideportals.compat.iris.IrisDestinationSelection.key(custom, id -> false)
+                        .equals(net.minecraft.world.level.Level.OVERWORLD.identifier()),
+                "unmapped destination uses its observed Overworld skybox alias");
+        var customEnd = DetachedDestination.observed("fixture:subworld/example", end);
+        require(com.versyi.clientsideportals.compat.iris.IrisDestinationSelection.key(customEnd, id -> false)
+                        .equals(net.minecraft.world.level.Level.END.identifier()),
+                "unmapped destination uses its observed End skybox alias");
+        var customNoAlias = DetachedDestination.observed("fixture:subworld/example", nonAliasedSky);
+        require(com.versyi.clientsideportals.compat.iris.IrisDestinationSelection.key(customNoAlias, id -> false)
+                        .equals(customNoAlias.level().identifier()),
+                "unmapped destination with no skybox alias retains its exact ID for Iris fallback");
+        var nether = DetachedDestination.observed("minecraft:the_nether", nonAliasedSky);
+        require(com.versyi.clientsideportals.compat.iris.IrisDestinationSelection.key(nether, id -> false)
+                        .equals(net.minecraft.world.level.Level.NETHER.identifier()),
+                "stock Nether keeps its own key, not the host world");
+        require(DetachedDestination.observed("overworld", overworld) == null
+                        && DetachedDestination.observed("bad:id:tail", end) == null
+                        && DetachedDestination.observed(null, end) == null,
+                "untrusted or ambiguous identities never select a shader dimension");
+        require(!com.versyi.clientsideportals.compat.iris.IrisEndResolve.defer(null, null, null,
+                (level, camera, host) -> { throw new AssertionError("no Iris must not draw deferred"); }),
+                "host resolve bridge is inert without Iris/Sodium");
+        com.versyi.clientsideportals.compat.iris.IrisEndResolve.compose();
+    }
+
     private static void checkMaximumOpening() {
         int width = net.minecraft.world.level.portal.PortalShape.MAX_WIDTH;
         int height = net.minecraft.world.level.portal.PortalShape.MAX_HEIGHT;
@@ -238,6 +274,7 @@ public final class SnapshotCheck {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkMaximumOpening();
+        checkDetachedDestinationIdentity();
         checkVisualText();
         checkChestPosePayload();
         checkPortalTextCamera();
@@ -324,6 +361,9 @@ public final class SnapshotCheck {
             skyRoot.put("lighting", new SnapshotLighting(1, white, white, new org.joml.Vector3f()).toTag());
             NbtIo.writeCompressed(skyRoot, file);
             var custom = SnapshotRegion.readEnd(file, endViewer, codec).region();
+            require(custom.destinationContext().level().identifier().toString().equals(custom.destinationDimension())
+                            && custom.destinationContext().skybox() == custom.atmosphere().skybox(),
+                    "decoded render context carries observed registry identity and skybox independently");
             require(custom.hasSkyLight() && custom.lighting().skyFactor() == 1.0f,
                     "saved dimension skylight is independent of its identifier and skybox");
             require(SnapshotBlockLight.rebuild(custom).at(new BlockPos(-12, 60, -12), skyLayer).orElseThrow() == 15,

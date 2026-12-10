@@ -1,7 +1,7 @@
 package com.versyi.clientsideportals.mixin;
 
 import com.versyi.clientsideportals.snapshot.HostProjection;
-import com.versyi.clientsideportals.snapshot.IrisEndResolve;
+import com.versyi.clientsideportals.compat.iris.IrisEndResolve;
 import net.minecraft.client.renderer.GameRenderer;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;

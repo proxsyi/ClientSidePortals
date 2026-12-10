@@ -1,4 +1,4 @@
-package com.versyi.clientsideportals.mixin;
+package com.versyi.clientsideportals.compat.iris.mixin;
 
 import com.mojang.blaze3d.pipeline.PipelineCache;
 import com.mojang.blaze3d.systems.RenderSystem;

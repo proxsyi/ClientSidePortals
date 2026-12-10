@@ -1,6 +1,5 @@
-package com.versyi.clientsideportals.compat;
+package com.versyi.clientsideportals.compat.iris;
 
-import net.fabricmc.loader.api.FabricLoader;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -13,19 +12,9 @@ public final class IrisArrivalMixinGate implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) { return arrivalEnabled(); }
 
     public static boolean arrivalEnabled() {
-        return Boolean.getBoolean("clientSidePortals.probeIrisArrivalRawPipeline") && pinnedDevelopment();
+        return Boolean.getBoolean("clientSidePortals.probeIrisArrivalRawPipeline") && IrisCameraProbe.pinned();
     }
 
-    private static boolean pinnedDevelopment() {
-        var loader = FabricLoader.getInstance();
-        return loader.isDevelopmentEnvironment()
-                && pinned(loader, "iris", "1.11.7+mc26.3")
-                && pinned(loader, "sodium", "0.9.2+mc26.3");
-    }
-    private static boolean pinned(FabricLoader loader, String id, String version) {
-        return loader.getModContainer(id).filter(c -> c.getMetadata().getVersion().getFriendlyString().equals(version))
-                .isPresent();
-    }
     @Override public void onLoad(String mixinPackage) { }
     @Override public String getRefMapperConfig() { return null; }
     @Override public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) { }
