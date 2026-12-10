@@ -340,13 +340,58 @@ public final class UnequalFrameTest implements FabricClientGameTest {
     }
 
     private static void verifyResidentTurn(ClientGameTestContext context, TestServerContext server) {
-        // Ordinary camera first sees the already-loaded, already-published real route.
+        // A compositor submission can be incomplete. Establish an actual fully
+        // rendered frame at the authoritative standing pose before looking away.
+        var prior = new java.util.concurrent.atomic.AtomicReference<TurnFrame>();
+        var owner = new java.util.concurrent.atomic.AtomicReference<Object>();
+        var target = new java.util.concurrent.atomic.AtomicReference<Object>();
+        var scope = new java.util.concurrent.atomic.AtomicReference<PortalCacheScope>();
+        var probe = new WarmTurnTrace() {
+            @Override void afterDraw(net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext render) {
+                if (!armed || prior.get() != null) return;
+                samples.clear();
+                super.afterDraw(render);
+                if (samples.isEmpty()) return;
+                var frame = samples.getFirst();
+                if (frame.projectedPortal() && frame.samePosition() && frame.exactDraw() == 1
+                        && frame.fallback() == 0 && frame.incomplete() == 0
+                        && Boolean.TRUE.equals(frame.exactReady()) && Integer.valueOf(0).equals(frame.missingCells())) {
+                    var client = net.minecraft.client.Minecraft.getInstance();
+                    var known = PortalCacheScope.current(client);
+                    var actualOwner = rawTrialField(PreviewSession.class, null, "active");
+                    var actualTarget = PreviewSession.activeTarget();
+                    if (known != null && PreviewSession.isPreparedFor(client.level, LARGE)
+                            && actualOwner != null && actualTarget != null) {
+                        scope.set(known);
+                        owner.set(actualOwner);
+                        target.set(actualTarget);
+                        prior.set(frame);
+                    }
+                }
+                // Compare the next submitted frame to this callback, not to
+                // cumulative draws during the whole precondition wait.
+                fallback = PreviewSession.firstVisibleFallbackFrames();
+                incomplete = PreviewSession.liveCoverageGapFrameCount();
+                draws = PreviewSession.frameCount();
+            }
+        };
+        net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents.END_MAIN.register(probe::afterDraw);
         server.runCommand("tp @a 4.0 81 -1.0 0 0");
-        long frames = context.computeOnClient(client -> PreviewSession.frameCount());
-        context.waitFor(client -> PreviewSession.frameCount() > frames && client.player.onGround(), 180);
-        Object scene = context.computeOnClient(client -> trialField(PreviewSession.class, null, "active"));
-        Object texture = context.computeOnClient(client -> PreviewSession.activeTarget());
-        if (scene == null || texture == null) throw new AssertionError("Resident unequal control had no prior publication");
+        context.waitFor(client -> client.player.onGround() && Math.abs(client.player.getX() - 4) < .03
+                && Math.abs(client.player.getZ() + 1) < .03
+                && Math.abs(net.minecraft.util.Mth.wrapDegrees(client.player.getYRot())) < .01f, 20);
+        context.runOnClient(client -> probe.arm(client.player.position()));
+        try {
+            context.waitFor(client -> prior.get() != null, 180);
+        } catch (AssertionError timeout) {
+            throw new AssertionError(context.computeOnClient(client -> "Resident unequal never published a complete prior draw"
+                    + "; last=" + probe.samples + "; state=" + warmAudit(client)), timeout);
+        } finally {
+            context.runOnClient(client -> probe.armed = false);
+        }
+        assertLink(scope.get().directory(), LARGE, SMALL);
+        var scene = owner.get();
+        var texture = target.get();
         server.runCommand("rotate @a[limit=1] 180 0");
         context.waitFor(client -> Math.abs(net.minecraft.util.Mth.wrapDegrees(client.player.getYRot() - 180)) < .01f, 20);
         context.waitTicks(4);
@@ -356,12 +401,18 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 || context.computeOnClient(client -> trialField(PreviewSession.class, null, "active")) != scene
                 || context.computeOnClient(client -> PreviewSession.activeTarget()) != texture)
             throw new AssertionError("Resident unequal preview rendered or retired while the exact portal stayed loaded offscreen");
+        boolean sameStandingPose = context.computeOnClient(client ->
+                probe.expected.distanceToSqr(client.player.position()) < .001);
         var first = turnInPlace(context, server);
-        if (!first.samePosition || first.exactDraw != 1 || first.fallback != 0 || first.incomplete != 0
+        if (!sameStandingPose || !first.samePosition || first.exactDraw != 1 || first.fallback != 0 || first.incomplete != 0
+                || !Boolean.TRUE.equals(first.exactReady()) || !Integer.valueOf(0).equals(first.missingCells())
+                || !scope.get().equals(context.computeOnClient(PortalCacheScope::current))
                 || context.computeOnClient(client -> trialField(PreviewSession.class, null, "active")) != scene
                 || context.computeOnClient(client -> PreviewSession.activeTarget()) != texture)
-            throw new AssertionError("Previously resident unequal route lost its exact first on-screen scene: " + first);
-        LoggerFactory.getLogger("client_side_portals_test").info("Resident unequal portal retained exact scene/texture: {}", first);
+            throw new AssertionError("Previously resident unequal route lost its exact first on-screen scene; prior="
+                    + prior.get() + "; first=" + first);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Resident unequal portal retained exact scene/texture: prior={}; first={}", prior.get(), first);
     }
 
     private static void verifyNativeWalkTurn(ClientGameTestContext context, TestServerContext server) {
@@ -584,7 +635,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                              Object missingCells,
                              long fallback, long incomplete, long exactDraw, String coverageOverlap) {}
 
-    private static final class WarmTurnTrace {
+    private static class WarmTurnTrace {
         final ArrayList<TurnFrame> samples = new ArrayList<>();
         boolean armed;
         Vec3 expected;
