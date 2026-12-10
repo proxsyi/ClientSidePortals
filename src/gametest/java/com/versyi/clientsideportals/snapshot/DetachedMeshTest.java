@@ -98,10 +98,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     if (chests.size() != 1 || !chests.getFirst().position().equals(new BlockPos(6, 50, 7)))
                         throw new AssertionError("Detached chest selection accepted a stale marker or missed the confirmed chest");
                     chestProbe.draw(client, meshes, projection, noClip);
+                    chestProbe.setLighting(snapshot.lighting());
                     var chestEncoder = RenderSystem.getDevice().createCommandEncoder();
-                    int rendered = PreviewChests.draw(client, chestEncoder, chestProbe.target(), chests,
+                    int rendered = PreviewChests.draw(client, chestEncoder, chestProbe, chests,
                             new net.minecraft.world.phys.Vec3(0, 48, 0), new net.minecraft.world.phys.Vec3(4.5, 2.5, 11),
-                            projection, noClip);
+                            projection, noClip, SnapshotBlockLight.rebuild(snapshot), true, SnapshotAtmosphere.NEUTRAL);
                     if (rendered != 1) throw new AssertionError("Native chest atlas or model did not draw");
                     chestEncoder.submit();
                     colorsBack(chestProbe, chestColors);
