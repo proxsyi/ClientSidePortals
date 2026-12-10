@@ -55,6 +55,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
+            if (Boolean.getBoolean("clientSidePortals.testTimedArrivalOnly")) {
+                runFixture(context, false, true, true);
+                return;
+            }
             if (RESIDENCY) {
                 runFixture(context, false, true, true);
                 return;
