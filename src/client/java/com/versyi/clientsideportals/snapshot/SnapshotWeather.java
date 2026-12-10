@@ -1,9 +1,12 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.config.PortalSettings;
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry;
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry.WeatherScope;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.level.ChunkPos;
@@ -18,9 +21,10 @@ import java.util.List;
 import java.util.Set;
 
 /** Bounded, optional observations for visual precipitation only. Unknown cells stay dry. */
-record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<Column> columns) {
+record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<Column> columns,
+                       ResourceKey<Level> observedDimension) {
     static final String EXPERIMENT = "clientSidePortals.previewWeather";
-    static final SnapshotWeather DRY = new SnapshotWeather(0, 0, 0, 0, List.of());
+    static final SnapshotWeather DRY = new SnapshotWeather(0, 0, 0, 0, List.of(), null);
     static final int SAMPLE_RADIUS = 14;
     static final int RENDER_RADIUS_LIMIT = 12;
     private static final int MAX_COLUMNS = (SAMPLE_RADIUS * 2 + 1) * (SAMPLE_RADIUS * 2 + 1);
@@ -30,6 +34,14 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
 
     SnapshotWeather {
         columns = List.copyOf(columns);
+    }
+
+    SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<Column> columns) {
+        this(strength, centerX, eyeY, centerZ, columns, Level.OVERWORLD);
+    }
+
+    SnapshotWeather withObservedStrength(float value) {
+        return new SnapshotWeather(value, centerX, eyeY, centerZ, columns, observedDimension);
     }
 
     static boolean enabled() {
@@ -45,9 +57,15 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
     }
 
     static SnapshotWeather capture(ClientLevel level, Vec3 eye, Set<ChunkPos> savedColumns) {
-        if (!enabled() || !level.dimension().equals(Level.OVERWORLD)) return DRY;
-        float strength = level.getRainLevel(1);
-        if (!(strength > 0) || !Float.isFinite(strength)) return DRY;
+        if (!enabled()) return DRY;
+        var profile = DimensionVisualRegistry.observed(level);
+        if (!profile.hasWeather()) return DRY;
+        boolean stock = profile.weatherScope() == WeatherScope.STOCK_OVERWORLD_PACKET;
+        // Save actual loaded columns in a capable custom world even when dry.
+        // Its numeric client wetness came over an unaddressed channel; only the
+        // private integrated destination provider can supply a live intensity.
+        float strength = stock ? level.getRainLevel(1) : 0;
+        if (stock && (!(strength > 0) || !Float.isFinite(strength))) return DRY;
         BlockPos origin = BlockPos.containing(eye);
         var columns = new ArrayList<Column>();
         var position = new BlockPos.MutableBlockPos();
@@ -62,12 +80,14 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
             }
         }
         if (columns.isEmpty()) return DRY;
-        return new SnapshotWeather(Math.min(1, strength), origin.getX(), origin.getY(), origin.getZ(), columns);
+        return new SnapshotWeather(Math.min(1, strength), origin.getX(), origin.getY(), origin.getZ(), columns,
+                level.dimension());
     }
 
     CompoundTag toTag() {
         var tag = new CompoundTag();
         tag.putFloat("strength", strength);
+        if (observedDimension != null) tag.putString("sourceDimension", observedDimension.identifier().toString());
         tag.putIntArray("origin", new int[]{centerX, eyeY, centerZ});
         int[] cells = new int[columns.size() * FIELDS];
         int i = 0;
@@ -84,9 +104,13 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
 
     static SnapshotWeather read(CompoundTag tag, String dimension, BlockPos anchor, int minY, int maxY,
                                 Set<Long> loadedChunks) {
-        if (!"minecraft:overworld".equals(dimension)) return DRY;
+        var destination = DimensionVisualRegistry.parse(dimension).orElse(null);
+        if (destination == null || DimensionVisualRegistry.fixedDry(destination)) return DRY;
+        boolean stock = destination.equals(Level.OVERWORLD);
+        var recorded = tag.getString("sourceDimension");
+        if ((recorded.isPresent() && !recorded.get().equals(dimension)) || (!stock && recorded.isEmpty())) return DRY;
         float strength = tag.getFloatOr("strength", 0);
-        if (!(strength > 0) || strength > 1 || !Float.isFinite(strength)) return DRY;
+        if (!Float.isFinite(strength) || (stock ? !(strength > 0) || strength > 1 : strength != 0)) return DRY;
         int[] origin = tag.getIntArray("origin").orElse(null);
         int[] cells = tag.getIntArray("cells").orElse(null);
         if (origin == null || origin.length != 3 || cells == null || cells.length == 0
@@ -106,6 +130,6 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
                     || !seen.add(ChunkPos.pack(x, z))) return DRY;
             columns.add(new Column(x, z, y, type == 2, light));
         }
-        return new SnapshotWeather(strength, origin[0], origin[1], origin[2], columns);
+        return new SnapshotWeather(strength, origin[0], origin[1], origin[2], columns, destination);
     }
 }

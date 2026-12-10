@@ -1,17 +1,29 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.clock.WorldClock;
 import net.minecraft.world.attribute.EnvironmentAttributeSystem;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.clock.ClockInstance;
 import net.minecraft.world.clock.ClockManager;
-import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 
 /** Detached celestial attributes from synchronized destination timelines. Never borrows the host sky. */
-final class PassiveOverworldSky {
+final class PassiveDimensionSky {
+    private final ResourceKey<Level> destination;
+    private DimensionType selectedType;
+    private ResourceKey<WorldClock> builtClock;
+
+    PassiveDimensionSky(ResourceKey<Level> destination) {
+        this.destination = destination;
+    }
+
     private ClientPacketListener listener;
     private EnvironmentAttributeSystem sky;
     private ClockInstance selectedClock;
@@ -21,24 +33,25 @@ final class PassiveOverworldSky {
         var active = client.getConnection();
         var observations = PassiveDestinationUpdates.current(client);
         if (active == null || observations == null || saved.celestials() == null) return saved;
-        boolean shared = PassiveDestinationUpdates.sharesNamedClocks(active.serverBrand());
-        var reading = observations.overworldClock(shared);
+        var reading = observations.clockFor(destination, DimensionVisualRegistry.sharesStockNamedClock(active.serverBrand()));
         if (reading == null) return saved;
-        selectedClock = shared ? active.clockManager().getInstance(reading.clock())
+        var nativeType = observations.typeFor(destination);
+        // Preserve the existing filtered named-clock behavior for vanilla and
+        // ordinary Fabric when the stock Overworld hasn't been visited yet.
+        if (nativeType == null && destination.equals(Level.OVERWORLD) && reading.stockShared())
+            nativeType = active.registryAccess().lookupOrThrow(Registries.DIMENSION_TYPE)
+                    .get(BuiltinDimensionTypes.OVERWORLD).map(holder -> holder.value()).orElse(null);
+        if (nativeType == null) return saved;
+        selectedClock = reading.stockShared() ? active.clockManager().getInstance(reading.clock())
                 : new ObservedClock(reading.state());
-        if (listener != active) {
+        if (listener != active || selectedType != nativeType || !reading.key().equals(builtClock)) {
             listener = active;
-            var type = active.registryAccess().lookupOrThrow(Registries.DIMENSION_TYPE)
-                    .get(BuiltinDimensionTypes.OVERWORLD).orElse(null);
-            if (type == null) {
-                sky = null;
-                return saved;
-            }
-            var nativeType = type.value();
+            selectedType = nativeType;
+            builtClock = reading.key();
             var builder = EnvironmentAttributeSystem.builder().addConstantLayer(nativeType.attributes());
             ClockManager clock = ignored -> selectedClock;
             var timelines = nativeType.timelines().stream()
-                    .filter(timeline -> timeline.value().clock().is(WorldClocks.OVERWORLD)).toList();
+                    .filter(timeline -> timeline.value().clock().is(reading.key())).toList();
             timelines.forEach(timeline -> builder.addTimelineLayer(timeline, clock));
             sky = timelines.isEmpty() ? null : builder.build();
             lastClockTick = Long.MIN_VALUE;

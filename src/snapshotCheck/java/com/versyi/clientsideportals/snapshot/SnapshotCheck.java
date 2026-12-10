@@ -1,5 +1,11 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.clock.WorldClocks;
+import net.minecraft.world.level.Level;
+
 import com.mojang.serialization.Codec;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -165,38 +171,86 @@ public final class SnapshotCheck {
         require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "invalid weather height is dry");
         bad.putIntArray("cells", new int[]{-1, -1, 81, 1, -1});
         require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "invalid weather light is dry");
+        var custom = DimensionVisualRegistry.parse("fixture:wet_valley").orElseThrow();
+        var copied = new SnapshotWeather(0, wet.centerX(), wet.eyeY(), wet.centerZ(), wet.columns(), custom);
+        var customTag = copied.toTag();
+        require(SnapshotWeather.read(customTag, custom.identifier().toString(), origin, -64, 320, known).equals(copied)
+                        && !copied.wet() && copied.withObservedStrength(0.75f).wet(),
+                "exact custom loaded weather columns can be reused only with observed strength");
+        require(SnapshotWeather.read(customTag, "fixture:other_world", origin, -64, 320, known).columns().isEmpty(),
+                "saved custom weather columns cannot migrate to another registry dimension");
+        customTag.putFloat("strength", 1);
+        require(SnapshotWeather.read(customTag, custom.identifier().toString(), origin, -64, 320, known).columns().isEmpty(),
+                "custom snapshot cannot self-authorize detached weather strength");
+        var oldStock = wet.toTag();
+        oldStock.remove("sourceDimension");
+        require(SnapshotWeather.read(oldStock, overworld, origin, -64, 320, known).equals(wet),
+                "stock weather format without new provenance field is preserved");
     }
 
     private static void checkPassiveDestinationClimate() {
         var state = new PassiveDestinationUpdates.Observations();
-        state.visit(true, 42);
-        require(state.rain() == null, "unobserved rain stays unknown");
-        var events = PassiveDestinationUpdates.WeatherEvent.RAIN;
-        state.weather(events, 0.6f, true);
-        state.weather(PassiveDestinationUpdates.WeatherEvent.THUNDER, 0.8f, true);
-        state.weather(events, 0.1f, false);
-        state.weather(events, Float.NaN, true);
-        state.weather(PassiveDestinationUpdates.WeatherEvent.STOP, 0, true);
-        require(state.rain() == 0.6f && state.thunder() == 0.8f,
-                "unscoped, invalid and interpolation events cannot overwrite observed weather");
-        require(state.unscoped().value() == 0.1f, "unscoped weather retained separately as a hint");
-        var clock = net.minecraft.core.Holder.direct(new net.minecraft.world.clock.WorldClock());
+        var clockType = new net.minecraft.world.clock.WorldClock();
+        var clock = net.minecraft.core.Holder.direct(clockType);
         var local = new net.minecraft.world.clock.ClockNetworkState(17230, 0.5f, 1);
         var elsewhere = new net.minecraft.world.clock.ClockNetworkState(9100, 0, 1);
-        state.clock(clock, local, true);
-        state.clock(clock, elsewhere, false);
-        require(state.overworldClock(true).state().equals(elsewhere), "named shared clock may update outside Overworld");
-        require(state.overworldClock(false).state().equals(local), "unknown server keeps last Overworld clock");
-        require(PassiveDestinationUpdates.sharesNamedClocks("vanilla")
-                && PassiveDestinationUpdates.sharesNamedClocks("fabric")
-                && !PassiveDestinationUpdates.sharesNamedClocks("Paper")
-                && !PassiveDestinationUpdates.sharesNamedClocks(null), "only stock names allow shared clock hints");
-        state.visit(false, 123);
-        state.visit(true, 42);
-        require(state.rain() == 0.6f, "same-world return keeps confirmed observation");
-        state.visit(true, 123);
-        require(state.rain() == null && state.thunder() == null && state.unscoped() == null
-                && state.overworldClock(true) == null, "different destination identity clears observations");
+        var official = java.util.Optional.of(WorldClocks.OVERWORLD);
+        var overworld = DimensionVisualRegistry.fromNativeFacts(Level.OVERWORLD, official, true);
+        var nether = DimensionVisualRegistry.fromNativeFacts(Level.NETHER, official, true);
+        var end = DimensionVisualRegistry.fromNativeFacts(Level.END, official, true);
+        var customKey = DimensionVisualRegistry.parse("fixture:wet_valley").orElseThrow();
+        var customClock = ResourceKey.create(Registries.WORLD_CLOCK, net.minecraft.resources.Identifier.parse("fixture:valley_clock"));
+        var custom = DimensionVisualRegistry.fromNativeFacts(customKey, java.util.Optional.of(customClock), true);
+        require(overworld.timeScope() == DimensionVisualRegistry.TimeScope.STOCK_SHARED_NAMED
+                        && overworld.weatherScope() == DimensionVisualRegistry.WeatherScope.STOCK_OVERWORLD_PACKET
+                        && !nether.hasTime() && !nether.hasWeather() && !end.hasTime() && !end.hasWeather()
+                        && custom.timeScope() == DimensionVisualRegistry.TimeScope.SOURCE_DIMENSION
+                        && custom.weatherScope() == DimensionVisualRegistry.WeatherScope.OBSERVED_DESTINATION,
+                "typed stock policies and a configured registry-named custom profile");
+        require(DimensionVisualRegistry.parse("overworld").isEmpty() && DimensionVisualRegistry.parse("bad:two words").isEmpty()
+                        && !DimensionVisualRegistry.fromNativeFacts(customKey, java.util.Optional.empty(), false).hasTime(),
+                "unknown or unconfigured visual capability does not get a clock");
+
+        state.visit(overworld, null, 42);
+        state.visit(nether, null, 42);
+        state.visit(custom, null, 51);
+        require(state.rain(Level.OVERWORLD) == null && state.rain(customKey) == null, "unobserved rain stays unknown");
+        var events = PassiveDestinationUpdates.WeatherEvent.RAIN;
+        state.weather(Level.OVERWORLD, events, 0.6f);
+        state.weather(Level.OVERWORLD, PassiveDestinationUpdates.WeatherEvent.THUNDER, 0.8f);
+        state.weather(customKey, events, 0.1f);
+        state.weather(Level.OVERWORLD, events, Float.NaN);
+        state.weather(Level.OVERWORLD, PassiveDestinationUpdates.WeatherEvent.STOP, 0);
+        require(state.rain(Level.OVERWORLD) == 0.6f && state.thunder(Level.OVERWORLD) == 0.8f
+                        && state.rain(customKey) == null,
+                "unscoped, invalid and interpolation events cannot overwrite observed weather");
+        require(state.unscoped().value() == 0.1f, "unscoped custom weather retained separately as a hint");
+        state.clock(Level.OVERWORLD, WorldClocks.OVERWORLD, clock, local);
+        state.clock(Level.NETHER, WorldClocks.OVERWORLD, clock, elsewhere);
+        require(state.clockFor(Level.OVERWORLD, true).state().equals(elsewhere),
+                "named shared stock clock may update outside Overworld");
+        require(state.clockFor(Level.OVERWORLD, false).state().equals(local),
+                "unknown server keeps last Overworld clock");
+        state.clock(Level.NETHER, customClock, clock, elsewhere);
+        state.clock(customKey, WorldClocks.OVERWORLD, clock, elsewhere);
+        require(state.clockFor(customKey, true) == null,
+                "custom clock cannot come from another dimension or mismatched named clock");
+        state.clock(customKey, customClock, clock, local);
+        state.clock(Level.OVERWORLD, customClock, clock, elsewhere);
+        require(state.clockFor(customKey, true).state().equals(local)
+                        && state.clockFor(customKey, true).source().equals(customKey),
+                "only exact native custom source and clock advance its observations");
+        require(DimensionVisualRegistry.sharesStockNamedClock("vanilla")
+                && DimensionVisualRegistry.sharesStockNamedClock("fabric")
+                && !DimensionVisualRegistry.sharesStockNamedClock("Paper")
+                && !DimensionVisualRegistry.sharesStockNamedClock(null), "only stock names allow shared clock hints");
+        state.visit(overworld, null, 42);
+        require(state.rain(Level.OVERWORLD) == 0.6f, "same-world return keeps confirmed observation");
+        state.visit(custom, null, 52);
+        require(state.clockFor(customKey, true) == null, "custom world identity change clears same-named clock");
+        state.visit(overworld, null, 123);
+        require(state.rain(Level.OVERWORLD) == null && state.thunder(Level.OVERWORLD) == null && state.unscoped() == null
+                && state.clockFor(Level.OVERWORLD, true) == null, "different stock destination identity clears observations");
     }
 
     private static void checkPortalTextCamera() {

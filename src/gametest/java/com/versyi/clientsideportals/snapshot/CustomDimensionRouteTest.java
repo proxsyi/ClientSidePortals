@@ -1,5 +1,8 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Screenshot;
@@ -39,7 +42,11 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
     private static final Identifier ID = Identifier.fromNamespaceAndPath("csp_fixture", "amber_vault");
     private static final ResourceKey<Level> DIMENSION = ResourceKey.create(Registries.DIMENSION, ID);
     private static final ResourceKey<LevelStem> STEM = ResourceKey.create(Registries.LEVEL_STEM, ID);
+    private static final Identifier SKY_ID = Identifier.fromNamespaceAndPath("csp_fixture", "sky_meadow");
+    private static final ResourceKey<Level> SKY = ResourceKey.create(Registries.DIMENSION, SKY_ID);
+    private static final ResourceKey<LevelStem> SKY_STEM = ResourceKey.create(Registries.LEVEL_STEM, SKY_ID);
     private static final String CUSTOM = "execute in " + ID + " run ";
+    private static final String SKY_EXEC = "execute in " + SKY_ID + " run ";
     private static final String END = "execute in minecraft:the_end run ";
     private static final BlockPos ENTRY = new BlockPos(4, 80, 4);
     private static final BlockPos EXIT = new BlockPos(103, 90, 2);
@@ -56,12 +63,9 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
         });
         try (var game = context.worldBuilder().adjustSettings(ui -> ui.updateDimensions((registries, dimensions) -> {
             var stems = new HashMap<>(dimensions.dimensions());
-            var biome = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.WARPED_FOREST);
-            var settings = new FlatLevelGeneratorSettings(Optional.empty(), biome, List.of());
-            settings = settings.withBiomeAndLayers(List.of(new FlatLayerInfo(1, Blocks.BEDROCK),
-                    new FlatLayerInfo(2, Blocks.STONE)), Optional.empty(), biome);
-            settings.updateLayers();
-            stems.put(STEM, new LevelStem(stems.get(LevelStem.NETHER).type(), new FlatLevelSource(settings)));
+            var biomes = registries.lookupOrThrow(Registries.BIOME);
+            stems.put(STEM, new LevelStem(stems.get(LevelStem.NETHER).type(), flat(biomes.getOrThrow(Biomes.WARPED_FOREST))));
+            stems.put(SKY_STEM, new LevelStem(stems.get(LevelStem.OVERWORLD).type(), flat(biomes.getOrThrow(Biomes.PLAINS))));
             return new WorldDimensions(stems);
         })).create()) {
             var server = game.getServer();
@@ -166,6 +170,7 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Stock End route for {} passed actual transfer, biome/fog/skylight, landing pose, and {} orange aperture pixels",
                     ID, pixels.join());
+            checkCustomClimate(context, server, dir, exit);
         } finally {
             context.runOnClient(client -> {
                 client.options.renderDistance().set(oldDistance);
@@ -173,6 +178,59 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
                 client.gui.hud.toggle();
             });
         }
+    }
+
+    private static FlatLevelSource flat(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> biome) {
+        var settings = new FlatLevelGeneratorSettings(Optional.empty(), biome, List.of()).withBiomeAndLayers(
+                List.of(new FlatLayerInfo(1, Blocks.BEDROCK), new FlatLayerInfo(2, Blocks.STONE)), Optional.empty(), biome);
+        settings.updateLayers();
+        return new FlatLevelSource(settings);
+    }
+
+    private static void checkCustomClimate(ClientGameTestContext context, TestServerContext server,
+                                            Path dir, EndPortalPatch exit) {
+        server.runCommand(SKY_EXEC + "forceload add -16 -16 31 31");
+        server.runOnServer(instance -> java.util.Objects.requireNonNull(instance.getLevel(SKY)).getChunk(0, 0));
+        server.runCommand(SKY_EXEC + "fill 1 79 1 13 79 13 minecraft:stone");
+        server.runCommand(SKY_EXEC + "spawnpoint @a 7 80 7 0 0");
+        server.runCommand(SKY_EXEC + "time set noon");
+        server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+        long captures = EndSnapshotCapture.completedCount();
+        server.runCommand(END + "tp @a 103.5 90 2.5");
+        waitForLevel(context, SKY, MARKER);
+        context.waitFor(client -> EndSnapshotCapture.completedCount() > captures, 300);
+        var drySnapshot = awaitArrival(context, dir, exit, SKY).region();
+        if (drySnapshot.weather().columns().isEmpty() || drySnapshot.weather().wet()
+                || !SKY.equals(drySnapshot.weather().observedDimension()))
+            throw new AssertionError("The custom snapshot did not capture dry geometry under its registered identity");
+
+        // Change the actual fourth/fifth world's inputs after its departure. An
+        // unrelated current host must not supply either the clock or its rain.
+        server.runCommand(END + "tp @a 103.5 92.6 2.5 0 90");
+        waitForLevel(context, Level.END, EXIT);
+        server.runCommand(SKY_EXEC + "time set midnight");
+        server.runOnServer(instance -> {
+            var destination = instance.getLevel(SKY);
+            var profile = DimensionVisualRegistry.observed(destination);
+            if (!profile.hasTime() || profile.weatherScope() != DimensionVisualRegistry.WeatherScope.OBSERVED_DESTINATION
+                    || !profile.dimension().equals(SKY)) throw new AssertionError("Custom level did not supply native capabilities");
+            destination.getWeatherData().setRaining(true);
+            destination.setRainLevel(1);
+            instance.getLevel(Level.END).setRainLevel(0);
+        });
+        long before = PortalWeather.renderedPasses();
+        context.waitFor(client -> {
+            var reading = PreviewSession.renderedOverworld();
+            return client.level.dimension().equals(Level.END) && !client.level.canHaveWeather()
+                    && PreviewSession.isActiveFor(client.level, exit) && reading != null
+                    && reading.observedRain() != null && reading.observedRain() > 0.99f
+                    && Math.abs(Math.floorMod(reading.clockTime(), 24000) - 18000) < 80
+                    && PortalWeather.renderedPasses() > before;
+        }, 460);
+        PortalShowcaseCapture.still(context, "custom-observed-climate-return");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Custom End return used the real {} native midnight and rendered its actual rain from a dry, unrelated End host",
+                SKY_ID);
     }
 
     private static void waitForLevel(ClientGameTestContext context, ResourceKey<Level> dimension, BlockPos pos) {

@@ -130,8 +130,8 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
         context.waitFor(client -> client.player != null && client.player.getX() > 39
                 && client.level.getRainLevel(1) > 0.9f
                 && client.level.getBlockState(new BlockPos(39, 81, 4)).is(Blocks.NETHER_PORTAL), 120);
-        var localClock = context.computeOnClient(client -> PassiveDestinationUpdates.current(client).overworldClock(false));
-        Float observedRain = context.computeOnClient(client -> PassiveDestinationUpdates.current(client).rain());
+        var localClock = context.computeOnClient(client -> PassiveDestinationUpdates.current(client).clockFor(Level.OVERWORLD, false));
+        Float observedRain = context.computeOnClient(client -> PassiveDestinationUpdates.current(client).rain(Level.OVERWORLD));
         if (localClock == null || observedRain == null || observedRain < 0.9f)
             throw new AssertionError("Ordinary Overworld clock/weather packets were not observed");
         long before = context.computeOnClient(client -> PortalWeather.renderedPasses());
@@ -144,18 +144,18 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
                 && PreviewSession.activeTarget() != null && PortalWeather.renderedPasses() > before, 240);
         context.waitFor(client -> {
             var state = PassiveDestinationUpdates.current(client);
-            var latest = state.overworldClock(true);
-            return latest != null && !latest.fromOverworld();
+            var latest = state.clockFor(Level.OVERWORLD, true);
+            return latest != null && !latest.source().equals(Level.OVERWORLD);
         }, 120);
         context.runOnClient(client -> {
             var observation = PassiveDestinationUpdates.current(client);
-            if (!localClock.equals(observation.overworldClock(false)) || !observedRain.equals(observation.rain()))
+            if (!localClock.equals(observation.clockFor(Level.OVERWORLD, false)) || !observedRain.equals(observation.rain(Level.OVERWORLD)))
                 throw new AssertionError("Dimension transfer overwrote confirmed Overworld observations");
             var nightSample = new SnapshotCelestials(-17f, -17f, -17f,
                     net.minecraft.world.level.MoonPhase.FULL_MOON, 1f, 0f, new Vector4f());
             var saved = new SnapshotAtmosphere(net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD,
                     new Vector3f(), new Vector3f(), 0, 100, nightSample);
-            if (new PassiveOverworldSky().sample(client, saved, observation.rain()).celestials().sunDegrees() == -17f)
+            if (new PassiveDimensionSky(Level.OVERWORLD).sample(client, saved, observation.rain(Level.OVERWORLD)).celestials().sunDegrees() == -17f)
                 throw new AssertionError("Ordinary named clock did not update detached native timeline");
         });
         LoggerFactory.getLogger("client_side_portals_test").info(

@@ -35,7 +35,7 @@ abstract class ClientRespawnMixin {
         var listener = (ClientPacketListener) (Object) this;
         var spawn = packet.commonPlayerSpawnInfo();
         PortalCacheScope.onLogin(Minecraft.getInstance(), listener, spawn.seed());
-        PassiveDestinationUpdates.login(listener, spawn.dimension().equals(Level.OVERWORLD), spawn.seed());
+        PassiveDestinationUpdates.login(listener, spawn.seed());
     }
 
     @Inject(method = "handleSetTime", at = @At("TAIL"))
@@ -51,8 +51,7 @@ abstract class ClientRespawnMixin {
     @Inject(method = "handleRespawn", at = @At("TAIL"))
     private void clientSidePortals$trackDestination(ClientboundRespawnPacket packet, CallbackInfo ci) {
         var spawn = packet.commonPlayerSpawnInfo();
-        PassiveDestinationUpdates.visit((ClientPacketListener) (Object) this,
-                spawn.dimension().equals(Level.OVERWORLD), spawn.seed());
+        PassiveDestinationUpdates.visit((ClientPacketListener) (Object) this, spawn.seed());
     }
 
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))

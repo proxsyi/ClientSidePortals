@@ -27,6 +27,7 @@ import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.attribute.SpatialAttributeInterpolator;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.MoonPhase;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.dimension.DimensionType.Skybox;
@@ -288,7 +289,7 @@ public final class DestinationAtmosphereTest implements FabricClientGameTest {
                                               SnapshotRegion snapshot, Vec3 eye) {
         server.runCommand("time set noon");
         server.runCommand("weather clear");
-        var destination = new LocalOverworldEnvironment(snapshot);
+        var destination = new LocalDimensionEnvironment(snapshot, Level.OVERWORLD);
         var clear = new CompletableFuture<SnapshotLighting>();
         context.waitFor(client -> {
             var level = client.level;

@@ -1,10 +1,14 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry;
+import com.versyi.clientsideportals.dimension.DimensionVisualRegistry.WeatherScope;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.attribute.EnvironmentAttributes;
@@ -17,10 +21,11 @@ import org.slf4j.LoggerFactory;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Read destination time/weather only from the private integrated Overworld, never from the host sky. */
-final class LocalOverworldEnvironment {
+/** Read only the registry-matched destination in a private integrated game; no chunk tickets. */
+final class LocalDimensionEnvironment {
     private static final long SAMPLE_INTERVAL_NS = 200_000_000L;
     private final SnapshotRegion snapshot;
+    private final ResourceKey<Level> destination;
     // Client only.
     private long lastRequestNs;
     private IntegratedServer server;
@@ -29,13 +34,15 @@ final class LocalOverworldEnvironment {
     private final SpatialAttributeInterpolator biomes = new SpatialAttributeInterpolator();
     private final Map<Identifier, EnvironmentAttributeMap> resolvedBiomes = new HashMap<>();
     private Vec3 serverEye;
+    private ServerLevel sampledLevel;
     // Cross-thread publication contains only copied render attributes and the observed clock.
     private volatile Reply reply;
     private volatile boolean pending;
     private boolean loggedFailure;
 
-    LocalOverworldEnvironment(SnapshotRegion snapshot) {
+    LocalDimensionEnvironment(SnapshotRegion snapshot, ResourceKey<Level> destination) {
         this.snapshot = snapshot;
+        this.destination = destination;
     }
 
     Reading observe(Minecraft client, Vec3 eye, long now) {
@@ -51,10 +58,13 @@ final class LocalOverworldEnvironment {
             pending = true;
             current.execute(() -> {
                 try {
-                    if (!current.isPublished()) reply = new Reply(current, sample(current.overworld(), eye));
+                    if (!current.isPublished()) {
+                        var world = current.getLevel(destination);
+                        reply = new Reply(current, world == null ? null : sample(world, eye));
+                    }
                 } catch (RuntimeException failure) {
                     if (!loggedFailure) {
-                        LoggerFactory.getLogger("client_side_portals").warn("Could not update the detached Overworld climate", failure);
+                        LoggerFactory.getLogger("client_side_portals").warn("Could not update the detached destination climate", failure);
                         loggedFailure = true;
                     }
                 } finally {
@@ -67,6 +77,13 @@ final class LocalOverworldEnvironment {
     }
 
     private Reading sample(ServerLevel world, Vec3 eye) {
+        var profile = DimensionVisualRegistry.observed(world);
+        if (!profile.hasTime() && !profile.hasWeather()) return null;
+        if (sampledLevel != world) {
+            sampledLevel = world;
+            resolvedBiomes.clear();
+            serverEye = null;
+        }
         if (!eye.equals(serverEye)) {
             var lookup = world.registryAccess().lookupOrThrow(Registries.BIOME);
             var pos = new BlockPos.MutableBlockPos();
@@ -99,14 +116,22 @@ final class LocalOverworldEnvironment {
                 env.getValue(EnvironmentAttributes.SUN_ANGLE, eye, biomes),
                 env.getValue(EnvironmentAttributes.MOON_ANGLE, eye, biomes),
                 env.getValue(EnvironmentAttributes.STAR_ANGLE, eye, biomes),
-                env.getValue(EnvironmentAttributes.MOON_PHASE, eye, biomes), 1 - world.getRainLevel(1),
+                env.getValue(EnvironmentAttributes.MOON_PHASE, eye, biomes),
+                profile.hasWeather() ? 1 - world.getRainLevel(1) : 1,
                 env.getValue(EnvironmentAttributes.STAR_BRIGHTNESS, eye, biomes),
                 env.getValue(EnvironmentAttributes.SUNRISE_SUNSET_COLOR, eye, biomes)) : null;
-        return new Reading(world.getOverworldClockTime(),
-                new SnapshotAtmosphere(box, sky, rawFog, start, end, celestial), skyFogEnd, lighting);
+        long clockTime = profile.clock().flatMap(key -> world.registryAccess().get(key))
+                .map(clock -> world.clockManager().getInstance(clock).totalTicks()).orElse(0L);
+        // Keep stock Overworld intensity behavior unchanged. A configured custom
+        // destination may use its private integrated level's actual intensity,
+        // but never the level the player is currently looking from.
+        Float rain = profile.weatherScope() == WeatherScope.OBSERVED_DESTINATION ? world.getRainLevel(1) : null;
+        return new Reading(clockTime,
+                new SnapshotAtmosphere(box, sky, rawFog, start, end, celestial), skyFogEnd, lighting, rain);
     }
 
-    record Reading(long clockTime, SnapshotAtmosphere rawAtmosphere, float skyFogEnd, SnapshotLighting lighting) {
+    record Reading(long clockTime, SnapshotAtmosphere rawAtmosphere, float skyFogEnd, SnapshotLighting lighting,
+                   Float observedRain) {
         SnapshotAtmosphere atmosphere(int renderDistance) {
             var raw = rawAtmosphere;
             return new SnapshotAtmosphere(raw.skybox(), raw.skyColor(),

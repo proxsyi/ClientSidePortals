@@ -306,7 +306,7 @@ final class PreviewSession {
         return active == null ? null : active.lastDrawnAtmosphere;
     }
 
-    static LocalOverworldEnvironment.Reading renderedOverworld() {
+    static LocalDimensionEnvironment.Reading renderedOverworld() {
         return active == null ? null : active.renderedOverworld;
     }
 
@@ -1243,19 +1243,13 @@ final class PreviewSession {
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
         SnapshotRegion snapshotForDisplay;
         SnapshotBlockLight snapshotLight;
-        SnapshotNetherFog netherFog;
         int lastTerrainRenderDistance = -1;
         SnapshotLighting lighting;
-        LocalOverworldEnvironment overworldEnvironment;
-        PassiveOverworldSky passiveOverworldSky;
-        SnapshotWeather renderedWeather = SnapshotWeather.DRY;
+        DestinationVisualEnvironment destinationEnvironment;
         SnapshotWeather lastTargetWeather = SnapshotWeather.DRY;
         SnapshotAtmosphere lastDrawnAtmosphere;
         SnapshotLighting lastDrawnLighting;
-        LocalOverworldEnvironment.Reading renderedOverworld;
-        LocalOverworldEnvironment.Reading atmosphereClock;
-        SnapshotAtmosphere clockAtmosphere;
-        int clockRenderDistance;
+        LocalDimensionEnvironment.Reading renderedOverworld;
         SnapshotDecor decor = SnapshotDecor.EMPTY;
         List<PreviewChests.Chest> chests = List.of();
         List<BlockPos> frameCaps = List.of();
@@ -1293,18 +1287,12 @@ final class PreviewSession {
             if (snapshotForDisplay == region) return;
             snapshotForDisplay = region;
             atmosphere = region.atmosphere();
-            netherFog = SnapshotNetherFog.create(level, region);
             lighting = region.lighting();
-            overworldEnvironment = region.destinationDimension().equals("minecraft:overworld")
-                    ? new LocalOverworldEnvironment(region) : null;
-            passiveOverworldSky = overworldEnvironment == null ? null : new PassiveOverworldSky();
-            renderedWeather = region.weather();
-            if (overworldEnvironment != null) {
-                var center = destination != null ? NetherViewTransform.center(destination)
-                        : endArrival.position().add(0, 1.6, 0);
-                // Start the initial destination-clock read while geometry is warming.
-                overworldEnvironment.observe(client, center, System.nanoTime());
-            }
+            destinationEnvironment = new DestinationVisualEnvironment(level, region);
+            var center = destination != null ? NetherViewTransform.center(destination)
+                    : endArrival.position().add(0, 1.6, 0);
+            // Start the destination observation while geometry is warming.
+            destinationEnvironment.observe(client, center, System.nanoTime());
             decor = region.decor();
             historicalProps = decor.historical();
             chests = PreviewChests.capture(region);
@@ -1756,42 +1744,19 @@ final class PreviewSession {
             }
         }
 
-        private LocalOverworldEnvironment.Reading observeOverworld(Minecraft client, Vec3 localEye, long now) {
-            return overworldEnvironment == null ? null
-                    : overworldEnvironment.observe(client, localEye.add(sectionOrigin(anchor)), now);
+        private LocalDimensionEnvironment.Reading observeOverworld(Minecraft client, Vec3 localEye, long now) {
+            return destinationEnvironment == null ? null
+                    : destinationEnvironment.observe(client, localEye.add(sectionOrigin(anchor)), now);
         }
 
         private SnapshotAtmosphere terrainAtmosphere(Minecraft client, Vec3 localEye,
-                                                      LocalOverworldEnvironment.Reading clock) {
-            if (clock != null) {
-                int renderDistance = client.options.getEffectiveRenderDistance();
-                if (clock != atmosphereClock || clockRenderDistance != renderDistance) {
-                    clockAtmosphere = clock.atmosphere(renderDistance);
-                    atmosphereClock = clock;
-                    clockRenderDistance = renderDistance;
-                }
-                return clockAtmosphere;
-            }
-            if (passiveOverworldSky != null && client.getSingleplayerServer() == null)
-                return passiveOverworldSky.sample(client, atmosphere, passiveRain(client));
-            if (netherFog == null) return atmosphere;
-            return netherFog.at(localEye.add(sectionOrigin(anchor)), client.options.getEffectiveRenderDistance());
-        }
-
-        private Float passiveRain(Minecraft client) {
-            if (passiveOverworldSky == null || client.getSingleplayerServer() != null) return null;
-            var observations = PassiveDestinationUpdates.current(client);
-            return observations == null ? null : observations.rain();
+                                                      LocalDimensionEnvironment.Reading clock) {
+            return destinationEnvironment == null ? atmosphere
+                    : destinationEnvironment.atmosphere(client, localEye.add(sectionOrigin(anchor)), clock);
         }
 
         private SnapshotWeather weatherFor(Minecraft client) {
-            if (snapshotForDisplay == null || !SnapshotWeather.enabled()) return SnapshotWeather.DRY;
-            var saved = snapshotForDisplay.weather();
-            var rain = passiveRain(client);
-            if (rain == null || saved.columns().isEmpty()) return saved;
-            if (renderedWeather.strength() != rain)
-                renderedWeather = new SnapshotWeather(rain, saved.centerX(), saved.eyeY(), saved.centerZ(), saved.columns());
-            return renderedWeather;
+            return destinationEnvironment == null ? SnapshotWeather.DRY : destinationEnvironment.weather(client);
         }
 
         int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
