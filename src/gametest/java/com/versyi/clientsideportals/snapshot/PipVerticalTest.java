@@ -43,10 +43,17 @@ public final class PipVerticalTest implements FabricClientGameTest {
             context.runOnClient(client -> {
                 if (client.options.getSoundSourceVolume(SoundSource.MASTER) != 0f)
                     throw new AssertionError("The disposable client was not muted");
+                // This phase measures unchanged input; don't introduce an easing
+                // FOV animation or camera bob from entering/stopping creative flight.
+                client.options.fovEffectScale().set(0d);
+                client.options.bobView().set(false);
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
             server.runCommand("gamemode creative @a");
+            server.runCommand("gamerule minecraft:advance_time false");
+            server.runCommand("gamerule minecraft:advance_weather false");
+            server.runCommand(OW + "weather clear");
             server.runCommand(OW + "time set noon");
             server.runCommand(OW + "forceload add -16 -16 15 79");
             server.runCommand(N + "forceload add -16 -16 15 63");
@@ -95,12 +102,16 @@ public final class PipVerticalTest implements FabricClientGameTest {
                 throw new AssertionError("Expected red / blue / yellow / lime terrain at all four depths: " + Arrays.toString(counts));
             if (context.computeOnClient(client -> PreviewSession.pipIndexedLinkCount()) != loaded + 3)
                 throw new AssertionError("Expected the three exact child links to be indexed once each");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "PIP accepted four native/reduced depth targets {}; red/blue/yellow/lime pixels {}; three child links indexed",
+                    extents, Arrays.toString(counts));
             // Camera is held still before checking idle reuse, then turned completely away.
             context.waitTicks(15);
             long steady = context.computeOnClient(client -> PreviewSession.pipDrawCount());
             context.waitTicks(6);
             if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) != steady)
-                throw new AssertionError("Stationary unchanged pipeline kept repainting child textures");
+                throw new AssertionError("Stationary unchanged pipeline kept repainting child textures: "
+                        + context.computeOnClient(client -> PreviewSession.pipLastDirty()));
             position(server, OW, -1.5, 180);
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 80);
             long far = context.computeOnClient(client -> PreviewSession.pipDrawCount());

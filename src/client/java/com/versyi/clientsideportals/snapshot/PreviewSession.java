@@ -63,10 +63,12 @@ final class PreviewSession {
     private static final int PIP_DISCOVERY_WORK = 16;
     private static long pipDraws;
     private static long pipIndexedLinks;
+    private static String pipLastDirty = "no paint yet";
     private static List<PipDepth> pipLastDraw = List.of();
 
     record PipDepth(int depth, int width, int height) {}
     static long pipDrawCount() { return pipDraws; }
+    static String pipLastDirty() { return pipLastDirty; }
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
     static String pipStageSummary() {
@@ -1211,7 +1213,28 @@ final class PreviewSession {
     private record PipView(PipEdge edge, NestedPortalView.Geometry geometry, PipScreenMask clip,
                            List<PreviewTarget.Layer> layers) {}
 
-    private record PipPaint(PipWork work, PortalPixelPolicy.Target extent, long revision) {}
+    private record PipDynamics(SnapshotAtmosphere atmosphere, SnapshotLighting lighting, SnapshotWeather weather,
+                               LocalPreviewProps.View props, long animationStep) {
+        static PipDynamics observe(Minecraft client, PipView view, boolean childDrawn, long now) {
+            var scene = view.edge.scene;
+            var eye = view.geometry.eye();
+            var clock = scene.observeOverworld(client, eye, now);
+            var weather = scene.weatherFor(client);
+            var props = scene.propsForRender();
+            // Portal imagery already replaced by a child is not an animation input.
+            // Other visible atlas animations and uncovered vanilla portal film remain inputs.
+            boolean sprites = scene.visibleSprites.stream().anyMatch(sprite ->
+                    !childDrawn || !sprite.equals(Identifier.withDefaultNamespace("block/nether_portal")));
+            boolean animated = sprites || weather.wet() || Active.hasProps(props) || scene.projectiles.animating(now);
+            return new PipDynamics(scene.terrainAtmosphere(client, eye, clock),
+                    clock == null ? scene.lighting : clock.lighting(), weather, props, animated ? now / 33_333_333L : 0);
+        }
+    }
+
+    private record PipPaint(PipWork work, PortalPixelPolicy.Target extent, List<PreviewTarget.Layer> visible,
+                            PipDynamics dynamics) {
+        PipPaint { visible = List.copyOf(visible); }
+    }
 
     private record PipDirty(PipPaint paint, long childRevision) {}
 
@@ -1285,8 +1308,11 @@ final class PreviewSession {
                 var extent = activeExtents.get(item.id());
                 if (item.depth() == 1 || extent == null) continue;
                 var scene = available.get(item.view().work());
-                order.add(new PipRenderable(scene, item.depth(), new PipPaint(item.view().work(), extent,
-                        scene.edge.scene.geometryRevision)));
+                // Hidden speculative uploads are not inputs to this paint. The
+                // already selected immutable buffer references are the real geometry witness.
+                var dynamics = PipDynamics.observe(client, scene, !order.isEmpty(), now);
+                order.add(new PipRenderable(scene, item.depth(),
+                        new PipPaint(item.view().work(), extent, scene.layers, dynamics)));
             }
             return order.isEmpty() ? null : new PipFrame(List.copyOf(order),
                     new PipDepth(1, frame.width(), frame.height()));
@@ -1413,6 +1439,16 @@ final class PreviewSession {
                 var extent = current.paint.extent;
                 var state = new PipDirty(current.paint, child == null ? 0 : child.view.edge.published);
                 if (!state.equals(edge.dirty)) {
+                    var previous = edge.dirty;
+                    var work = current.paint.work;
+                    pipLastDirty = "depth=" + current.depth + ", new=" + (previous == null)
+                            + (previous == null ? "" : ", projection=" + !work.projection.equals(previous.paint.work.projection)
+                                + ", mask=" + !work.screen.equals(previous.paint.work.screen)
+                                + ", eye=" + !work.eye.equals(previous.paint.work.eye)
+                                + ", visible=" + !current.paint.visible.equals(previous.paint.visible)
+                                + ", extent=" + !current.paint.extent.equals(previous.paint.extent)
+                                + ", environment=" + !current.paint.dynamics.equals(previous.paint.dynamics)
+                                + ", child=" + (state.childRevision != previous.childRevision));
                     var geometry = current.view.geometry;
                     scene.target(extent.width(), extent.height());
                     // Reinitialise depth before compositing a differently painted child.
