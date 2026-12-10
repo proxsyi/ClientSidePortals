@@ -24,6 +24,11 @@ record NetherViewTransform(PortalOpening viewer, PortalOpening destination) {
         return center(destination).add(mapVector(from.subtract(center(viewer))));
     }
 
+    TextCameraAngles mapTextCamera(float yaw, float pitch) {
+        return new TextCameraAngles(yaw + (rotated()
+                ? viewer.axis() == Direction.Axis.X ? 90 : -90 : 0), pitch);
+    }
+
     Matrix4f orientForTarget(Matrix4f sourceView) {
         var targetView = new Matrix4f(sourceView);
         if (rotated()) {

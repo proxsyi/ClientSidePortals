@@ -115,10 +115,31 @@ public final class SnapshotCheck {
                 && state.overworldClock(true) == null, "different destination identity clears observations");
     }
 
+    private static void checkPortalTextCamera() {
+        var x = new PortalOpening("minecraft:overworld", BlockPos.ZERO,
+                net.minecraft.core.Direction.Axis.X, 2, 3);
+        var z = new PortalOpening("minecraft:the_nether", BlockPos.ZERO,
+                net.minecraft.core.Direction.Axis.Z, 2, 3);
+        var mapped = new NetherViewTransform(x, z).mapTextCamera(179f, -35f);
+        require(net.minecraft.util.Mth.wrapDegrees(mapped.yaw()) == -91f && mapped.pitch() == -35f,
+                "rotated text camera preserves pitch and yaw relative to the destination");
+        var reverse = new NetherViewTransform(z, x).mapTextCamera(mapped.yaw(), mapped.pitch());
+        require(reverse.yaw() == 179f && reverse.pitch() == -35f, "rotated text camera round trip");
+        var forward = net.minecraft.world.phys.Vec3.directionFromRotation(22f, -73f);
+        var right = net.minecraft.world.phys.Vec3.directionFromRotation(0f, 17f);
+        var ordinary = TextCameraAngles.fromBasis(forward, right);
+        require(Math.abs(ordinary.yaw() + 73) < 0.02 && Math.abs(ordinary.pitch() - 22) < 0.02,
+                "world orientation independent of camera position and projection");
+        var vertical = TextCameraAngles.fromBasis(new net.minecraft.world.phys.Vec3(0, -1, 0), right);
+        require(Math.abs(vertical.yaw() + 73) < 0.02 && vertical.pitch() == 90,
+                "vertical portal view keeps the camera yaw from its right vector");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkVisualText();
+        checkPortalTextCamera();
         checkWeatherPayload();
         checkPassiveDestinationClimate();
         com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
