@@ -143,6 +143,12 @@ final class PreviewTarget implements AutoCloseable {
 
     void drawUploaded(Minecraft client, CommandEncoder encoder, Collection<Layer> layers, Matrix4f clip,
                       Vector4f exitPlane, Vec3 eye, PortalRasterWindow window, SnapshotAtmosphere atmosphere) {
+        drawUploaded(client, encoder, layers, clip, exitPlane, eye, window, atmosphere, null);
+    }
+
+    void drawUploaded(Minecraft client, CommandEncoder encoder, Collection<Layer> layers, Matrix4f clip,
+                      Vector4f exitPlane, Vec3 eye, PortalRasterWindow window, SnapshotAtmosphere atmosphere,
+                      com.versyi.clientsideportals.transition.ArrivalSkyFrame matchingSky) {
         var heap = encoder.transientMemory();
         var atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTextureView();
         var sample = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
@@ -203,7 +209,9 @@ final class PreviewTarget implements AutoCloseable {
             }
         }
         var destinationLightmap = lightmap(client);
-        boolean hasSky = DetachedSky.draw(client, encoder, target, clip, eye, window, atmosphere);
+        boolean hasSky = matchingSky != null && window == null
+                && DetachedSky.drawMatching(client, encoder, target, clip, eye, atmosphere, matchingSky);
+        if (!hasSky) hasSky = DetachedSky.draw(client, encoder, target, clip, eye, window, atmosphere);
         try (var pass = encoder.createRenderPass(() -> "Portal snapshot terrain",
                 target.getColorTextureView(), hasSky ? Optional.empty() : Optional.of(atmosphere.clearColor()),
                 target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {

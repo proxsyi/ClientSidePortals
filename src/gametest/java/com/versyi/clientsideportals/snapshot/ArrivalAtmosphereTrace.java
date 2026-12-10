@@ -18,8 +18,9 @@ public final class ArrivalAtmosphereTrace {
     static final long CLOCK = Long.getLong("clientSidePortals.testInstantAtmosphereClock", 23000L);
     // Detached saves can be reused between draws; bind recorded input by the
     // overlay's actual RenderTarget, never by whichever portal drew last.
-    private static final WeakHashMap<RenderTarget, SnapshotAtmosphere> DETACHED = new WeakHashMap<>();
-    private static SnapshotAtmosphere shown;
+    private record Detached(SnapshotAtmosphere sky, boolean nativeDisc) {}
+    private static final WeakHashMap<RenderTarget, Detached> DETACHED = new WeakHashMap<>();
+    private static Detached shown;
     private static int alpha;
     private static boolean armed;
 
@@ -28,7 +29,19 @@ public final class ArrivalAtmosphereTrace {
 
     public static void detachedDraw(RenderTarget target, Object atmosphere) {
         // An arrival may reuse a sky rendered immediately before arming the witness.
-        if (ENABLED && atmosphere instanceof SnapshotAtmosphere sample) DETACHED.put(target, sample);
+        if (ENABLED && atmosphere instanceof SnapshotAtmosphere sample) DETACHED.put(target, new Detached(sample, false));
+    }
+
+    public static void detachedNativeDraw(RenderTarget target,
+            com.versyi.clientsideportals.transition.ArrivalSkyFrame live) {
+        if (!ENABLED) return;
+        var sun = new SnapshotCelestials((float) Math.toDegrees(live.sun()), (float) Math.toDegrees(live.moon()),
+                (float) Math.toDegrees(live.stars()), live.moonPhase(), live.rainBrightness(),
+                live.starBrightness(), live.sunrise());
+        var atmosphere = new SnapshotAtmosphere(net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD,
+                live.sky(), new org.joml.Vector3f(live.fog().x(), live.fog().y(), live.fog().z()),
+                live.environmentalStart(), live.environmentalEnd(), sun);
+        DETACHED.put(target, new Detached(atmosphere, true));
     }
 
     public static void overlay(RenderTarget target, int opacity) {
@@ -50,7 +63,7 @@ public final class ArrivalAtmosphereTrace {
                 .map(holder -> client.level.clockManager().getInstance(holder).totalTicks()).orElse(Long.MIN_VALUE);
     }
 
-    record Inputs(int alpha, SnapshotAtmosphere detached, long clock, float rain, float thunder,
+    record Inputs(int alpha, SnapshotAtmosphere detached, boolean nativeDisc, long clock, float rain, float thunder,
                    String nativeSky, String nativeFog, float nativeFogEnd, float sunAngle,
                    float sunriseAlpha, long weatherPasses) {}
     record Frame(Inputs input, int[] rgb, int rainHighlightPixels) {
@@ -64,7 +77,7 @@ public final class ArrivalAtmosphereTrace {
         if (!armed || client.level == null) return null;
         var probe = client.gameRenderer.mainCamera().attributeProbe();
         float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-        var result = new Inputs(alpha, shown, clock(client), client.level.getRainLevel(partial),
+        var result = new Inputs(alpha, shown == null ? null : shown.sky(), shown != null && shown.nativeDisc(), clock(client), client.level.getRainLevel(partial),
                 client.level.getThunderLevel(partial), probe.getValue(EnvironmentAttributes.SKY_COLOR, partial).toString(),
                 probe.getValue(EnvironmentAttributes.FOG_COLOR, partial).toString(),
                 probe.getValue(EnvironmentAttributes.SKY_FOG_END_DISTANCE, partial),

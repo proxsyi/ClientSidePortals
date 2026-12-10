@@ -168,7 +168,7 @@ public final class InstantParityCapture {
         int priorAlpha = 255;
         int[] heldDelta = new int[9], blendDelta = new int[9], liveDelta = new int[9];
         var prior = samples[0].atmosphere.rgb();
-        int firstBlend = -1, firstLive = -1;
+        int firstBlend = -1, firstLive = -1, nativeDiscFrames = 0;
         for (int i = 0; i < frames; i++) {
             var sample = samples[i];
             var input = sample.atmosphere.input();
@@ -179,6 +179,7 @@ public final class InstantParityCapture {
                     || input.alpha() > 0 && input.detached() == null)
                 throw new AssertionError("Missing or invalid submitted blend at frame " + sample.serial + ": " + input);
             priorAlpha = input.alpha();
+            if (input.nativeDisc()) nativeDiscFrames++;
             if (input.alpha() > 0 && input.alpha() < 255) {
                 sawPartial = true;
                 if (firstBlend == -1) firstBlend = i;
@@ -194,6 +195,8 @@ public final class InstantParityCapture {
                 "{} atmosphere {}: first blend {}, first live {}, max per-channel consecutive deltas held {}, blend (incl. first live) {}, live {}",
                 label, ArrivalAtmosphereTrace.WET ? "wet" : "dry", firstBlend, firstLive,
                 java.util.Arrays.toString(heldDelta), java.util.Arrays.toString(blendDelta), java.util.Arrays.toString(liveDelta));
+        if (Boolean.getBoolean("clientSidePortals.testNativeArrivalSky") != (nativeDiscFrames > 0))
+            throw new AssertionError("Selected stock disc did not match trace: native frames=" + nativeDiscFrames);
         if (!sawPartial || sawWeather != ArrivalAtmosphereTrace.WET)
             throw new AssertionError("No real fade or wrong detached precipitation control, partial=" + sawPartial
                     + " weatherPasses=" + sawWeather);

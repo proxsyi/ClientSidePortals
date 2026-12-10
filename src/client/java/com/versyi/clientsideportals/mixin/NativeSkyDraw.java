@@ -11,6 +11,9 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 /** Draw vanilla celestial assets on an already-open detached render pass. */
 @Mixin(SkyRenderer.class)
 public interface NativeSkyDraw {
+    @org.spongepowered.asm.mixin.gen.Accessor("topSkyBuffer")
+    com.mojang.renderpearl.api.buffers.GpuBuffer csp$topDisc();
+
     @Invoker("renderSunriseAndSunset")
     void csp$drawDawn(RenderPass pass, PoseStack poses, float sunAngle, Vector4fc color);
 
