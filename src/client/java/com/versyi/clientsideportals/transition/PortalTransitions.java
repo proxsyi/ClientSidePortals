@@ -153,7 +153,7 @@ public final class PortalTransitions {
     public static boolean commitSnapshot(Minecraft client, ClientLevel destination, NetherLanding expected,
                                          boolean instant) {
         return commitSnapshot(client, destination, expected, instant, false, LevelLoadingScreen.Reason.NETHER_PORTAL,
-                () -> PreviewMeshProbe.retainArrival(client, expected));
+                () -> PreviewMeshProbe.retainArrival(client, destination, expected));
     }
 
     /** A stock End crossing is instant; use the same held renderer, without the timed Nether peel. */
