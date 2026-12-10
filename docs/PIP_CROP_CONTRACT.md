@@ -37,3 +37,28 @@ same exact visible windows, initial seed, resize, CPU limit, and camera for a
 future measured full-vs-cropped comparison. Validate each known color and End
 holes/foreground/near-plane and abrupt yaw before adopting either path; use
 complete full-view output if any required sample cannot be qualified.
+
+## Isolated all-Nether GPU candidate
+
+Only the development-only matched branch fixture can request
+`-PportalPipCrop`. It retains the previous closer and deeper texel densities
+by mapping this branch geometry into the old reference rasters. Stock and
+mixed End remain on their full-view paths. OpenGL only, no Iris loaded; all
+nodes must provide eligible screen-space, positive-w geometry and a known
+root-coordinate mapping. Reused sources stay full size until a conservative
+union of their sampling footprints is known. Draw order and ownership are
+unchanged. Both the parent matrix and shader sampling incorporate independent
+crop rectangles; the crop shader keeps the exact aperture world geometry
+and host depth pipeline. Candidate plans are value identities in the existing
+dirty gate, not a separate animation/refresh trigger.
+
+Run the same strict render/drawable setup and pinned muted artifact twice with
+`-PportalPipPerf=branch -PportalPipCropProof=/private/location/marks.bin`,
+first full and then with `-PportalPipCrop`. Use a fresh private proof filename
+for each pair. The fixture compares identical three-window screen mask
+classes before/after a compiled host gold block occlusion (exact mask/foreground
+and ≤2% changed marker classifications); it guards real narrowed target
+allocations and no warm reallocations. Report repaints normalized to sample
+counts rather than asserting performance based on one pair. This is not raw
+pixel/raster/shader parity outside the tested native aperture and has no
+bearing on the End or on older physical hardware.

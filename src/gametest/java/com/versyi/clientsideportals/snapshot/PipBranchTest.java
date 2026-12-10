@@ -80,7 +80,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() + 1.5) < .03, 240);
             if (profile != null) {
-                profile(context, profile, requestedExtent());
+                profile(context, server, profile, requestedExtent());
                 return;
             }
             context.runOnClient(client -> AutomaticPreviews.enable(true));
@@ -185,7 +185,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             throw new AssertionError("PIP size drift: wanted " + expected + "; got " + observed);
     }
 
-    private static void profile(ClientGameTestContext context, String mode, Extent requested) {
+    private static void profile(ClientGameTestContext context, TestServerContext server, String mode, Extent requested) {
         int width = requested.width(), height = requested.height();
         var chosen = configureExtent(context, requested);
         var expectedDrawable = System.getProperty("clientSidePortals.testPipPerfDrawable");
@@ -224,7 +224,16 @@ public final class PipBranchTest implements FabricClientGameTest {
             int minimum = height <= 480 ? 5 : 20;
             if (Arrays.stream(colors(context, left, right, deep)).anyMatch(n -> n < minimum))
                 throw new AssertionError("PIP recorded coverage without valid branch pixels");
-            context.runOnClient(client -> logFixtureFootprints(requested));
+            boolean crop = Boolean.getBoolean("clientSidePortals.testPipBranchCrop");
+            if (!crop) context.runOnClient(client -> logFixtureFootprints(requested));
+            var proofFile = System.getProperty("clientSidePortals.testPipCropProof");
+            if (proofFile != null) {
+                var open = acquireCoverage(context);
+                var bytes = context.computeOnClient(client -> attachmentBytes(requested));
+                if (crop && bytes >= 8_000_000) throw new AssertionError("Crop did not allocate the smaller real attachments: " + bytes);
+                var blocked = proveForeground(context, server, open);
+                persistOrCompare(Path.of(proofFile), crop, requested, open, blocked);
+            }
         }
         context.waitTicks(30);
         requireExtent(context, chosen);
@@ -239,11 +248,110 @@ public final class PipBranchTest implements FabricClientGameTest {
             var samples = PipPerfCounters.sample();
             long rootDraw = PreviewSession.frameCount() - drawStart[0];
             if (rootDraw == 0) throw new AssertionError("No visible root during steady-state sampling");
+            if (Boolean.getBoolean("clientSidePortals.testPipBranchCrop") && samples.allocations() != 0)
+                throw new AssertionError("Stationary cropped targets churned: " + samples);
             log.info("PIP steady mode={} render={}x{} drawable={} workers={} rootSubmissions={} branchRepaints={} "
                             + "wall-clock={} GPU-timer=n/a stats={} CPU-timing={}",
                     mode, width, height, chosen.drawable(), Runtime.getRuntime().availableProcessors(), rootDraw,
                     PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead());
         });
+    }
+
+    private record Coverage(byte[] classes, int gold, int red, int cyan, int lime) {
+        int colors() { return red + cyan + lime; }
+    }
+
+    private static long attachmentBytes(Extent root) {
+        long bytes = new PortalCrop.Extent(root.width(), root.height()).bytes();
+        for (var link : new PortalOpening[]{LEFT, RIGHT, DEEP}) {
+            var item = proof(link);
+            if (item == null) throw new AssertionError("Missing branch attachment");
+            bytes += new PortalCrop.Extent(item.target().width, item.target().height).bytes();
+        }
+        return bytes;
+    }
+
+    private static Coverage acquireCoverage(ClientGameTestContext context) {
+        var result = new java.util.concurrent.CompletableFuture<Coverage>();
+        context.runOnClient(client -> {
+            var left = proof(LEFT);
+            var right = proof(RIGHT);
+            var deep = proof(DEEP);
+            if (left == null || right == null || deep == null)
+                throw new AssertionError("Coverage needs the same three visible branches");
+            Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+                try (image) {
+                    var classes = new byte[image.getWidth() * image.getHeight()];
+                    int gold = 0, red = 0, cyan = 0, lime = 0;
+                    for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
+                        int c = image.getPixel(x, y), r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
+                        boolean l = left.mask().containsPixel(x, y), rt = right.mask().containsPixel(x, y);
+                        boolean hot = deep.mask().containsPixel(x, y);
+                        if (!l && !rt) continue;
+                        byte value = 1; // Mask coverage even where color isn't the expected marker.
+                        if (r > 85 && g > 70 && r > b * 1.6 && g > b * 1.6 && r < g * 1.7) { gold++; value = 2; }
+                        if (l && !rt && hot && g > 60 && g > b * 1.7 && g > r * 1.35) { lime++; value = 5; }
+                        if (l && !rt && !hot && r > 60 && r > g * 1.8 && r > b * 1.75) { red++; value = 3; }
+                        if (rt && !l && g > 45 && b > 45 && g > r * 1.45 && b > r * 1.45) { cyan++; value = 4; }
+                        classes[y * image.getWidth() + x] = value;
+                    }
+                    result.complete(new Coverage(classes, gold, red, cyan, lime));
+                } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+            });
+        });
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
+    }
+
+    private static Coverage proveForeground(ClientGameTestContext context, TestServerContext server, Coverage open) {
+        // Player eye is at z=-1.5. The native host sees a close solid blocker at z=-1,
+        // clear of snapshot terrain and not part of either detached scene.
+        var spot = new BlockPos(0, 152, -1);
+        server.runCommand(OW + "setblock 0 152 -1 minecraft:gold_block");
+        context.waitFor(client -> client.level.getBlockState(spot).is(net.minecraft.world.level.block.Blocks.GOLD_BLOCK), 80);
+        context.waitTicks(20);
+        var blocked = acquireCoverage(context);
+        if (blocked.gold() - open.gold() < 100 || open.colors() - blocked.colors() < 100)
+            throw new AssertionError("Foreground must actually hide branch marker pixels: open="
+                    + open.colors() + ", blocked=" + blocked.colors() + ", gold=" + open.gold() + "/" + blocked.gold());
+        server.runCommand(OW + "setblock 0 152 -1 minecraft:air");
+        context.waitFor(client -> client.level.getBlockState(spot).isAir(), 80);
+        return blocked;
+    }
+
+    private static void persistOrCompare(Path path, boolean crop, Extent size, Coverage open, Coverage blocked) {
+        try {
+            int n = Math.multiplyExact(size.width(), size.height());
+            if (open.classes().length != n || blocked.classes().length != n) throw new AssertionError("Unexpected coverage extent");
+            if (!crop) {
+                var combined = new byte[2 * n];
+                System.arraycopy(open.classes(), 0, combined, 0, n);
+                System.arraycopy(blocked.classes(), 0, combined, n, n);
+                Files.write(path, combined, java.nio.file.StandardOpenOption.CREATE_NEW);
+            } else {
+                var data = Files.readAllBytes(path);
+                if (data.length != 2 * n) throw new AssertionError("Unmatched full-view readback size");
+                for (int phase = 0; phase < 2; phase++) {
+                    var ours = phase == 0 ? open.classes() : blocked.classes();
+                    int painted = 0, changed = 0, maskMismatch = 0, foregroundMismatch = 0;
+                    for (int at = 0; at < n; at++) {
+                        int known = data[phase * n + at], now = ours[at];
+                        if ((known == 0) != (now == 0)) maskMismatch++;
+                        if ((known == 2) != (now == 2)) foregroundMismatch++;
+                        if (known >= 3 || now >= 3) {
+                            painted++;
+                            if (known != now) changed++;
+                        }
+                    }
+                    if (maskMismatch != 0 || foregroundMismatch != 0 || painted == 0 || changed > painted * .02)
+                        throw new AssertionError("PIP crop readback mismatch phase=" + phase + " mask=" + maskMismatch
+                                + " foreground=" + foregroundMismatch + " markers=" + changed + "/" + painted);
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "PIP crop readback parity phase={} aperture mask={} foreground={} marker changes={}/{}",
+                            phase, maskMismatch, foregroundMismatch, changed, painted);
+                }
+            }
+        } catch (IOException failure) { throw new UncheckedIOException(failure); }
     }
 
     private static void logFixtureFootprints(Extent root) {

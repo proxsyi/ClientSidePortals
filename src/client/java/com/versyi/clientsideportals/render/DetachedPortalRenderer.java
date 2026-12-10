@@ -25,20 +25,29 @@ import java.util.OptionalDouble;
 /** Samples a camera-aligned preview only on the aperture, using the host scene's depth. */
 public final class DetachedPortalRenderer {
     private static final Identifier SHADER = Identifier.fromNamespaceAndPath("client_side_portals", "core/portal_aperture");
-    private static final RenderPipeline PIPELINE = RenderPipelines.register(RenderPipeline.builder()
-            .withLocation(Identifier.fromNamespaceAndPath("client_side_portals", "pipeline/portal_aperture"))
-            .withVertexShader(SHADER).withFragmentShader(SHADER)
-            .withBindGroupLayout(BindGroupLayout.builder()
-                    .withUniform("ApertureView", UniformType.UNIFORM_BUFFER)
-                    .withUniform("PortalColor", UniformType.COMBINED_IMAGE_SAMPLER)
-                    .withUniform("VanillaFilm", UniformType.COMBINED_IMAGE_SAMPLER)
-                    .build())
-            .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX)
-            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-            .withColorTargetState(ColorTargetState.DEFAULT)
-            .withDepthStencilState(DepthStencilState.DEFAULT)
-            .withCull(false)
-            .build());
+    private static final RenderPipeline PIPELINE = pipeline(SHADER, "portal_aperture");
+    private static final class CropPipeline {
+        static final RenderPipeline PIPELINE = pipeline(
+                Identifier.fromNamespaceAndPath("client_side_portals", "core/portal_aperture_crop"),
+                "portal_aperture_crop");
+    }
+
+    private static RenderPipeline pipeline(Identifier shader, String path) {
+        return RenderPipelines.register(RenderPipeline.builder()
+                .withLocation(Identifier.fromNamespaceAndPath("client_side_portals", "pipeline/" + path))
+                .withVertexShader(shader).withFragmentShader(shader)
+                .withBindGroupLayout(BindGroupLayout.builder()
+                        .withUniform("ApertureView", UniformType.UNIFORM_BUFFER)
+                        .withUniform("PortalColor", UniformType.COMBINED_IMAGE_SAMPLER)
+                        .withUniform("VanillaFilm", UniformType.COMBINED_IMAGE_SAMPLER)
+                        .build())
+                .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX)
+                .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                .withColorTargetState(ColorTargetState.DEFAULT)
+                .withDepthStencilState(DepthStencilState.DEFAULT)
+                .withCull(false)
+                .build());
+    }
 
     private static final Identifier PORTAL_SPRITE = Identifier.withDefaultNamespace("block/nether_portal");
 
@@ -86,6 +95,7 @@ public final class DetachedPortalRenderer {
         var geometry = request.geometry();
         var film = request.film();
         var filmTexture = film.atlas() == null ? preview.getColorTextureView() : film.atlas();
+        var sampling = request.cropSampling();
         int vertexCount = geometry.vertexCount();
         var heap = encoder.transientMemory();
         GpuBufferSlice vertices;
@@ -94,15 +104,18 @@ public final class DetachedPortalRenderer {
             geometry.writeVertices(mapped.data());
             vertices = mapped.slice();
         }
-        try (var mapped = heap.allocateGpuMapped(112, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
+        try (var mapped = heap.allocateGpuMapped(sampling == null ? 112 : 128, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
             geometry.writeClip(mapped.data());
             mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, request.reveal())
                     .putFloat(76, film.atlas() == null ? 0 : film.opacity());
             mapped.data().putFloat(80, film.u0()).putFloat(84, film.v0()).putFloat(88, film.u1()).putFloat(92, film.v1())
                     .putFloat(96, film.columns()).putFloat(100, film.rows()).putFloat(104, geometry.stable() ? 1 : 0).putFloat(108, 0);
+            if (sampling != null)
+                mapped.data().putFloat(112, (float) sampling.scaleX()).putFloat(116, (float) sampling.scaleY())
+                        .putFloat(120, (float) sampling.offsetX()).putFloat(124, (float) sampling.offsetY());
             view = mapped.slice();
         }
-        var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);
+        var pipeline = RenderSystem.getCompiledPipeline(sampling == null ? PIPELINE : CropPipeline.PIPELINE);
         try (var pass = encoder.createRenderPass(() -> "Portal aperture composite", host.getColorTextureView(),
                 Optional.empty(), host.getDepthTextureView(), OptionalDouble.empty())) {
             pass.setPipeline(pipeline);

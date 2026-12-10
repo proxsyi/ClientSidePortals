@@ -22,6 +22,30 @@ public final class PortalCrop {
 
     public record Uv(double u, double v) {}
 
+    /** Local host framebuffer fragment coordinate -> cropped child UV, in backend bottom origin. */
+    public record ScreenSampling(double scaleX, double scaleY, double offsetX, double offsetY) {
+        public Uv at(double x, double y) { return new Uv(x * scaleX + offsetX, y * scaleY + offsetY); }
+    }
+
+    public static ScreenSampling screenSampling(Extent parentRaster, Plan parent, Plan source) {
+        var p = parent == null ? new Rect(0, 0, parentRaster) : parent.source;
+        var pr = parent == null ? parentRaster : parent.reference;
+        if (parent != null && !parentRaster.equals(parent.raster))
+            throw new IllegalArgumentException("Parent raster does not match its crop");
+        var sr = source == null ? new Extent(1, 1) : source.reference;
+        var s = source == null ? new Rect(0, 0, sr) : source.source;
+        double px = (double) p.extent.width / pr.width;
+        double py = (double) p.extent.height / pr.height;
+        double ox = (double) p.x / pr.width;
+        double oy = (double) (pr.height - p.y - p.extent.height) / pr.height;
+        int sx = s.x, sy = sr.height - s.y - s.extent.height;
+        return new ScreenSampling(
+                px * sr.width / s.extent.width / parentRaster.width,
+                py * sr.height / s.extent.height / parentRaster.height,
+                (ox * sr.width - sx) / s.extent.width,
+                (oy * sr.height - sy) / s.extent.height);
+    }
+
     /** Bounds in a local source raster, not a projected ancestor/root bounding box. */
     public record Bounds(double left, double top, double right, double bottom) {
         boolean finite() { return Double.isFinite(left) && Double.isFinite(top)
@@ -54,6 +78,13 @@ public final class PortalCrop {
         public Extent reference() { return reference; }
         public Rect source() { return source; }
         public Extent raster() { return raster; }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Plan plan && reference.equals(plan.reference) && source.equals(plan.source)
+                    && raster.equals(plan.raster);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(reference, source, raster); }
 
         /**
          * Left-multiply just x/y in clip space. w/z are untouched, including perspective

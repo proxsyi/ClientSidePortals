@@ -18,7 +18,7 @@ import java.util.Objects;
  * routing, capture, clock, shader-pack state or nesting decisions to this renderer.
  */
 public record PortalDrawRequest(RenderTarget source, RenderTarget target, Geometry geometry,
-                                float reveal, Film film) {
+                                float reveal, Film film, PortalCrop.ScreenSampling cropSampling) {
     public PortalDrawRequest {
         Objects.requireNonNull(source);
         Objects.requireNonNull(target);
@@ -35,12 +35,17 @@ public record PortalDrawRequest(RenderTarget source, RenderTarget target, Geomet
 
     public static PortalDrawRequest screen(RenderTarget source, RenderTarget target, Matrix4fc clip,
             List<? extends List<? extends Vector3fc>> quads, float reveal, Film film) {
-        return new PortalDrawRequest(source, target, Geometry.screen(clip, quads), reveal, film);
+        return new PortalDrawRequest(source, target, Geometry.screen(clip, quads), reveal, film, null);
+    }
+
+    public static PortalDrawRequest cropScreen(RenderTarget source, RenderTarget target, Matrix4fc clip,
+            List<? extends List<? extends Vector3fc>> quads, PortalCrop.ScreenSampling sampling) {
+        return new PortalDrawRequest(source, target, Geometry.screen(clip, quads), 0, Film.NONE, Objects.requireNonNull(sampling));
     }
 
     public static PortalDrawRequest stable(RenderTarget source, RenderTarget target, Matrix4fc clip,
             List<? extends List<? extends Vector3fc>> quads, List<? extends List<? extends Vector2fc>> uvs) {
-        return new PortalDrawRequest(source, target, Geometry.stable(clip, quads, uvs), 0, Film.NONE);
+        return new PortalDrawRequest(source, target, Geometry.stable(clip, quads, uvs), 0, Film.NONE, null);
     }
 
     /** Optional already-resolved film material; null atlas means no film. */

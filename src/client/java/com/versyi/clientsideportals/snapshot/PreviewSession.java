@@ -2,6 +2,7 @@ package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.pip.PortalPixelPolicy;
 import com.versyi.clientsideportals.pip.PortalViewGraph;
+import com.versyi.clientsideportals.render.PortalCrop;
 import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.versyi.clientsideportals.render.PortalDrawRequest;
 import com.versyi.clientsideportals.render.PortalRasterWindow;
@@ -61,6 +62,9 @@ final class PreviewSession {
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || PIP_MIXED_FIXTURE || PIP_BRANCH_FIXTURE)
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
+    private static final boolean PIP_BRANCH_CROP = PIP_VERTICAL_FIXTURE && PIP_BRANCH_FIXTURE
+            && Boolean.getBoolean("clientSidePortals.testPipBranchCrop")
+            && !net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris");
     private static final int PIP_DISCOVERY_WORK = 16;
     private static long pipDraws;
     private static long pipIndexedLinks;
@@ -1632,6 +1636,7 @@ final class PreviewSession {
         CachedPortalRoute.PreparedNested prepared;
         PipDirty dirty;
         PipBranchDirty branchDirty;
+        PortalCrop.Plan branchCrop;
         long touched;
         long visible;
         long published;
@@ -1701,6 +1706,7 @@ final class PreviewSession {
             prepared = null;
             dirty = null;
             branchDirty = null;
+            branchCrop = null;
             checkedFilmSections = null;
             checkedChildFilm = null;
             published = 0;
@@ -1724,18 +1730,31 @@ final class PreviewSession {
     private record PipBorrow(PipEdge source, NestedPortalView.Geometry aperture, PipScreenMask mask,
                              PortalOpening film, int depth) {
         void draw(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
-                  com.mojang.blaze3d.pipeline.RenderTarget host) {
+                  com.mojang.blaze3d.pipeline.RenderTarget host, PortalCrop.Plan parentCrop) {
             if (source.scene == null || source.scene.target == null) return;
             var texture = source.scene.target.target();
             if (texture == host) return; // Graph SCC filtering is the primary guard.
             if (PipPerfCounters.ON) PipPerfCounters.composite(mask.coverage().coveredPixels());
-            DetachedPortalRenderer.compose(encoder, aperture.aperture() == null
-                    ? PortalDrawRequest.screen(texture, host, aperture.source(), aperture.quads(), 0)
-                    : PortalDrawRequest.stable(texture, host, aperture.source(), aperture.quads(), aperture.apertureUvs()));
+            var sampleCrop = source.branchCrop;
+            if (sampleCrop != null || parentCrop != null) {
+                // Full-frame parity gate excludes stable End and unknown backend mapping.
+                var projection = cropProjection(aperture.source(), parentCrop);
+                var sampling = PortalCrop.screenSampling(new PortalCrop.Extent(host.width, host.height), parentCrop, sampleCrop);
+                DetachedPortalRenderer.compose(encoder, PortalDrawRequest.cropScreen(texture, host, projection,
+                        aperture.quads(), sampling));
+            } else {
+                DetachedPortalRenderer.compose(encoder, aperture.aperture() == null
+                        ? PortalDrawRequest.screen(texture, host, aperture.source(), aperture.quads(), 0)
+                        : PortalDrawRequest.stable(texture, host, aperture.source(), aperture.quads(), aperture.apertureUvs()));
+            }
         }
     }
 
-    private record PipBranchDirty(PipPaint paint, List<PipBranchInput> children) {}
+    private static Matrix4f cropProjection(Matrix4f projection, PortalCrop.Plan crop) {
+        return crop == null ? projection : new Matrix4f(crop.projection(new org.joml.Matrix4d(projection)));
+    }
+
+    private record PipBranchDirty(PipPaint paint, List<PipBranchInput> children, PortalCrop.Plan crop) {}
     private record PipBranchInput(PipEdge source, long published, PipScreenMask mask,
                                   NestedPortalView.Geometry aperture) {}
     private record PipBranchDraw(PipRenderable current, List<PipBorrow> children) {}
@@ -1754,30 +1773,71 @@ final class PreviewSession {
         @Override public void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                                    com.mojang.blaze3d.pipeline.RenderTarget outerTarget) {
             var proofs = new ArrayList<PipBranchProof>();
+            boolean canCrop = PIP_BRANCH_CROP && RenderSystem.getDevice().getDeviceInfo().backendName()
+                    .toLowerCase(java.util.Locale.ROOT).startsWith("opengl")
+                    && sorted.stream().allMatch(draw -> eligible(draw.current.view));
+            var uses = new java.util.IdentityHashMap<PipEdge, Integer>();
+            if (canCrop) {
+                for (var root : roots) uses.merge(root.source, 1, Integer::sum);
+                for (var draw : sorted) for (var child : draw.children) uses.merge(child.source, 1, Integer::sum);
+            }
             for (var draw : sorted) {
                 var view = draw.current.view;
                 var edge = view.edge;
                 var scene = edge.scene;
                 var extent = draw.current.paint.extent;
+                // Reused textures have multiple sampling footprints; until their conservative
+                // union is available this source stays full view in every occurrence.
+                var crop = canCrop && uses.getOrDefault(edge, 0) == 1 ? cropPlan(view, frame, extent) : null;
                 var next = new PipBranchDirty(draw.current.paint, draw.children.stream()
-                        .map(child -> new PipBranchInput(child.source, child.source.published, child.mask, child.aperture)).toList());
+                        .map(child -> new PipBranchInput(child.source, child.source.published, child.mask, child.aperture)).toList(), crop);
                 if (!next.equals(edge.branchDirty)) {
-                    scene.target(extent.width(), extent.height());
+                    scene.target(crop == null ? extent.width() : crop.raster().width(),
+                            crop == null ? extent.height() : crop.raster().height());
                     scene.terrainCache.invalidate();
                     var geometry = view.geometry;
                     boolean stable = geometry.aperture() != null;
-                    scene.terrain(client, encoder, view.layers, geometry.target(), geometry.exit(), geometry.eye(),
-                            stable ? geometry.target() : geometry.source(), stable ? List.of() : geometry.points(), geometry.textCamera());
-                    for (var child : draw.children) child.draw(encoder, scene.target.target());
+                    var targetClip = cropProjection(geometry.target(), crop);
+                    var sourceClip = cropProjection(geometry.source(), crop);
+                    scene.terrain(client, encoder, view.layers, targetClip, geometry.exit(), geometry.eye(),
+                            stable ? targetClip : sourceClip, stable ? List.of() : geometry.points(), geometry.textCamera());
+                    for (var child : draw.children) child.draw(encoder, scene.target.target(), crop);
                     edge.branchDirty = next;
+                    edge.branchCrop = crop;
                     edge.published = ++pipDraws;
                 }
                 proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
                         view.edge.prepared.nether() == null ? view.edge.prepared.end() : view.edge.prepared.nether(),
                         view.clip, scene.target.target(), edge.published));
             }
-            for (var child : roots) child.draw(encoder, outerTarget);
+            for (var child : roots) child.draw(encoder, outerTarget, null);
             pipBranchProofs = List.copyOf(proofs);
+        }
+
+        private static boolean eligible(PipView view) {
+            if (view.window != PipProjectiveWindow.ROOT || view.geometry.aperture() != null
+                    || !view.geometry.target().isFinite() || !view.geometry.source().isFinite()
+                    || view.edge.prepared.nether() == null || !view.clip.coverage().onScreen()) return false;
+            // Fail open near the eye or near-plane instability. Ordinary screen-edge
+            // clipping is already represented in the exact inherited mask.
+            var p = new Vector4f();
+            for (var vertex : view.geometry.points()) {
+                p.set(vertex.x(), vertex.y(), vertex.z(), 1).mul(view.geometry.source());
+                if (!p.isFinite() || p.w <= 0.05f || p.z <= -p.w + 0.001f) return false;
+            }
+            return true;
+        }
+
+        private static PortalCrop.Plan cropPlan(PipView view, PortalPixelPolicy.Framebuffer frame,
+                                                PortalPixelPolicy.Target target) {
+            var mask = view.clip.coverage();
+            var reference = new PortalCrop.Extent(target.width(), target.height());
+            double sx = (double) target.width() / frame.width(), sy = (double) target.height() / frame.height();
+            var bounds = new PortalCrop.Bounds(mask.left() * sx, mask.top() * sy, mask.right() * sx, mask.bottom() * sy);
+            // Target already encodes the old depth-specific density. Preserve it
+            // exactly; only allocate the touched reference cells plus guard.
+            var plan = PortalCrop.plan(reference, bounds, new PortalCrop.Evidence(true, true, true), 2, 2, null);
+            return plan.status() == PortalCrop.Status.CROPPED ? plan.plan() : null;
         }
     }
 

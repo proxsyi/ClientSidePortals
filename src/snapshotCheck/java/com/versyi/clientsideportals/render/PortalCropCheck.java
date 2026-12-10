@@ -25,6 +25,7 @@ public final class PortalCropCheck {
         var deep = plan(frame, bounds, PROVEN, 2, 3, new Extent(160, 105)).plan();
         check(deep.raster().equals(new Extent(107, 105)), "Scale both crop axes using the lower density cap");
         verifyProjection(deep);
+        verifyScreenSampling(frame, deep);
         check(frame.bytes() == 3_279_360 && deep.raster().bytes() == 89_880, "RGBA8 + D32 bytes");
 
         var clipped = plan(frame, new Bounds(-73, 471.001, 18.1, 509), PROVEN, 2, 2, null).plan();
@@ -43,6 +44,31 @@ public final class PortalCropCheck {
                 "Bad transform cannot suppress the aperture");
         check(plan(frame, new Bounds(60, 0, 50, 80), PROVEN, 2, 2, null).status() == Status.FULL_VIEW,
                 "Reversed bounds cannot suppress the aperture");
+    }
+
+    private static void verifyScreenSampling(Extent frame, Plan child) {
+        var parent = plan(frame, new Bounds(155, 76, 722, 434), PROVEN, 2, 2, null).plan();
+        var identity = screenSampling(frame, null, null).at(173.5, 286.5);
+        near(identity.u(), 173.5 / frame.width());
+        near(identity.v(), 286.5 / frame.height());
+        for (var parentPlan : new Plan[]{null, parent}) {
+            var raster = parentPlan == null ? frame : parentPlan.raster();
+            var mapping = screenSampling(raster, parentPlan, child);
+            for (var xy : new double[][]{{.5, .5}, {23.5, 54.5}, {97.5, 205.5}}) {
+                double x = xy[0], y = xy[1];
+                if (parentPlan != null) {
+                    var r = parentPlan.source();
+                    x = r.x() + x * r.extent().width() / raster.width();
+                    y = frame.height() - r.y() - r.extent().height() + y * r.extent().height() / raster.height();
+                }
+                var expected = child.sampleStable(x / frame.width(), y / frame.height(), VOrigin.BOTTOM);
+                near(expected.u(), mapping.at(xy[0], xy[1]).u());
+                near(expected.v(), mapping.at(xy[0], xy[1]).v());
+            }
+        }
+        var cloned = plan(parent.reference(), new Bounds(155, 76, 722, 434), PROVEN, 2, 2, null).plan();
+        check(parent != cloned && parent.equals(cloned) && parent.hashCode() == cloned.hashCode(),
+                "Identical rectangles must not trigger a redraw");
     }
 
     private static void verifyProjection(Plan crop) {

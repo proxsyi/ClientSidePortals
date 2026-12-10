@@ -309,6 +309,17 @@ tasks.named('runClientGameTest', JavaExec) {
     if (pipMixedFixtureOnly)
         systemProperty 'clientSidePortals.testPipMixed', 'true'
     def pipPerf = providers.gradleProperty('portalPipPerf')
+    def cropProof = providers.gradleProperty('portalPipCropProof').getOrElse('')
+    if (cropProof) {
+        if (!pipBranchFixtureOnly || pipPerf.getOrElse('') != 'branch' || !file(cropProof).isAbsolute())
+            throw new GradleException('PIP crop proof requires the matched branch fixture and a private proof path.')
+        systemProperty 'clientSidePortals.testPipCropProof', file(cropProof).absolutePath
+    }
+    if (providers.gradleProperty('portalPipCrop').isPresent()) {
+        if (!pipBranchFixtureOnly || pipPerf.getOrElse('') != 'branch')
+            throw new GradleException('PIP crop is only available in the matched branch fixture.')
+        systemProperty 'clientSidePortals.testPipBranchCrop', 'true'
+    }
     if (pipPerf.isPresent()) {
         if (!pipBranchFixtureOnly || !(pipPerf.get() in ['baseline', 'branch']))
             throw new GradleException('PIP benchmark requires the branch fixture and baseline or branch mode.')
