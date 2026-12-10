@@ -186,7 +186,9 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.probeIrisArrivalRawPipeline', 'true'
     if (arrivalReplayIsolation)
         systemProperty 'clientSidePortals.arrivalReplayIsolationOnly', 'true'
-    if (weatherFixtureOnly || providers.gradleProperty('portalPreviewWeather').isPresent())
+    if (weatherFixtureOnly)
+        systemProperty 'clientSidePortals.testDestinationPrecipitation', 'true'
+    if (providers.gradleProperty('portalPreviewWeather').isPresent())
         systemProperty 'clientSidePortals.previewWeather', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'

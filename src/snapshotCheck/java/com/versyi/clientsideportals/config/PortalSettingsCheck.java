@@ -11,9 +11,9 @@ public final class PortalSettingsCheck {
         Path folder = Files.createTempDirectory("csp-settings-check");
         Path file = folder.resolve("client_side_portals.properties");
         try {
-            expect(file, true, false, "Missing settings default to arrival on, weather off");
+            expect(file, true, true, "Missing settings default to arrival and weather on");
             Files.writeString(file, "snapshotArrival=false\notherSetting=preserve-me\n");
-            expect(file, false, false, "An existing arrival setting must not opt into weather");
+            expect(file, false, true, "An existing file without a weather setting defaults to weather on");
             PortalSettings.write(file, "destinationPrecipitation", true);
             expect(file, false, true, "Enabling weather preserves arrival and survives reload");
             PortalSettings.write(file, "snapshotArrival", true);
