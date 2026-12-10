@@ -1,4 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
+import com.versyi.clientsideportals.transition.PortalTransitions;
+
 
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -124,6 +126,7 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             }
             if (stale) replaceDeeper(NetherSnapshots.fileFor(cache, DEEP));
             long beforeChecks = context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts());
+            var prior = context.computeOnClient(client -> transitionCounters());
             long beforeHeld = context.computeOnClient(client -> PreviewSession.pipHeldFrames());
             long beforeLive = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
             cooldown(server);
@@ -144,7 +147,15 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                 LoggerFactory.getLogger("client_side_portals_test").info("Stock Nether stale grandchild held/live/pinned=0/0/0");
                 return;
             }
-            context.waitFor(client -> watch.held.isDone() && watch.live.isDone(), 250);
+            try {
+                context.waitFor(client -> watch.held.isDone() && watch.live.isDone(), 250);
+            } catch (AssertionError timeout) {
+                throw new AssertionError(context.computeOnClient(client -> "Nether source green=" + watch.before.join()
+                        + ", held=" + watch.held.isDone() + ", live=" + watch.live.isDone()
+                        + ", before=" + prior + ", after=" + transitionCounters()
+                        + ", deepest retained=" + PreviewSession.pipCrossingWitness().size()
+                        + ", last file check=" + PreviewSession.pipLastRetainFiles()), timeout);
+            }
             if (watch.held.join() < 20 || watch.live.join() < 20 || !watch.source.equals(watch.during)
                     || !watch.source.equals(watch.adopted))
                 throw new AssertionError("Native Nether handoff changed deep visible lease: " + watch.before.join() + "/"
@@ -171,6 +182,17 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
         } finally {
             context.runOnClient(client -> watch.armed = false);
         }
+    }
+
+    private static String transitionCounters() {
+        return "commit=" + PortalTransitions.instantCommitCount()
+                + ", snapshotCommit=" + PortalTransitions.instantPreviewCommitCount()
+                + ", instantFallback=" + PortalTransitions.instantFallbackCount()
+                + ", rejects=" + PortalTransitions.rejectedArrivalCount()
+                + ", snapshotFrames=" + PortalTransitions.snapshotFrameCount()
+                + ", nativeLanding=" + PreviewSession.landingFrameCount()
+                + ", checked=" + PreviewSession.pipRetainFileAttempts()
+                + ", held=" + PreviewSession.pipHeldFrames() + ", live=" + PreviewSession.pipLiveFrames();
     }
 
     private static List<String> diagnoseScreens(ClientGameTestContext context) {
