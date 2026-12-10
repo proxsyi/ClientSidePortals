@@ -88,7 +88,8 @@ public final class PortalTransitions {
                     // GameRenderer applies native view bob and screen effects after extracting the raw camera
                     // projection. Match the live render during the overlap rather than doubling its edges.
                     var projection = HostProjection.copyEffective(camera.projectionMatrix);
-                    state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, projection);
+                    state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, projection,
+                            ArrivalSkyFrame.matching(client, camera, context.levelState().skyRenderState));
                     if (state.frame != null) {
                         snapshotFrames++;
                         if (state.endRoute) endSnapshotFrames++;

@@ -63,6 +63,23 @@ final class PortalWeather {
         return renderedPasses;
     }
 
+    private static final boolean MATCH_ARRIVAL_CLOCK = net.fabricmc.loader.api.FabricLoader.getInstance()
+            .isDevelopmentEnvironment() && Boolean.getBoolean("clientSidePortals.testNativeArrivalWeatherTime")
+            && !net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris");
+
+    record Timing(long gameTick, float partial) {}
+
+    static Timing matchingArrivalTime(Minecraft client, String destination) {
+        if (!MATCH_ARRIVAL_CLOCK || client.level == null
+                || !client.level.dimension().identifier().toString().equals(destination)) return null;
+        // 26.3 GameRenderer.extract passes this partial to LevelExtractor,
+        // and WeatherEffectRenderer seeds its native columns using that frame's
+        // ClientLevel.getGameTime(), not a day-cycle clock or wall time.
+        float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        return Float.isFinite(partial) && partial >= 0 && partial <= 1
+                ? new Timing(client.level.getGameTime(), partial) : null;
+    }
+
     private PortalWeather() {}
 
     static void register() {}
@@ -70,6 +87,12 @@ final class PortalWeather {
     static int draw(Minecraft client, CommandEncoder encoder, PreviewTarget target, SnapshotWeather weather,
                     SnapshotAtmosphere atmosphere, Vec3 origin, Vec3 eye, Matrix4f clip, Vector4f exitPlane,
                     PortalRasterWindow window, long animationNanos) {
+        return draw(client, encoder, target, weather, atmosphere, origin, eye, clip, exitPlane, window, animationNanos, null);
+    }
+
+    static int draw(Minecraft client, CommandEncoder encoder, PreviewTarget target, SnapshotWeather weather,
+                    SnapshotAtmosphere atmosphere, Vec3 origin, Vec3 eye, Matrix4f clip, Vector4f exitPlane,
+                    PortalRasterWindow window, long animationNanos, Timing matchingTime) {
         if (!weather.wet()) return 0;
         int radius = Math.clamp(client.options.weatherRadius().get(), 0, SnapshotWeather.RENDER_RADIUS_LIMIT);
         Vec3 worldEye = origin.add(eye);
@@ -82,8 +105,8 @@ final class PortalWeather {
         if (nativeGeometry == null) {
             nativeGeometry = (WeatherPreviewAccess) new WeatherEffectRenderer();
         }
-        long tick = Math.floorDiv(animationNanos, TICK_NS);
-        float partial = Math.floorMod(animationNanos, TICK_NS) / (float) TICK_NS;
+        long tick = matchingTime == null ? Math.floorDiv(animationNanos, TICK_NS) : matchingTime.gameTick();
+        float partial = matchingTime == null ? Math.floorMod(animationNanos, TICK_NS) / (float) TICK_NS : matchingTime.partial();
         var rain = new ArrayList<ColumnInstance>();
         var snow = new ArrayList<ColumnInstance>();
         var random = RandomSource.createThreadLocalInstance();

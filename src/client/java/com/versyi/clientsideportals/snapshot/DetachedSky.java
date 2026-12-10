@@ -2,6 +2,8 @@ package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.compat.iris.NativeArrivalPipelines;
 import com.versyi.clientsideportals.render.PortalRasterWindow;
+import com.versyi.clientsideportals.transition.ArrivalSkyFrame;
+import org.joml.Vector4f;
 import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -94,6 +96,50 @@ final class DetachedSky {
             pass.setVertexBuffer(0, vertices);
             pass.draw(3, 1, 0, 0);
             if (celestialProjection != null) drawCelestials(client, pass, celestialProjection, sample);
+        }
+        return true;
+    }
+
+    /** Confirmed live-arrival-only stock disc. No global fog, projection or camera is rebound for the disc. */
+    static boolean drawMatching(Minecraft client, CommandEncoder encoder, RenderTarget target, Matrix4f clip,
+                                Vec3 eye, SnapshotAtmosphere atmosphere, ArrivalSkyFrame live) {
+        if (atmosphere.skybox() != Skybox.OVERWORLD
+                || !((Object) client.levelRenderer.skyRenderer() instanceof NativeSkyDraw nativeSky)) return false;
+        var heap = encoder.transientMemory();
+        int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
+        GpuBufferSlice projection, fog;
+        try (var data = heap.allocateGpuMapped(RenderSystem.PROJECTION_MATRIX_UBO_SIZE, alignment, GpuBuffer.USAGE_UNIFORM)) {
+            // Existing detached arrival view, including effective camera effects,
+            // but with translation removed for the radius-512 vanilla sky mesh.
+            new Matrix4f(clip).translate((float) eye.x, (float) eye.y, (float) eye.z).get(0, data.data());
+            projection = data.slice();
+        }
+        try (var data = heap.allocateGpuMapped(net.minecraft.client.renderer.fog.FogRenderer.FOG_UBO_SIZE,
+                alignment, GpuBuffer.USAGE_UNIFORM)) {
+            var bytes = data.data();
+            live.fog().get(0, bytes);
+            bytes.putFloat(16, live.environmentalStart()).putFloat(20, live.environmentalEnd())
+                    .putFloat(24, live.renderStart()).putFloat(28, live.renderEnd())
+                    .putFloat(32, live.skyEnd()).putFloat(36, live.cloudEnd());
+            fog = data.slice();
+        }
+        var vertex = nativeSky.csp$topDisc().slice();
+        var pipeline = RenderSystem.getCompiledPipeline(RenderPipelines.SKY);
+        if (pipeline == null || pipeline.isClosed()) return false;
+        var transform = RenderSystem.getDynamicUniforms().writeTransform(new Matrix4f(), new Vector4f(live.sky(), 1));
+        try (var pass = encoder.createRenderPass(() -> "Portal matching native arrival sky",
+                target.getColorTextureView(), Optional.of(new Vector4f(live.fog())), null, OptionalDouble.empty())) {
+            pass.setPipeline(pipeline);
+            pass.setUniform("Projection", projection);
+            pass.setUniform("DynamicTransforms", transform);
+            pass.setUniform("Fog", fog);
+            pass.setVertexBuffer(0, vertex);
+            pass.draw(10, 1, 0, 0);
+            // Existing celestial renderer, with same-frame extracted inputs. Its
+            // established scoped restoration is unchanged; this disc adds no global writes.
+            drawCelestials(client, pass, projection, new SnapshotCelestials(
+                    live.sun() / RADIANS, live.moon() / RADIANS, live.stars() / RADIANS, live.moonPhase(),
+                    live.rainBrightness(), live.starBrightness(), live.sunrise()));
         }
         return true;
     }

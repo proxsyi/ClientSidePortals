@@ -444,7 +444,7 @@ final class PreviewSession {
         Active current = active;
         if (!hasArrivalSource(client, current, landing)) return null;
         return drawArrival(client, current, landing.position().add(0, client.player.getEyeHeight(), 0),
-                landing.yaw(), landing.pitch(), current.lastProjection, true, null, null);
+                landing.yaw(), landing.pitch(), current.lastProjection, true, null, null, null);
     }
 
     static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client,
@@ -495,7 +495,8 @@ final class PreviewSession {
 
             @Override
             public com.mojang.blaze3d.pipeline.RenderTarget draw(Minecraft minecraft, Vec3 eye, float yaw,
-                                                               float pitch, Matrix4f projection) {
+                                                               float pitch, Matrix4f projection,
+                                                               com.versyi.clientsideportals.transition.ArrivalSkyFrame matchingSky) {
                 if (!NativeScreenPlanes.available() || closed || current.models != minecraft.getModelManager().getBlockStateModelSet()
                         || current.snapshotForDisplay == null
                         || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
@@ -503,7 +504,7 @@ final class PreviewSession {
                 if (child != null && !child.closed) child.observeDestination(minecraft);
                 if (graph != null && !graph.closed) graph.observe(minecraft);
                 return drawArrival(minecraft, current, eye, yaw, pitch,
-                        projection == null ? current.lastProjection : projection, false, child, graph);
+                        projection == null ? current.lastProjection : projection, false, child, graph, matchingSky);
             }
 
             @Override public void warm() {
@@ -559,7 +560,8 @@ final class PreviewSession {
     }
 
     private static com.mojang.blaze3d.pipeline.RenderTarget drawArrival(Minecraft client, Active current,
-            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate, NestedHandoff child, PipHeldGraph graph) {
+            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate, NestedHandoff child,
+            PipHeldGraph graph, com.versyi.clientsideportals.transition.ArrivalSkyFrame matchingSky) {
         var view = arrivalView(current, worldEye, yaw, pitch, projection);
         var eye = view.eye();
         var clip = view.clip();
@@ -580,7 +582,7 @@ final class PreviewSession {
             var clock = current.observeOverworld(client, eye, now);
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
             var drawAtmosphere = current.terrainAtmosphere(client, eye, clock);
-            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, drawAtmosphere);
+            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, drawAtmosphere, matchingSky);
             if (child != null && !child.closed && child.matchesScene(client)) {
                 child.heldVisible = child.draw(client, encoder, current.target.target(), sectionOrigin(current.anchor),
                         eye, clip, new TextCameraAngles(yaw, pitch));
@@ -595,9 +597,12 @@ final class PreviewSession {
                     eye, clip, plane, current.snapshotLight,
                     current.snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     drawAtmosphere);
-            // Use the same destination sample and animation clock as the aperture.
-            // The arrival projection has no exit/aperture clip, but still uses scene depth.
-            if (current.drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, null, now) > 0
+            // The held view uses destination weather and scene depth with no aperture clip.
+            // Only confirmed arrivals may opt into the actual destination render phase.
+            // Prepared and source aperture paths keep their established clock.
+            var weatherTime = !validate ? PortalWeather.matchingArrivalTime(client,
+                    current.snapshotForDisplay.destinationDimension()) : null;
+            if (current.drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, null, now, weatherTime) > 0
                     && !validate) arrivalWeatherPasses++;
             if (!validate) UnreadySections.draw(encoder, current.target.target(), current.anchor,
                     current.visibleMissingSections(), clip, plane, null);
@@ -2902,10 +2907,16 @@ final class PreviewSession {
         int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                         SnapshotAtmosphere atmosphere, Vec3 eye, Matrix4f clip, Vector4f plane,
                         PortalRasterWindow window, long now) {
+            return drawWeather(client, encoder, atmosphere, eye, clip, plane, window, now, null);
+        }
+
+        private int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                        SnapshotAtmosphere atmosphere, Vec3 eye, Matrix4f clip, Vector4f plane,
+                        PortalRasterWindow window, long now, PortalWeather.Timing matchingTime) {
             var weather = weatherFor(client);
             if (!weather.wet()) return 0;
             return PortalWeather.draw(client, encoder, target, weather, atmosphere,
-                    sectionOrigin(anchor), eye, clip, plane, window, now);
+                    sectionOrigin(anchor), eye, clip, plane, window, now, matchingTime);
         }
 
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
