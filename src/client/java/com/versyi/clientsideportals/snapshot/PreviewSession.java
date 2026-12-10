@@ -967,7 +967,6 @@ final class PreviewSession {
         boolean predictiveMargin;
         SectionPos blockingSection;
         boolean confirmedReturn;
-        boolean coverageLimited;
         boolean nested;
         NestedPortalView nestedView;
         CachedPortalRoute.PreparedNested nestedPrepared;
@@ -1571,7 +1570,7 @@ final class PreviewSession {
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
             var weather = weatherFor(client);
-            var child = nestedDraw(client, clip, plane, eye, sourceClip, mask, now);
+            var child = nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
             boolean sameNested = child == null ? lastCompositedNested == null
                     : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
             if (sameNested && !movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
@@ -1644,14 +1643,15 @@ final class PreviewSession {
             void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                       com.mojang.blaze3d.pipeline.RenderTarget parent) {
                 scene.target(parent.width, parent.height);
-                scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(), view.points());
+                scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(), view.points(),
+                        view.textCamera());
                 PortalComposite.drawTiles(encoder, scene.target.target(), parent, view.source(), view.quads(), 0);
                 nestedCompositeFrames++;
             }
         }
 
         private NestedDraw nestedDraw(Minecraft client, Matrix4f clip, Vector4f plane, Vec3 eye,
-                                      Matrix4f sourceClip, List<? extends Vector3fc> mask, long now) {
+                                      Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera, long now) {
             if (nested || snapshotForDisplay == null || !com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews()) {
                 discardNested();
                 return null;
@@ -1686,7 +1686,7 @@ final class PreviewSession {
                 }
             }
             var scene = nestedChild;
-            var geometry = NestedPortalView.geometry(nestedPrepared, origin, scene.anchor, eye, clip, plane, bounds);
+            var geometry = NestedPortalView.geometry(nestedPrepared, origin, scene.anchor, eye, clip, plane, bounds, textCamera);
             if (geometry == null || scene.plan == null) return null;
             nestedVisibleNs = now;
             var layers = scene.select(geometry.target(), geometry.bounds(), geometry.eye(),

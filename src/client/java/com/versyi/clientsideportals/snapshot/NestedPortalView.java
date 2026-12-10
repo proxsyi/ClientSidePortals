@@ -39,7 +39,8 @@ final class NestedPortalView {
 
     record Candidate(CachedPortalRoute.Sighting<?> sighting, BlockPos witness) {}
     record Geometry(Matrix4f source, Matrix4f target, Vector4f exit, Vec3 eye,
-                    ApertureSectionCull.Bounds bounds, List<List<Vector3fc>> quads, List<Vector3fc> points) {}
+                    ApertureSectionCull.Bounds bounds, List<List<Vector3fc>> quads, List<Vector3fc> points,
+                    TextCameraAngles textCamera) {}
     record Request(PortalCacheScope scope, CachedPortalRoute.Sighting<?> sighting, SnapshotRegion parent) {}
 
     private Request request;
@@ -171,13 +172,15 @@ final class NestedPortalView {
     }
 
     static Geometry geometry(CachedPortalRoute.PreparedNested child, Vec3 origin, SectionPos anchor,
-            Vec3 eye, Matrix4f parentClip, Vector4f parentExit, ApertureSectionCull.Bounds parentBounds) {
+            Vec3 eye, Matrix4f parentClip, Vector4f parentExit, ApertureSectionCull.Bounds parentBounds,
+            TextCameraAngles parentTextCamera) {
         var source = new Matrix4f(parentClip).translate((float) eye.x, (float) eye.y, (float) eye.z);
         var worldEye = origin.add(eye);
         List<List<Vector3fc>> quads;
         Matrix4f target;
         Vec3 destinationEye;
         Vector4f exit;
+        TextCameraAngles textCamera;
         var childOrigin = new Vec3(anchor.x() * 16.0, anchor.y() * 16.0, anchor.z() * 16.0);
         if (child.nether() != null) {
             var local = child.nether();
@@ -190,6 +193,7 @@ final class NestedPortalView {
             var map = new NetherViewTransform(local, child.region().destination());
             destinationEye = map.mapPoint(worldEye).subtract(childOrigin);
             target = map.orientForTarget(source);
+            textCamera = map.mapTextCamera(parentTextCamera.yaw(), parentTextCamera.pitch());
             var planeOrigin = NetherViewTransform.center(child.region().destination()).subtract(childOrigin);
             var normal = map.mapVector(normalZ ? new Vec3(0, 0, -sign) : new Vec3(-sign, 0, 0));
             exit = new Vector4f((float) normal.x, 0, (float) normal.z, (float) (-normal.dot(planeOrigin) - 0.001));
@@ -198,8 +202,10 @@ final class NestedPortalView {
             var center = EndViewTransform.center(opening);
             if (worldEye.y <= center.y + 0.025) return null;
             var map = new EndViewTransform(center, child.arrival());
-            destinationEye = map.mapPoint(worldEye).subtract(childOrigin);
-            target = map.orientForTarget(source);
+            destinationEye = map.landingEye().subtract(childOrigin);
+            var arrivalBasis = map.sourceToArrival(worldEye);
+            target = EndViewTransform.orientForTarget(source, arrivalBasis);
+            textCamera = EndViewTransform.textCamera(arrivalBasis, parentTextCamera.yaw(), parentTextCamera.pitch());
             exit = new Vector4f(0, 0, 0, 1);
             quads = new ArrayList<>(opening.tiles().size());
             for (var pos : opening.tiles()) {
@@ -222,6 +228,6 @@ final class NestedPortalView {
                 Math.min(1, Math.min(bounds.top(), parentBounds.top())));
         if (bounds.left() >= bounds.right() || bounds.bottom() >= bounds.top()) return null;
         target.translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
-        return new Geometry(source, target, exit, destinationEye, bounds, quads, points);
+        return new Geometry(source, target, exit, destinationEye, bounds, quads, points, textCamera);
     }
 }
