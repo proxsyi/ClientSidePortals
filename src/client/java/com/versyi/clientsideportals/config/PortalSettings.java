@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.config;
 
+import com.versyi.clientsideportals.pip.PortalGraphFeature;
+
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +42,24 @@ public final class PortalSettings {
         String fixture = System.getProperty("clientSidePortals.testNestedPortalPreviews");
         return fixture != null && FabricLoader.getInstance().isDevelopmentEnvironment()
                 ? Boolean.parseBoolean(fixture) : ClientConfig.values.nestedPortalPreviews();
+    }
+
+    public static PortalGraphFeature.Mode nestedPortalMode() {
+        if (!nestedPortalPreviews()) return PortalGraphFeature.Mode.OFF;
+        if (!GraphQualification.OPT_IN) return PortalGraphFeature.Mode.LEGACY;
+        return GraphQualification.MODE;
+    }
+
+    private static final class GraphQualification {
+        static final boolean OPT_IN = Boolean.getBoolean(PortalGraphFeature.EXPERIMENTAL_PROPERTY);
+        static final PortalGraphFeature.Mode MODE = select();
+        private static PortalGraphFeature.Mode select() {
+            if (!OPT_IN) return PortalGraphFeature.Mode.LEGACY;
+            var loader = FabricLoader.getInstance();
+            var sodium = loader.getModContainer("sodium")
+                    .map(container -> container.getMetadata().getVersion().getFriendlyString()).orElse(null);
+            return PortalGraphFeature.select(true, true, sodium, loader.isModLoaded("iris"));
+        }
     }
 
     public static boolean legacyTransitionTest() {
