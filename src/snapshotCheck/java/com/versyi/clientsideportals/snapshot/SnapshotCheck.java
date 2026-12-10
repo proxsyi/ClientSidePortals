@@ -83,11 +83,44 @@ public final class SnapshotCheck {
         require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "invalid weather light is dry");
     }
 
+    private static void checkPassiveDestinationClimate() {
+        var state = new PassiveDestinationUpdates.Observations();
+        state.visit(true, 42);
+        require(state.rain() == null, "unobserved rain stays unknown");
+        var events = PassiveDestinationUpdates.WeatherEvent.RAIN;
+        state.weather(events, 0.6f, true);
+        state.weather(PassiveDestinationUpdates.WeatherEvent.THUNDER, 0.8f, true);
+        state.weather(events, 0.1f, false);
+        state.weather(events, Float.NaN, true);
+        state.weather(PassiveDestinationUpdates.WeatherEvent.STOP, 0, true);
+        require(state.rain() == 0.6f && state.thunder() == 0.8f,
+                "unscoped, invalid and interpolation events cannot overwrite observed weather");
+        require(state.unscoped().value() == 0.1f, "unscoped weather retained separately as a hint");
+        var clock = net.minecraft.core.Holder.direct(new net.minecraft.world.clock.WorldClock());
+        var local = new net.minecraft.world.clock.ClockNetworkState(17230, 0.5f, 1);
+        var elsewhere = new net.minecraft.world.clock.ClockNetworkState(9100, 0, 1);
+        state.clock(clock, local, true);
+        state.clock(clock, elsewhere, false);
+        require(state.overworldClock(true).state().equals(elsewhere), "named shared clock may update outside Overworld");
+        require(state.overworldClock(false).state().equals(local), "unknown server keeps last Overworld clock");
+        require(PassiveDestinationUpdates.sharesNamedClocks("vanilla")
+                && PassiveDestinationUpdates.sharesNamedClocks("fabric")
+                && !PassiveDestinationUpdates.sharesNamedClocks("Paper")
+                && !PassiveDestinationUpdates.sharesNamedClocks(null), "only stock names allow shared clock hints");
+        state.visit(false, 123);
+        state.visit(true, 42);
+        require(state.rain() == 0.6f, "same-world return keeps confirmed observation");
+        state.visit(true, 123);
+        require(state.rain() == null && state.thunder() == null && state.unscoped() == null
+                && state.overworldClock(true) == null, "different destination identity clears observations");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkVisualText();
         checkWeatherPayload();
+        checkPassiveDestinationClimate();
         com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
