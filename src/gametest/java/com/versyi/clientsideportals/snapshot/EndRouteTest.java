@@ -71,6 +71,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("execute in minecraft:the_end run fill 96 48 -4 96 53 4 minecraft:red_concrete");
             server.runCommand("execute in minecraft:the_end run fill 96 51 -4 96 53 4 minecraft:lime_concrete");
             server.runCommand("execute in minecraft:the_end run fill 96 48 -4 96 53 -1 minecraft:blue_concrete");
+            server.runCommand("fill 6 81 8 10 86 11 minecraft:air");
             server.runCommand("fill 6 80 12 10 86 12 minecraft:cyan_concrete");
             long initialCaptures = EndSnapshotCapture.completedCount();
             var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(4, 80, 4)).orElseThrow());
@@ -254,7 +255,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             // The eight tiles have a central bedrock hole. An actual tile near its center
             // still shows the center landmark at the observed absolute spawn facing.
             requireCenterMarker(context, server, "execute in minecraft:the_end run ",
-                    103.1, 90.76, 1.8, 92, 50, 0, 1);
+                    103.5, 90.76, 1.50, 92, 50, 0, 1);
             var predictedReturn = returnRoute.facing(115, 42, false);
             server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5 115 42");
             compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
@@ -271,6 +272,10 @@ public final class EndRouteTest implements FabricClientGameTest {
     private static void requireCenterMarker(ClientGameTestContext context,
             net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, String prefix,
             double x, double plane, double z, double y, float pitch, float bearing, int channel) {
+        if (Math.abs(x - Math.floor(x) - 0.5) > 0.2 || Math.abs(z - Math.floor(z) - 0.5) > 0.2)
+            throw new AssertionError("Visual probe must be safely inside one physical tile");
+        if (!context.computeOnClient(c -> c.level.getBlockState(BlockPos.containing(x, plane, z)).is(Blocks.END_PORTAL)))
+            throw new AssertionError("Visual probe projected onto a missing portal tile or blocking material");
         double angle = Math.toRadians(bearing);
         double r = (y + 1.62 - plane) / Math.tan(Math.toRadians(pitch));
         double playerX = x + Math.sin(angle) * r, playerZ = z + Math.cos(angle) * r;
