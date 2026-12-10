@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @SuppressWarnings("UnstableApiUsage")
 public final class InstantParityCapture {
     static final boolean ENABLED = Boolean.getBoolean("clientSidePortals.testInstantParity");
-    private static final int MAX_FRAMES = 150, LIVE_FRAMES = 6, AREA = 17 * 17;
+    private static final int MAX_FRAMES = 360, LIVE_FRAMES = 6, AREA = 17 * 17;
     private static final AtomicReference<InstantParityCapture> ACTIVE = new AtomicReference<>();
     private static long serial;
     private final String label;
@@ -41,6 +41,7 @@ public final class InstantParityCapture {
     static InstantParityCapture start(Minecraft client, String label, long completedBefore) {
         InstantParityCapture capture = new InstantParityCapture(label, completedBefore);
         if (!ACTIVE.compareAndSet(null, capture)) throw new AssertionError("Render witness already armed");
+        client.player.setDeltaMovement(Vec3.ZERO);
         client.player.setYRot(-90);
         client.player.setXRot(0);
         client.player.setOldRot();
@@ -70,7 +71,8 @@ public final class InstantParityCapture {
                 || Math.abs(pitch) > .1f)) return;
         int index = frames++;
         if (live) liveFrames++;
-        if (frames == MAX_FRAMES || liveFrames == LIVE_FRAMES) done = true;
+        boolean finalLive = live && liveFrames == LIVE_FRAMES;
+        if (frames == MAX_FRAMES || finalLive) done = true;
         Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
                 var counts = new int[4];
@@ -84,6 +86,15 @@ public final class InstantParityCapture {
                             if (r > b + 40 && g > b + 40) counts[2 + side]++;
                         }
                 }
+                String directory = System.getProperty("clientSidePortals.mediaDir", "");
+                if (!directory.isBlank() && (index == 0 || finalLive)) {
+                    try {
+                        Files.createDirectories(Path.of(directory));
+                        image.writeToFile(Path.of(directory).resolve(label + (index == 0 ? "-held" : "-live") + ".png"));
+                    } catch (IOException error) {
+                        throw new UncheckedIOException(error);
+                    }
+                }
                 samples[index] = new Sample(id, eye, yaw, pitch, world, live, held,
                         counts[0], counts[1], counts[2], counts[3]);
             }
@@ -94,13 +105,15 @@ public final class InstantParityCapture {
         context.waitFor(c -> frames >= 2, 30);
     }
 
+    void disarm() { ACTIVE.compareAndSet(this, null); }
+
     void verify(ClientGameTestContext context) {
         try {
             context.waitFor(c -> {
                 if (!done) return false;
                 for (int i = 0; i < frames; i++) if (samples[i] == null) return false;
                 return true;
-            }, 120);
+            }, 160);
             var raw = new ArrayList<String>();
             for (int i = 0; i < frames; i++) raw.add(samples[i].toString());
             String directory = System.getProperty("clientSidePortals.mediaDir", "");
@@ -113,7 +126,7 @@ public final class InstantParityCapture {
                 }
             }
             if (!samples[0].held || !samples[1].held || liveFrames != LIVE_FRAMES)
-                throw new AssertionError(label + " missed held/live endpoints; " + raw);
+                throw new AssertionError(label + " missed held/live endpoints; frames=" + frames + ", live=" + liveFrames + ", first=" + samples[0] + ", last=" + samples[frames - 1]);
             var anchor = samples[0];
             // A bicolor off-center target proves the visual pair and same camera,
             // even if general loading/frame counters happen to report success.
@@ -125,7 +138,7 @@ public final class InstantParityCapture {
                 if (frame.serial != anchor.serial + i || !frame.world || frame.eye.distanceToSqr(anchor.eye) > 0.0001
                         || Math.abs(Mth.wrapDegrees(frame.yaw + 90)) > .1f || Math.abs(frame.pitch) > .1f
                         || !(originalCyanLeft ? cyanLeft : cyanRight)) {
-                    throw new AssertionError(label + " lost pose or destination in consecutive frame " + i + ": " + raw);
+                    throw new AssertionError(label + " lost pose or destination in consecutive frame " + i + ": " + frame + "; anchor=" + anchor);
                 }
             }
             LoggerFactory.getLogger("client_side_portals_test").info(

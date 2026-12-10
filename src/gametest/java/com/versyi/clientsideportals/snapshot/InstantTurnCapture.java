@@ -28,12 +28,11 @@ final class InstantTurnCapture {
         turn(context, server, opening, false, false);
     }
 
-    static void verifyConfirmed(ClientGameTestContext context, TestServerContext server, PortalOpening opening) {
+    static void verifyConfirmed(ClientGameTestContext context, TestServerContext server, PortalOpening opening, boolean established) {
         // Exercise the actual immediate turn after player input unlocked rather
         // than warming with an extra look from another trial. If the exact
         // route is present but not prepared, do not call it an unknown portal.
-        turn(context, server, opening, true, false);
-        turn(context, server, opening, true, true);
+        turn(context, server, opening, true, established);
     }
 
     private static void turn(ClientGameTestContext context, TestServerContext server,
