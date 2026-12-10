@@ -34,7 +34,7 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        if (!SnapshotWeather.enabled()) return;
+        if (!SnapshotWeather.developmentOverride()) return;
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             var connection = game.getConnection();

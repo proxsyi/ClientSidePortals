@@ -26,9 +26,14 @@ public final class PortalModMenu implements ModMenuApi {
         @Override protected void init() {
             addRenderableWidget(CycleButton.onOffBuilder(PortalSettings.snapshotArrival())
                     .withTooltip(value -> Tooltip.create(Component.translatable("client_side_portals.settings.snapshot_arrival.tooltip")))
-                    .create(width / 2 - 100, height / 2 - 12, 200, 20,
+                    .create(width / 2 - 100, height / 2 - 24, 200, 20,
                             Component.translatable("client_side_portals.settings.snapshot_arrival"),
                             (button, value) -> PortalSettings.setSnapshotArrival(value)));
+            addRenderableWidget(CycleButton.onOffBuilder(PortalSettings.destinationPrecipitation())
+                    .withTooltip(value -> Tooltip.create(Component.translatable("client_side_portals.settings.destination_precipitation.tooltip")))
+                    .create(width / 2 - 100, height / 2, 200, 20,
+                            Component.translatable("client_side_portals.settings.destination_precipitation"),
+                            (button, value) -> PortalSettings.setDestinationPrecipitation(value)));
             addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
                     .bounds(width / 2 - 100, height - 35, 200, 20).build());
         }

@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.config.PortalSettings;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -32,6 +33,10 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
     }
 
     static boolean enabled() {
+        return developmentOverride() || PortalSettings.destinationPrecipitation();
+    }
+
+    static boolean developmentOverride() {
         return Boolean.getBoolean(EXPERIMENT) && FabricLoader.getInstance().isDevelopmentEnvironment();
     }
 
