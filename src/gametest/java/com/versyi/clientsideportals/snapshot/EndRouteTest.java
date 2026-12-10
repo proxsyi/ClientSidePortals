@@ -43,7 +43,7 @@ public final class EndRouteTest implements FabricClientGameTest {
         context.runOnClient(client -> {
             client.options.renderDistance().set(8);
             client.options.bobView().set(false);
-            if (!heldArrival) client.gui.hud.toggle();
+            client.gui.hud.toggle();
         });
         try (var game = context.worldBuilder().create()) {
             // Require a playable local scene rather than every Sodium section
@@ -298,7 +298,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             context.runOnClient(client -> {
                 client.options.renderDistance().set(oldDistance);
                 client.options.bobView().set(oldBob);
-                if (!heldArrival) client.gui.hud.toggle();
+                client.gui.hud.toggle();
             });
         }
     }
@@ -325,7 +325,10 @@ public final class EndRouteTest implements FabricClientGameTest {
                         && PortalTransitions.endSnapshotCommitCount() == commits + 1
                         && PortalTransitions.endSnapshotFrameCount() >= frames + 3
                         && PortalTransitions.instantPreviewFrameCount() > presents, 240);
-                assertMarker(sampleCenter(context), marker, "native End destination while the live renderer is held");
+                // In the HUD-visible case choose an adjacent region outside
+                // Minecraft's centered crosshair, but inside the same landmark.
+                assertMarker(sampleCenter(context, hideHud ? 0 : 17), marker,
+                        "native End destination while the live renderer is held");
                 PortalShowcaseCapture.still(context, "held-end-" + destination.identifier().getPath());
                 if (PortalTransitions.endSnapshotBlendCount() != blends)
                     throw new AssertionError("End destination exposed live terrain before readiness released");
@@ -467,10 +470,14 @@ public final class EndRouteTest implements FabricClientGameTest {
     }
 
     private static int[] sampleCenter(ClientGameTestContext context) {
+        return sampleCenter(context, 0);
+    }
+
+    private static int[] sampleCenter(ClientGameTestContext context, int offset) {
         var result = new CompletableFuture<int[]>();
         context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
-                int cx = image.getWidth() / 2, cy = image.getHeight() / 2;
+                int cx = image.getWidth() / 2 + offset, cy = image.getHeight() / 2 + offset;
                 int[] pixels = new int[225];
                 int i = 0;
                 for (int y = cy - 7; y <= cy + 7; y++) {
