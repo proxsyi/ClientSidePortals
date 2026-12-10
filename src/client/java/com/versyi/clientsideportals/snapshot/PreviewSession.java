@@ -74,9 +74,6 @@ final class PreviewSession {
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || PIP_MIXED_FIXTURE || PIP_BRANCH_FIXTURE)
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
-    private static final boolean PIP_WITNESS = Boolean.getBoolean("clientSidePortals.testPipObserve")
-            && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
-
     private static final class PipHost {
         private static final net.fabricmc.loader.api.FabricLoader LOADER = net.fabricmc.loader.api.FabricLoader.getInstance();
         private static final boolean IRIS = LOADER.isModLoaded("iris");
@@ -467,22 +464,6 @@ final class PreviewSession {
         return active != null && active.level == level && portal.equals(active.viewer) && active.hasTerrain()
                 || adoptedHandoff(level, portal);
     }
-
-    /** Bounded diagnostics for an offscreen, immutable cached route only. */
-    static TurnCoverage nearbyTurnCoverage(ClientLevel level, PortalOpening portal) {
-        var session = active;
-        if (session == null || session.level != level || !portal.equals(session.viewer)
-                || session.plan == null || !session.nearbyStandingTurn || session.turnView == null) return null;
-        int needed = 0, missing = 0;
-        for (var section : session.plan.candidates) {
-            if (!session.turnView.includes(session.anchor, section, false)) continue;
-            needed++;
-            if (!session.resident.containsKey(section)) missing++;
-        }
-        return new TurnCoverage(needed, missing, session.pendingNative.size());
-    }
-
-    record TurnCoverage(int needed, int missing, int pending) {}
 
     static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
         return active != null && active.level == level && portal.equals(active.endOpening)
@@ -2097,7 +2078,7 @@ final class PreviewSession {
         }
 
         void clearBranches() {
-            if (PIP_BRANCH_FIXTURE || PIP_WITNESS) pipBranchProofs = List.of();
+            if (PIP_BRANCH_FIXTURE) pipBranchProofs = List.of();
             for (var bucket : branches.values()) {
                 bucket.indexed.clearIndex();
                 for (var edge : bucket.edges.values()) {
@@ -2299,12 +2280,12 @@ final class PreviewSession {
                     edge.branchDirty = next;
                     edge.published = ++pipDraws;
                 }
-                if (PIP_BRANCH_FIXTURE || PIP_WITNESS) proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
+                if (PIP_BRANCH_FIXTURE) proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
                         view.edge.prepared.nether() == null ? view.edge.prepared.end() : view.edge.prepared.nether(),
                         view.clip, scene.target.target(), edge.published));
             }
             for (var child : roots) child.draw(encoder, outerTarget);
-            if (PIP_BRANCH_FIXTURE || PIP_WITNESS) pipBranchProofs = List.copyOf(proofs);
+            if (PIP_BRANCH_FIXTURE) pipBranchProofs = List.copyOf(proofs);
         }
     }
 
