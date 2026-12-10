@@ -12,6 +12,8 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.client.gui.screens.WinScreen;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
@@ -106,7 +108,7 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() - 0.62) < 0.025, 280);
             var witness = context.computeOnClient(client -> {
-                var previous = new Tracker(MARKER_SECTION);
+                var previous = new Tracker(MARKER_SECTION, Level.OVERWORLD);
                 tracker = previous;
                 AutomaticPreviews.enable(true);
                 return previous;
@@ -161,10 +163,10 @@ public final class NestedHandoffTest implements FabricClientGameTest {
     }
 
     private static void runEndOuter(ClientGameTestContext context) {
-        var source = new BlockPos(4, 80, 4);
-        var child = new PortalOpening("minecraft:the_end", new BlockPos(95, 49, -1), Direction.Axis.Z, 3, 3);
-        var exit = new PortalOpening("minecraft:the_nether", new BlockPos(10, 65, -1), Direction.Axis.Z, 3, 3);
-        var landmark = new BlockPos(4, 67, 0);
+        var source = new BlockPos(103, 90, 2);
+        var child = new PortalOpening("minecraft:overworld", new BlockPos(64, 85, 7), Direction.Axis.X, 3, 3);
+        var exit = new PortalOpening("minecraft:the_nether", new BlockPos(8, 65, 0), Direction.Axis.X, 3, 3);
+        var landmark = new BlockPos(10, 67, 6);
         var marker = SectionPos.of(landmark);
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
@@ -173,53 +175,86 @@ public final class NestedHandoffTest implements FabricClientGameTest {
                 throw new AssertionError("Disposable graphics client must be muted");
             context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
             server.runCommand("gamemode creative @a");
-            server.runCommand("fill -5 79 -12 13 79 12 minecraft:stone");
-            server.runCommand("fill 3 80 3 5 80 5 minecraft:end_portal");
-            server.runCommand(END + "forceload add 80 -16 111 15");
-            context.waitTicks(30);
-            server.runCommand(END + "fill 93 49 -8 104 56 8 minecraft:air");
-            server.runCommand(END + "fill 91 48 -8 105 48 8 minecraft:stone");
-            server.runCommand(END + "fill 95 49 -1 95 51 1 minecraft:nether_portal[axis=z]");
-            server.runCommand(OVERWORLD + "tp @a 4.5 80 -2.25 0 8");
-            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
-                    && client.level.getBlockState(source).is(Blocks.END_PORTAL), 200);
+            server.runCommand("forceload add 48 -16 79 31");
+            server.runCommand(END + "forceload add 96 -16 111 15");
+            context.waitTicks(38);
+            server.runCommand("fill 57 85 -9 72 93 15 minecraft:air");
+            server.runCommand("fill 57 84 -9 72 84 15 minecraft:stone");
+            server.runCommand("spawnpoint @a 65 85 0 0 0");
+            frame(server, "", child);
+
+            server.runCommand(END + "fill 98 90 -8 110 96 7 minecraft:air");
+            server.runCommand(END + "fill 98 89 -8 110 89 7 minecraft:stone");
+            server.runCommand(END + "fill 102 90 1 104 90 3 minecraft:end_portal");
+            server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
+            context.waitFor(client -> client.level.dimension().equals(Level.END)
+                    && client.level.getBlockState(source).is(Blocks.END_PORTAL) && client.gui.screen() == null, 230);
             var opening = context.computeOnClient(client -> EndPortalPatch.at(client.level, source).orElseThrow());
 
-            // Learn the real stock End landing and its absolute yaw/relative pitch using vanilla travel.
+            // First return follows vanilla credits and teaches the actual Overworld spawn/orientation.
+            // The second return uses that observed route, not an invented End -> Nether native link.
             long captures = EndSnapshotCapture.completedCount();
-            server.runCommand(OVERWORLD + "tp @a 4.5 80 4.5 0 8");
-            context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null, 320);
-            context.waitFor(client -> EndSnapshotCapture.completedCount() > captures, 320);
-            var endRoot = NetherSnapshots.fileFor(cache.resolve("end-routes"), opening.key());
-            context.waitFor(client -> Files.isRegularFile(endRoot), 100);
-
-            server.runCommand(NETHER + "tp @a 13.5 65 0.5 90 8");
-            context.waitFor(client -> client.level.dimension().equals(Level.NETHER) && client.gui.screen() == null, 240);
-            server.runCommand(NETHER + "fill 3 64 -7 16 76 8 minecraft:air");
-            server.runCommand(NETHER + "fill 3 64 -7 16 64 8 minecraft:polished_blackstone_bricks");
-            server.runCommand(NETHER + "fill 4 65 -5 4 74 5 minecraft:emerald_block");
-            server.runCommand(NETHER + "fill 10 65 -1 10 67 1 minecraft:nether_portal[axis=z]");
-            server.runCommand(NETHER + "setblock 5 65 2 minecraft:glowstone");
-            server.runCommand(NETHER + "setblock 5 68 -2 minecraft:glowstone");
-            context.waitFor(client -> client.level.getBlockState(landmark).is(Blocks.EMERALD_BLOCK)
-                    && PortalOpening.at(client.level, exit.corner()).filter(exit::equals).isPresent(), 240);
-            world.getConnection().waitForChunksRender();
-            var exposed = context.computeOnClient(client -> NetherSnapshots.capture(client.level,
-                    client.player.chunkPosition(), client.player.getEyePosition(), 2));
-            var root = NetherSnapshots.encodeRegion(exposed);
-            root.put("viewer", child.toTag());
-            root.put("destination", exit.toTag());
-            write(NetherSnapshots.fileFor(cache, child), root);
-
-            server.runCommand(OVERWORLD + "tp @a 4.5 80 -2.25 0 8");
+            server.runCommand(END + "tp @a 103.5 90 2.5 0 8");
+            context.waitFor(client -> client.gui.screen() instanceof WinScreen
+                    || client.level.dimension().equals(Level.OVERWORLD), 320);
+            context.runOnClient(client -> {
+                if (client.gui.screen() instanceof WinScreen credits) credits.onClose();
+            });
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
-                    && client.gui.screen() == null && Math.abs(client.player.getZ() + 2.25) < 0.025, 240);
+                    && client.gui.screen() == null && EndSnapshotCapture.completedCount() > captures, 360);
+            var routeFile = NetherSnapshots.fileFor(cache.resolve("end-routes"), opening.key());
+            context.waitFor(client -> Files.isRegularFile(routeFile), 100);
+            var codec = net.minecraft.world.level.chunk.PalettedContainer.codecRW(
+                    net.minecraft.world.level.block.state.BlockState.CODEC,
+                    net.minecraft.world.level.chunk.Strategy.createForBlockStates(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY),
+                    Blocks.AIR.defaultBlockState());
+            try {
+                var stock = SnapshotRegion.readEnd(routeFile, opening, codec);
+                var cachedChild = PortalOpening.at("minecraft:overworld", child.corner(), stock.region()::blockState, true);
+                if (!stock.region().destinationDimension().equals("minecraft:overworld")
+                        || cachedChild.filter(child::equals).isEmpty())
+                    throw new AssertionError("Stock End return did not capture the exact legitimate Overworld Nether child: "
+                            + stock.position() + " " + cachedChild);
+            } catch (IOException failure) { throw new UncheckedIOException(failure); }
+
+            server.runCommand(NETHER + "tp @a 9.5 65 -3.5 0 0");
+            context.waitFor(client -> client.level.dimension().equals(Level.NETHER) && client.gui.screen() == null, 230);
+            server.runCommand(NETHER + "fill 3 65 -8 16 76 12 minecraft:air");
+            server.runCommand(NETHER + "fill 3 64 -8 16 64 12 minecraft:polished_blackstone_bricks");
+            server.runCommand(NETHER + "fill 5 65 6 15 74 6 minecraft:emerald_block");
+            frame(server, NETHER, exit);
+            server.runCommand(NETHER + "setblock 8 67 5 minecraft:glowstone");
+            server.runCommand(NETHER + "setblock 12 67 5 minecraft:glowstone");
+            context.waitFor(client -> client.level.getBlockState(landmark).is(Blocks.EMERALD_BLOCK)
+                    && PortalOpening.at(client.level, exit.corner()).filter(exit::equals).isPresent(), 230);
+            world.getConnection().waitForChunksRender();
+            // Teach this independent link by taking a real, ordinary Nether crossing.
+            // The cache must be the record the client saved from actual geometry and arrival.
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+            server.runCommand(NETHER + "tp @a 9.5 65 0.5 0 0");
+            var nativeChild = NetherSnapshots.fileFor(cache, child);
+            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
+                    && client.gui.screen() == null && Files.isRegularFile(nativeChild), 280);
+            try {
+                var record = SnapshotRegion.read(nativeChild, child, codec);
+                if (!exit.equals(record.destination()) || !record.blockState(landmark).orElseThrow().is(Blocks.EMERALD_BLOCK))
+                    throw new AssertionError("Observed Overworld child did not link exact intended Nether landmark: " + record.destination());
+            } catch (IOException failure) { throw new UncheckedIOException(failure); }
+            context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
+
+            server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
+            context.waitFor(client -> client.level.dimension().equals(Level.END)
+                    && client.gui.screen() == null && Math.abs(client.player.getZ() + 3.25) < 0.025, 240);
             var test = context.computeOnClient(client -> {
-                Tracker value = new Tracker(marker);
+                Tracker value = new Tracker(marker, Level.END);
                 tracker = value;
                 AutomaticPreviews.enable(true);
                 return value;
             });
+            long outerFrames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            context.waitFor(client -> PreviewSession.isActiveFor(client.level, opening)
+                    && PreviewSession.endFrameCount() > outerFrames, 230);
             context.waitFor(client -> test.before.isDone(), 340);
             int outside = test.before.join();
             var scene = context.computeOnClient(client -> PreviewSession.nestedSceneIdentity());
@@ -227,37 +262,37 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             var mesh = context.computeOnClient(client -> PreviewSession.nestedMeshIdentity(marker));
             long loads = context.computeOnClient(client -> PreviewSession.nestedSceneLoadCount());
             if (outside < 30 || scene == null || target == null || mesh == null)
-                throw new AssertionError("End entrance did not show the cached Nether child before entry: " + outside);
+                throw new AssertionError("End return did not show the cached Nether child before entry: " + outside);
 
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
-            server.runCommand(OVERWORLD + "tp @a 4.5 80 3.18 0 8");
-            context.waitFor(client -> client.level.dimension().equals(Level.END) && test.held.isDone(), 360);
+            server.runCommand(END + "tp @a 103.5 90 1.26 0 8");
+            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && test.held.isDone(), 360);
             context.waitFor(client -> test.live.isDone(), 150);
             int held = test.held.join(), live = test.live.join();
             if (held < 30 || live < 30 || test.heldScene != scene || test.liveScene != scene
                     || test.heldTarget != target || test.liveTarget != target || test.heldMesh != mesh || test.liveMesh != mesh)
-                throw new AssertionError("End outer's first held/live child failed: pixels " + outside + "/" + held + "/" + live
+                throw new AssertionError("End return's first held/live child failed: pixels " + outside + "/" + held + "/" + live
                         + ", scene " + (test.heldScene == scene) + "/" + (test.liveScene == scene)
                         + ", target " + (test.heldTarget == target) + "/" + (test.liveTarget == target)
                         + ", mesh " + (test.heldMesh == mesh) + "/" + (test.liveMesh == mesh));
 
-            server.runCommand(END + "tp @a 99.7 49 0.5 -90 0");
-            context.waitFor(client -> Math.abs(client.player.getYRot() + 90) < 0.5, 100);
+            server.runCommand(OVERWORLD + "tp @a 65.5 85 1.3 180 0");
+            context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 100);
             long away = context.computeOnClient(client -> PreviewSession.liveChildFrameCount());
             context.waitTicks(6);
             if (context.computeOnClient(client -> PreviewSession.liveChildFrameCount()) != away
                     || context.computeOnClient(client -> PreviewSession.nestedTargetIdentity()) != target)
-                throw new AssertionError("Turning away in live End did not preserve the exact idle child");
-            server.runCommand(END + "tp @a 99.7 49 0.5 90 8");
+                throw new AssertionError("Turning away in live Overworld did not preserve the exact idle child");
+            server.runCommand(OVERWORLD + "tp @a 65.5 85 1.5 0 0");
             context.waitFor(client -> PreviewSession.liveChildFrameCount() > away, 90);
             if (context.computeOnClient(client -> PreviewSession.nestedMeshIdentity(marker)) != mesh
                     || context.computeOnClient(client -> PreviewSession.nestedSceneLoadCount()) != loads)
-                throw new AssertionError("End child rebuilt after turning back");
-            server.runCommand(END + "setblock 95 50 0 minecraft:air");
-            context.waitFor(client -> client.level.getBlockState(new BlockPos(95, 50, 0)).isAir(), 100);
+                throw new AssertionError("End return child rebuilt after turning back");
+            server.runCommand("setblock 65 86 7 minecraft:air");
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(65, 86, 7)).isAir(), 100);
             context.waitFor(client -> PreviewSession.nestedSceneIdentity() != scene, 50);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Real End outer -> Nether child handoff: emerald pixels first aperture/held/live={}/{}/{}; same scene, framebuffer and mesh; no cache reload and mismatched geometry retired",
+                    "Real End return -> Overworld Nether child handoff: emerald first aperture/held/live={}/{}/{}; same scene, framebuffer and mesh; no cache reload and mismatched geometry retired",
                     outside, held, live);
         } finally {
             context.runOnClient(client -> tracker = null);
@@ -307,11 +342,15 @@ public final class NestedHandoffTest implements FabricClientGameTest {
         Object heldScene, liveScene, heldTarget, liveTarget, heldMesh, liveMesh;
         boolean capturedBefore, capturedHeld, capturedLive;
         private final SectionPos marker;
+        private final ResourceKey<Level> outsideDimension;
 
-        Tracker(SectionPos marker) { this.marker = marker; }
+        Tracker(SectionPos marker, ResourceKey<Level> outsideDimension) {
+            this.marker = marker;
+            this.outsideDimension = outsideDimension;
+        }
 
         void observe(Minecraft client) {
-            if (!capturedBefore && client.level.dimension().equals(Level.OVERWORLD)
+            if (!capturedBefore && client.level.dimension().equals(outsideDimension)
                     && PreviewSession.nestedCompositeFrameCount() > apertureStart && PreviewSession.activeTarget() != null) {
                 capturedBefore = true;
                 capture(PreviewSession.activeTarget().target(), before);
