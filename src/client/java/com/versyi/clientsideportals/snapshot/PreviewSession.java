@@ -840,6 +840,7 @@ final class PreviewSession {
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
+        boolean lastTargetHadWeather;
         ApertureTraversal.Sample lastTraversal;
         Vec3 lastNetherCamera;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
@@ -1531,7 +1532,9 @@ final class PreviewSession {
             // Snapshot coverage controls when terrain is shown, never the destination fog.
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
-            if (!movingProjectile && !lastTargetHadProjectile && !propsFrameDue && !propsChanged
+            boolean showWeather = snapshotForDisplay != null && snapshotForDisplay.weather().wet() && SnapshotWeather.enabled();
+            if (!movingProjectile && !lastTargetHadProjectile && showWeather == lastTargetHadWeather
+                    && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
                     && Objects.equals(drawAtmosphere, lastDrawnAtmosphere)
                     && Objects.equals(drawLighting, lastDrawnLighting)
@@ -1578,7 +1581,8 @@ final class PreviewSession {
                     snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
-            if (snapshotForDisplay != null && snapshotForDisplay.weather().wet())
+            lastTargetHadWeather = showWeather;
+            if (showWeather)
                 PortalWeather.draw(client, encoder, target, snapshotForDisplay.weather(), drawAtmosphere,
                         sectionOrigin(anchor), eye, clip, plane, window, now);
             PreviewTiming.decor(decorations);

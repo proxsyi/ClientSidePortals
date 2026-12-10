@@ -218,8 +218,8 @@ final class SnapshotRegion {
         return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes,
                 SnapshotDecor.read(root, min, max, columns), atmosphere,
                 SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension, skyLight), skyLight, cardinal,
-                SnapshotWeather.enabled() ? SnapshotWeather.read(root.getCompoundOrEmpty("weather"), dimension, anchor,
-                        min * 16, max * 16, columns) : SnapshotWeather.DRY);
+                SnapshotWeather.read(root.getCompoundOrEmpty("weather"), dimension, anchor,
+                        min * 16, max * 16, columns));
     }
 
     SnapshotWeather weather() { return weather; }

@@ -88,6 +88,7 @@ public final class SnapshotCheck {
         Bootstrap.bootStrap();
         checkVisualText();
         checkWeatherPayload();
+        com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
         Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);
