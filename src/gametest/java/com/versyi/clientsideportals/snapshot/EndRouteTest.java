@@ -277,8 +277,11 @@ public final class EndRouteTest implements FabricClientGameTest {
             compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
             PortalShowcaseCapture.still(context, "end-return-real-absolute-spawn");
             if (heldArrival) {
-                server.runCommand("fill 16 79 6 22 79 12 minecraft:stone");
-                server.runCommand("spawnpoint @a 19 80 9 27 0");
+                // Place the new spawn beyond the parity room; an obstructed
+                // spawn would test vanilla's global fallback instead.
+                server.runCommand("fill 23 79 6 29 79 12 minecraft:stone");
+                server.runCommand("fill 23 80 6 29 83 12 minecraft:air");
+                server.runCommand("spawnpoint @a 26 80 9 27 0");
                 server.runCommand(END_EXECUTE + "tp @a 103.5 94 1.5 0 90");
                 context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END)
                         && PreviewSession.isActiveFor(client.level, exit) && PreviewSession.remainingEndCoverage() == 0, 460);
@@ -286,7 +289,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                 long commits = PortalTransitions.endSnapshotCommitCount(), drawn = PortalTransitions.endSnapshotFrameCount();
                 server.runCommand(END_EXECUTE + "tp @a 103.5 90 1.5 115 42");
                 context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
-                        && client.player.position().distanceToSqr(19.5, 80.1, 9.5) < 0.12, 420);
+                        && client.player.position().distanceToSqr(26.5, 80.1, 9.5) < 0.12, 420);
                 context.waitTicks(8);
                 if (PortalTransitions.endSnapshotCommitCount() != commits || PortalTransitions.endSnapshotFrameCount() != drawn)
                     throw new AssertionError("A changed native respawn held the old End destination");
