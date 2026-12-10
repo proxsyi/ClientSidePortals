@@ -177,6 +177,12 @@ fabricApi {
 }
 
 def irisRoute = providers.gradleProperty('portalIrisRoute').getOrElse('')
+def irisDiagnostic = providers.gradleProperty('portalIrisDiagnostic').getOrElse('')
+if (!['', 'end', 'shadow'].contains(irisDiagnostic)
+        || irisDiagnostic == 'end' && irisRoute != 'end'
+        || irisDiagnostic == 'shadow' && irisRoute != 'arrival')
+    throw new GradleException('Select compatible Iris diagnostic and route.')
+
 if (!['', 'end', 'arrival'].contains(irisRoute)) throw new GradleException('Choose end or arrival for portalIrisRoute')
 def portalFixtureRunDir = irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
 loom.runs.named('clientGameTest') {
@@ -210,6 +216,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalEndFixtureOnly', endFixtureOnly)
     inputs.property('portalNativeFallbackFixtureOnly', nativeFallbackFixtureOnly)
     inputs.property('portalIrisRoute', irisRoute)
+    inputs.property('portalIrisDiagnostic', irisDiagnostic)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
     if (netherPropsFixtureOnly && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute))
         throw new GradleException('Run the Nether aperture prop fixture independently.')
@@ -223,6 +230,7 @@ tasks.named('processGametestResources', ProcessResources) {
                 : nestedFixtureOnly ? 'NestedPortalTest'
                 : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
                 : weatherFixtureOnly ? 'DestinationWeatherTest'
+                : irisDiagnostic == 'shadow' ? 'UnequalFrameTest'
                 : irisRoute == 'end' || endFixtureOnly ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
         filesMatching('fabric.mod.json') {
             filter { line ->
@@ -250,6 +258,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testApproachWarmFixture', 'true'
     if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
         systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
+    if (irisDiagnostic)
+        systemProperty 'clientSidePortals.irisDiagnostic', irisDiagnostic
     if (irisRoute)
         systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
     if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisArrivalRawPipeline').isPresent())

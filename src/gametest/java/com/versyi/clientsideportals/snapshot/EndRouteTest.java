@@ -169,6 +169,11 @@ public final class EndRouteTest implements FabricClientGameTest {
                 PortalShowcaseCapture.clip(context, "end-iris-preview-observation", 12, 1);
             }
             if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
+            if ("end".equals(System.getProperty("clientSidePortals.irisDiagnostic"))) {
+                verifyShaderForegroundAndReload(context, server, entrance);
+                return;
+            }
+
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
             requireCenterMarker(context, server, "", 4.5, 80.76, 4.5, 82, 15, 0, 0);
             requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, 0, 2);
@@ -266,6 +271,51 @@ public final class EndRouteTest implements FabricClientGameTest {
                 client.gui.hud.toggle();
             });
         }
+    }
+
+    private static void verifyShaderForegroundAndReload(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, EndPortalPatch entrance) {
+        var blocker = new BlockPos(4, 85, 4);
+        context.runOnClient(client -> {
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        server.runCommand("setblock 4 85 4 minecraft:iron_block");
+        context.waitFor(c -> c.level.getBlockState(blocker).is(Blocks.IRON_BLOCK), 80);
+        context.waitTicks(12);
+        int[] first = sampleCenter(context), stock = sampleCenter(context);
+        PortalShowcaseCapture.still(context, "iris-end-foreground-stock");
+        long frames = context.computeOnClient(c -> PreviewSession.endFrameCount());
+        context.runOnClient(c -> AutomaticPreviews.enable(true));
+        context.waitFor(c -> PreviewSession.isActiveFor(c.level, entrance)
+                && PreviewSession.endFrameCount() > frames + 3 && PreviewSession.remainingEndCoverage() == 0, 480);
+        int[] preview = sampleCenter(context);
+        PortalShowcaseCapture.still(context, "iris-end-foreground-preview");
+        int idle = compatiblePixels(first, stock), covered = compatiblePixels(stock, preview);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Iris End foreground: {} of {} blocker pixels match stock (idle control {}), active behind blocker",
+                covered, stock.length, idle);
+        if (idle < 214 || covered < 214) throw new AssertionError("Shader preview leaked in front of iron blocker");
+        server.runCommand("setblock 4 85 4 minecraft:air");
+        context.waitFor(c -> c.level.getBlockState(blocker).isAir(), 80);
+        long beforeReload = context.computeOnClient(c -> PreviewSession.endFrameCount());
+        IrisRouteFixture.reload(context, null);
+        context.waitFor(c -> PreviewSession.endFrameCount() > beforeReload + 5
+                && PreviewSession.remainingEndCoverage() == 0, 480);
+        PortalShowcaseCapture.still(context, "iris-end-after-same-pack-reload");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Iris End resumed exact native terrain after reloading the real shader pack");
+    }
+
+    private static int compatiblePixels(int[] a, int[] b) {
+        int count = 0;
+        for (int i = 0; i < a.length; i++) {
+            int diff = 0;
+            for (int shift = 0; shift <= 16; shift += 8)
+                diff = Math.max(diff, Math.abs((a[i] >>> shift & 255) - (b[i] >>> shift & 255)));
+            if (diff <= 8) count++;
+        }
+        return count;
     }
 
     private static void requireCenterMarker(ClientGameTestContext context,
