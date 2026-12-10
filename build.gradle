@@ -164,6 +164,8 @@ tasks.named('processGametestResources', ProcessResources) {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisScopedStages').isPresent())
+        systemProperty 'clientSidePortals.trialIrisScopedStages', 'true'
     if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
         systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
     if (irisRoute)
@@ -171,11 +173,13 @@ tasks.named('runClientGameTest', JavaExec) {
     if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisCompileDuplicates').isPresent())
         systemProperty 'clientSidePortals.traceIrisCompileDuplicates', 'true'
     if (irisRoute == 'arrival' && (providers.gradleProperty('portalArrivalReloadTrace').isPresent()
-            || providers.gradleProperty('portalIrisCompileDuplicates').isPresent()))
+            || providers.gradleProperty('portalIrisCompileDuplicates').isPresent() ||
+            providers.gradleProperty('portalIrisScopedStages').isPresent()))
         systemProperty 'clientSidePortals.traceArrivalReload', 'true'
     if (irisRoute == 'arrival' && (providers.gradleProperty('portalArrivalTiming').isPresent() ||
             providers.gradleProperty('portalArrivalReloadTrace').isPresent() ||
-            providers.gradleProperty('portalIrisCompileDuplicates').isPresent()))
+            providers.gradleProperty('portalIrisCompileDuplicates').isPresent() ||
+            providers.gradleProperty('portalIrisScopedStages').isPresent()))
         systemProperty 'clientSidePortals.traceArrivalTiming', 'true'
     if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisArrivalRawPipeline').isPresent())
         systemProperty 'clientSidePortals.probeIrisArrivalRawPipeline', 'true'

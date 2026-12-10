@@ -4,5 +4,6 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "com.versyi.clientsideportals.compat.IrisArrivalMixinGate",
   "client": ["NativeArrivalPipelineCacheAccess", "ClientArrivalReloadTraceMixin", "IrisArrivalReloadTraceMixin",
-    "SectionsArrivalReloadTraceMixin", "EngineArrivalReloadTraceMixin", "ProgramArrivalReloadTraceMixin", "ShaderCompileArrivalReloadTraceMixin"]
+    "SectionsArrivalReloadTraceMixin", "EngineArrivalReloadTraceMixin", "ProgramArrivalReloadTraceMixin", "ShaderCompileArrivalReloadTraceMixin", "IrisStageFactoryTrialMixin",
+    "IrisStageCreatorTrialMixin", "IrisStagePartialTrialMixin"]
 }

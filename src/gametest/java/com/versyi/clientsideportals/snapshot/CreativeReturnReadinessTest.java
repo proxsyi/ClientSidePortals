@@ -2,6 +2,7 @@ package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.transition.PortalTransitions;
 import com.versyi.clientsideportals.compat.IrisCompileDuplicateTrace;
+import com.versyi.clientsideportals.compat.IrisScopedStageTrial;
 import com.versyi.clientsideportals.transition.ArrivalBlendCheck;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -34,6 +35,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         var verifiedTraces = context.computeOnClient(client -> PortalTransitions.verifiedArrivalReloadTraceCount());
         long overworldCompileReports = context.computeOnClient(client -> IrisCompileDuplicateTrace.overworldReports());
         long netherCompileReports = context.computeOnClient(client -> IrisCompileDuplicateTrace.netherReports());
+        long overworldStageWitnesses = context.computeOnClient(client -> IrisScopedStageTrial.overworldWitnesses());
+        long netherStageWitnesses = context.computeOnClient(client -> IrisScopedStageTrial.netherWitnesses());
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
@@ -43,6 +46,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             runFixture(context, false, true, true, false);
             if (Boolean.getBoolean("clientSidePortals.traceArrivalTiming"))
                 runFixture(context, false, true, true, true);
+            if (IrisScopedStageTrial.enabled()
+                    && (context.computeOnClient(client -> IrisScopedStageTrial.overworldWitnesses()) <= overworldStageWitnesses
+                    || context.computeOnClient(client -> IrisScopedStageTrial.netherWitnesses()) <= netherStageWitnesses))
+                throw new AssertionError("Scoped stage trial did not avoid verified work and clean up on both routes");
             if (IrisCompileDuplicateTrace.enabled()
                     && (context.computeOnClient(client -> IrisCompileDuplicateTrace.overworldReports()) <= overworldCompileReports
                     || context.computeOnClient(client -> IrisCompileDuplicateTrace.netherReports()) <= netherCompileReports))
