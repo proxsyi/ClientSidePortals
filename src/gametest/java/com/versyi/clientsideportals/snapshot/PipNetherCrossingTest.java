@@ -34,9 +34,9 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
     private static final PortalOpening LANDING = opening("minecraft:the_nether", 6, 65, 0);
     private static final PortalOpening CHILD = opening("minecraft:the_nether", 6, 65, 8);
     private static final PortalOpening CHILD_EXIT = opening("minecraft:overworld", 62, 65, 68);
-    private static final PortalOpening DEEP = opening("minecraft:overworld", 62, 65, 93);
+    private static final PortalOpening DEEP = opening("minecraft:overworld", 62, 65, 85);
     private static final PortalOpening DEEP_EXIT = opening("minecraft:the_nether", 6, 92, 12);
-    private static final BlockPos LIME = new BlockPos(8, 95, 22);
+    private static final BlockPos LIME = new BlockPos(8, 95, 16);
 
     @Override public void runTest(ClientGameTestContext context) {
         if (!Boolean.getBoolean("clientSidePortals.testPipNetherHandoff")) return;
@@ -71,8 +71,11 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             // outside the direct source or actual landing camera frustums.
             server.runCommand(N + "fill 1 92 6 14 105 25 minecraft:air");
             server.runCommand(N + "fill 1 91 6 14 91 25 minecraft:polished_blackstone_bricks");
-            server.runCommand(N + "fill 2 92 22 14 102 22 minecraft:lime_concrete");
-            server.runCommand(N + "fill 3 94 21 13 96 21 minecraft:light[level=15]");
+            // Put the same lime marker nearer the virtual camera so ordinary
+            // Nether fog does not erase its stricter hue witness. Its altitude
+            // still keeps it outside the native landing sightline.
+            server.runCommand(N + "fill 2 92 16 14 102 16 minecraft:lime_concrete");
+            server.runCommand(N + "fill 3 94 15 13 96 15 minecraft:light[level=15]");
             frame(server, OW, OUTER);
             frame(server, OW, CHILD_EXIT);
             frame(server, OW, DEEP);
