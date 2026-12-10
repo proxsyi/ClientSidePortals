@@ -60,7 +60,12 @@ public final class LoopbackServerTest implements FabricClientGameTest {
             context.waitFor(client -> client.level != null && client.level.dimension() == Level.OVERWORLD
                     && scope.equals(PortalCacheScope.current(client))
                     && Files.isRegularFile(NetherSnapshots.fileFor(scope.directory(), overworld)), 550);
-            LOG.info("CSP_LOOPBACK_PASS: real vanilla transfers saved both client-local routes without peer sharing");
+            LOG.info("CSP_LOOPBACK_OVERWORLD_VIEW");
+            context.waitFor(client -> client.player != null && client.player.getZ() < -1
+                    && PreviewSession.isPreparedFor(client.level, overworld), 450);
+            long returnFrames = context.computeOnClient(client -> PreviewSession.frameCount());
+            context.waitFor(client -> PreviewSession.frameCount() > returnFrames + 2, 150);
+            LOG.info("CSP_LOOPBACK_PASS: both directions displayed locally confirmed snapshots on the vanilla server");
         } finally {
             context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
         }

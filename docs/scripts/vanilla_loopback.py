@@ -23,6 +23,101 @@ def choose_port():
         return sock.getsockname()[1]
 
 
+class LoopbackDelay:
+    """Bounded, transparent latency injection on the disposable loopback only."""
+
+    def __init__(self, destination_port, delay_ms):
+        self.destination_port = destination_port
+        self.delay = delay_ms / 1000
+        self.stop = threading.Event()
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.listener.settimeout(0.2)
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self._listen, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.listener.close()
+        self.thread.join(timeout=2)
+
+    def _listen(self):
+        try:
+            while not self.stop.is_set():
+                try:
+                    accepted, _ = self.listener.accept()
+                except TimeoutError:
+                    continue
+                with accepted, socket.create_connection(("127.0.0.1", self.destination_port), timeout=2) as upstream:
+                    self._forward(accepted, upstream)
+        except OSError:
+            if not self.stop.is_set():
+                self.stop.set()
+
+    def _forward(self, client, server):
+        local_stop = threading.Event()
+
+        def put_bounded(pending, value):
+            while not self.stop.is_set() and not local_stop.is_set():
+                try:
+                    pending.put(value, timeout=0.2)
+                    return
+                except queue.Full:
+                    continue
+
+        def read(source, pending):
+            try:
+                while not self.stop.is_set() and not local_stop.is_set():
+                    data = source.recv(64 * 1024)
+                    put_bounded(pending, (time.monotonic() + self.delay, data))
+                    if not data:
+                        return
+            except OSError:
+                local_stop.set()
+
+        def write(target, pending):
+            try:
+                while not self.stop.is_set() and not local_stop.is_set():
+                    try:
+                        due, data = pending.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if self.stop.wait(max(0, due - time.monotonic())):
+                        return
+                    if not data:
+                        target.shutdown(socket.SHUT_WR)
+                        return
+                    target.sendall(data)
+            except OSError:
+                local_stop.set()
+
+        workers = []
+        for a, b in ((client, server), (server, client)):
+            a.settimeout(None)
+            # Limit pre-delivery data in each direction to about 2 MiB. Buffers
+            # are independent, so TCP segments arrive in order without adding
+            # a full extra delay for each chunk already awaiting delivery.
+            pending = queue.Queue(maxsize=32)
+            for fn, peer in ((read, a), (write, b)):
+                worker = threading.Thread(target=fn, args=(peer, pending), daemon=True)
+                worker.start()
+                workers.append(worker)
+        while not self.stop.is_set() and not local_stop.is_set() and any(w.is_alive() for w in workers):
+            local_stop.wait(0.05)
+        for peer in (client, server):
+            try:
+                peer.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for worker in workers:
+            worker.join(timeout=0.5)
+
+
 def start(args, cwd, label, output, log):
     proc = subprocess.Popen(args, cwd=cwd, text=True, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
@@ -68,7 +163,12 @@ def main():
     parser.add_argument("--eula", type=pathlib.Path, default=ROOT / "run/vanilla-server-consent/eula.txt")
     parser.add_argument("--java", default=shutil.which("java") or "java")
     parser.add_argument("--media-dir", type=pathlib.Path)
+    parser.add_argument("--offline", action="store_true", help="Use cached Gradle inputs without network downloads.")
+    parser.add_argument("--one-way-delay-ms", type=int, default=0,
+                        help="Delay each direction of the loopback TCP fixture (0–500 ms).")
     args = parser.parse_args()
+    if not 0 <= args.one_way_delay_ms <= 500:
+        parser.error("--one-way-delay-ms must be in 0–500.")
     if not args.server_jar.is_file():
         parser.error("Supply the unmodified 26.3 server JAR.")
     if not args.eula.is_file() or not any(line.strip() == "eula=true"
@@ -95,7 +195,11 @@ def main():
     client = None
     passed = False
     deadline = time.monotonic() + 420
+    relay = LoopbackDelay(port, args.one_way_delay_ms) if args.one_way_delay_ms else None
     try:
+        if relay is not None:
+            relay.__enter__()
+            print(f"Loopback only: {args.one_way_delay_ms} ms each direction, no packet rewriting.", flush=True)
         while time.monotonic() < deadline:
             label, line = output.get(timeout=max(0.1, deadline - time.monotonic()))
             if line is None:
@@ -109,7 +213,9 @@ def main():
                 server_commands(server, "execute in minecraft:overworld run forceload add -16 -16 15 15",
                                 "execute in minecraft:the_nether run forceload add 0 0")
                 options = [str(ROOT / "gradlew"), "--no-daemon", "--console=plain", "runClientGameTest",
-                           f"-PportalVanillaPort={port}"]
+                           f"-PportalVanillaPort={relay.port if relay else port}"]
+                if args.offline:
+                    options.insert(1, "--offline")
                 if args.media_dir:
                     options.append(f"-PportalMediaDir={args.media_dir.resolve()}")
                 client = start(options, ROOT, "client", output, log)
@@ -123,10 +229,14 @@ def main():
                 server_commands(server, "execute in minecraft:the_nether run tp @a 1.5 49 5.5 -90 -8")
             elif "CSP_LOOPBACK_RETURN" in line:
                 server_commands(server, "execute in minecraft:the_nether run tp @a 4.5 49 4.5 -90 0")
+            elif "CSP_LOOPBACK_OVERWORLD_VIEW" in line:
+                server_commands(server, "execute in minecraft:overworld run tp @a 1 80 -3.5 0 -9")
             elif "CSP_LOOPBACK_PASS" in line:
                 passed = True
         raise RuntimeError(f"Loopback game test timed out; see {log}")
     finally:
+        if relay is not None:
+            relay.__exit__(None, None, None)
         if client is not None and client.poll() is None:
             client.terminate()
             try:

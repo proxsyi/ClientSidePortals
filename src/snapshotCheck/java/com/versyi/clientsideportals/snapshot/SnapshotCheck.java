@@ -319,6 +319,9 @@ public final class SnapshotCheck {
             skyRoot.put("arrival", arrival);
             skyRoot.putBoolean("skyLight", true);
             skyRoot.putString("cardinalLight", net.minecraft.world.level.CardinalLighting.Type.NETHER.getSerializedName());
+            skyRoot.put("atmosphere", SnapshotAtmosphere.NEUTRAL.toTag());
+            var white = new org.joml.Vector3f(1, 1, 1);
+            skyRoot.put("lighting", new SnapshotLighting(1, white, white, new org.joml.Vector3f()).toTag());
             NbtIo.writeCompressed(skyRoot, file);
             var custom = SnapshotRegion.readEnd(file, endViewer, codec).region();
             require(custom.hasSkyLight() && custom.lighting().skyFactor() == 1.0f,
@@ -327,11 +330,26 @@ public final class SnapshotCheck {
                     "custom dimension skylight is reconstructed");
             require(custom.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     "saved destination cardinal light is independent of its identifier");
-            skyRoot.remove("skyLight");
-            NbtIo.writeCompressed(skyRoot, file);
-            var legacy = SnapshotRegion.readEnd(file, endViewer, codec).region();
-            require(!legacy.hasSkyLight() && legacy.lighting().skyFactor() == 0,
-                    "legacy unknown destination keeps a conservative non-host lightmap");
+            for (String field : java.util.List.of("skyLight", "cardinalLight", "atmosphere", "lighting")) {
+                var omitted = skyRoot.copy();
+                omitted.remove(field);
+                NbtIo.writeCompressed(omitted, file);
+                rejected(() -> SnapshotRegion.readEnd(file, endViewer, codec),
+                        "custom destination lacks a captured " + field);
+            }
+            var corrupt = skyRoot.copy();
+            corrupt.getCompoundOrEmpty("atmosphere").putFloat("fogR", Float.NaN);
+            NbtIo.writeCompressed(corrupt, file);
+            rejected(() -> SnapshotRegion.readEnd(file, endViewer, codec), "invalid custom fog attribute");
+            var stock = skyRoot.copy();
+            stock.getCompoundOrEmpty("arrival").putString("dimension", "minecraft:overworld");
+            for (String field : java.util.List.of("skyLight", "cardinalLight", "atmosphere", "lighting")) stock.remove(field);
+            NbtIo.writeCompressed(stock, file);
+            var oldStock = SnapshotRegion.readEnd(file, endViewer, codec).region();
+            require(oldStock.hasSkyLight() && oldStock.atmosphere().skybox()
+                            == net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
+                            && oldStock.lighting().skyFactor() == 1.0f,
+                    "stock legacy End return still uses its matching known defaults");
             NbtIo.writeCompressed(root, file);
             rejected(() -> SnapshotRegion.read(file, dest, codec), "mismatched source portal");
 

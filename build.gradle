@@ -207,14 +207,16 @@ def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFi
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 def endFixtureOnly = providers.gradleProperty('portalEndFixtureOnly').isPresent()
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
+def customDimensionFixtureOnly = providers.gradleProperty('portalCustomDimensionFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
 def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalMaximumFixtureOnly', maximumPortalFixtureOnly)
     if (maximumPortalFixtureOnly && (turnbackFixtureOnly || arrivalReplayIsolation || nativeFallbackFixtureOnly ||
             weatherFixtureOnly || endFixtureOnly || nestedFixtureOnly || netherPropsFixtureOnly ||
-            timedArrivalFixtureOnly || contentFixturesOnly || irisRoute))
+            timedArrivalFixtureOnly || contentFixturesOnly || customDimensionFixtureOnly || irisRoute))
         throw new GradleException('Run the maximum portal fixture independently.')
+    inputs.property('portalCustomDimensionFixtureOnly', customDimensionFixtureOnly)
     inputs.property('portalNestedFixtureOnly', nestedFixtureOnly)
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalTurnbackFixtureOnly', turnbackFixtureOnly)
@@ -227,13 +229,14 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalContentFixturesOnly', contentFixturesOnly)
     if (contentFixturesOnly && (endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly
             || arrivalReplayIsolation || weatherFixtureOnly || !!irisRoute || netherPropsFixtureOnly
-            || turnbackFixtureOnly || timedArrivalFixtureOnly))
+            || turnbackFixtureOnly || timedArrivalFixtureOnly || customDimensionFixtureOnly))
         throw new GradleException('Run the content fixtures independently.')
     if (netherPropsFixtureOnly && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute))
         throw new GradleException('Run the Nether aperture prop fixture independently.')
-    if ((endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly) &&
+    if ((endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly) &&
             [endFixtureOnly, nativeFallbackFixtureOnly, nestedFixtureOnly, arrivalReplayIsolation,
-                    weatherFixtureOnly, !!irisRoute, netherPropsFixtureOnly, turnbackFixtureOnly, timedArrivalFixtureOnly].count(true) > 1)
+                    weatherFixtureOnly, !!irisRoute, netherPropsFixtureOnly, turnbackFixtureOnly,
+                    timedArrivalFixtureOnly, customDimensionFixtureOnly].count(true) > 1)
         throw new GradleException('Run the focused End, native fallback and nested fixtures independently.')
     if (contentFixturesOnly) {
         def routes = ['NetherAperturePropsTest', 'DestinationAtmosphereTest', 'TransparentTerrainTest',
@@ -246,8 +249,9 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly
-            || maximumPortalFixtureOnly) {
+            || maximumPortalFixtureOnly || customDimensionFixtureOnly) {
         def route = maximumPortalFixtureOnly ? 'MaximumPortalTest'
+                : customDimensionFixtureOnly ? 'CustomDimensionRouteTest'
                 : nativeFallbackFixtureOnly ? 'NativeVisibilityFallbackTest'
                 : nestedFixtureOnly ? 'NestedPortalTest'
                 : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
@@ -274,6 +278,8 @@ tasks.named('runClientGameTest', JavaExec) {
     }
     if (maximumPortalFixtureOnly && providers.gradleProperty('portalMaximumRotated').isPresent())
         systemProperty 'clientSidePortals.testMaximumRotated', 'true'
+    if (customDimensionFixtureOnly)
+        systemProperty 'clientSidePortals.testCustomDimension', 'true'
     if (turnbackFixtureOnly) {
         systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
         if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())

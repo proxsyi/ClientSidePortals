@@ -76,7 +76,7 @@ The optional dedicated-server fixture runs an unmodified 26.3 server on `127.0.0
 python3 docs/scripts/vanilla_loopback.py --server-jar /path/to/minecraft-server.jar --eula /path/to/eula.txt
 ```
 
-It allows only the synthetic test player, uses a disposable world under `build/`, and stops both processes on exit. The client tests real Survival transfers, persists only locally observed snapshots, and checks a return preview. No server plugin, custom portal packets, or peer sharing is used. The remote-cache code is opt-in and currently accepts only verified loopback endpoints in a dev launch; ordinary online servers retain vanilla behavior.
+It allows only the synthetic test player, uses a disposable world under `build/`, and stops both processes on exit. The client tests real Survival transfers, persists only locally observed snapshots, and checks a return preview. No server plugin, custom portal packets, or peer sharing is used. The remote-cache code is opt-in and currently accepts only verified loopback endpoints in a dev launch; ordinary online servers retain vanilla behavior. For a delayed run, add `--one-way-delay-ms 150 --offline` to the same command. This inserts roughly 300 ms round trip on a loopback-only TCP relay without changing bytes or server code; it does not cover authentication, Internet jitter/loss, proxies, or production online server cache support.
 
 Use `-PportalMediaDir=run/showcase` with the isolated client gametest to record actual PNG frames for short clips. The capture is off by default and must never be pointed at a personal save. The optional pixel effect now shares the preview submission; `/cspmesh stats` distinguishes CPU figures with and without it.
 
@@ -116,7 +116,9 @@ opaque wall without drawing, then draws only after removal.
 
 Use `./gradlew --console=plain runClientGameTest -PportalBetaFixtureOnly` to run the focused unequal-frame and projectile test. Omit that flag for the full regression. The beta fixture makes a real Survival round trip between differently sized portals. Both masks keep their local dimensions; the far obsidian cut face and violet dust are drawn without moving any blocks.
 
-The local projectile cue works from the common Minecraft projectile type, not an entity allowlist. Use an entity's own item sprite or a matching item atlas entry when available; otherwise draw a neutral purple trace. This is an aperture-clipped, brief visual prediction, not an exact native model for every projectile or proof that one arrived. It creates no entity, collision, damage, or network traffic. The fixture covers normal item sprites, an observed Wither skull without an item sprite, and rejection of obstructed and out-of-aperture predictions.
+The local projectile cue works from the common Minecraft projectile type, not an entity allowlist. It submits a renderer-owned visual state to the detached aperture; unsupported render paths are omitted rather than turned into new entities. This is an aperture-clipped, brief visual prediction, not proof that a projectile arrived or an exact native model for every projectile. It creates no entity, collision, damage, or network traffic. The fixture covers an arrow model, thrown items, a Wither skull custom render path, and rejection of obstructed and out-of-aperture predictions.
+
+Stock 26.3 owns real projectile transfers. A headless vanilla loopback check found the same exact UUID for an arrow and a snowball near the Nether exit after each left the source. The source client only receives the normal removal notification when tracking stops: it has IDs, not a cause, destination, hit, or new coordinates. Never interpret that packet as confirmation or simulate effects in the unseen level. When a player enters the destination and the server actually tracks the projectile there, native rendering and impacts take over.
 
 ### Manual preview quality checks
 

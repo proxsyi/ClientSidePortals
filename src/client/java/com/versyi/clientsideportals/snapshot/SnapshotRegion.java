@@ -192,6 +192,7 @@ final class SnapshotRegion {
     private static SnapshotRegion readTerrain(CompoundTag root, PortalOpening destination, String dimension,
                                               BlockPos anchor, Codec<PalettedContainer<BlockState>> codec)
             throws IOException {
+        requireCustomVisuals(root, dimension);
         int min = requireInt(root, "minSectionY");
         int max = requireInt(root, "maxSectionY");
         if (min < -MAX_VERTICAL_SECTIONS || max > MAX_VERTICAL_SECTIONS
@@ -250,6 +251,42 @@ final class SnapshotRegion {
                 SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension, skyLight), skyLight, cardinal,
                 SnapshotWeather.read(root.getCompoundOrEmpty("weather"), dimension, anchor,
                         min * 16, max * 16, columns));
+    }
+
+    private static boolean knownStockDimension(String dimension) {
+        return switch (dimension) {
+            case "minecraft:overworld", "minecraft:the_nether", "minecraft:the_end" -> true;
+            default -> false;
+        };
+    }
+
+    // Stock snapshots may predate these fields because their defaults are known.
+    // No such default is authoritative for an arbitrary registered dimension.
+    private static void requireCustomVisuals(CompoundTag root, String dimension) throws IOException {
+        if (knownStockDimension(dimension)) return;
+        var atmosphere = root.getCompoundOrEmpty("atmosphere");
+        var light = root.getCompoundOrEmpty("lighting");
+        var sky = atmosphere.getStringOr("skybox", "");
+        var cardinal = root.getStringOr("cardinalLight", "");
+        if (root.getBoolean("skyLight").isEmpty()
+                || java.util.Arrays.stream(Skybox.values()).noneMatch(v -> v.getSerializedName().equals(sky))
+                || java.util.Arrays.stream(CardinalLighting.Type.values()).noneMatch(v -> v.getSerializedName().equals(cardinal))
+                || !finiteFields(atmosphere, "skyR", "skyG", "skyB", "fogR", "fogG", "fogB", "fogStart", "fogEnd")
+                || !finiteFields(light, "skyFactor")
+                || !finiteFields(light.getCompoundOrEmpty("blockTint"), "r", "g", "b")
+                || !finiteFields(light.getCompoundOrEmpty("skyColor"), "r", "g", "b")
+                || !finiteFields(light.getCompoundOrEmpty("ambient"), "r", "g", "b")) {
+            throw new IOException("Custom destination lacks captured visual attributes");
+        }
+        if (Skybox.OVERWORLD.getSerializedName().equals(sky)
+                && SnapshotCelestials.read(atmosphere.getCompoundOrEmpty("celestials")) == null) {
+            throw new IOException("Custom destination lacks captured celestial attributes");
+        }
+    }
+
+    private static boolean finiteFields(CompoundTag tag, String... fields) {
+        for (var field : fields) if (!Float.isFinite(tag.getFloatOr(field, Float.NaN))) return false;
+        return true;
     }
 
     SnapshotWeather weather() { return weather; }
