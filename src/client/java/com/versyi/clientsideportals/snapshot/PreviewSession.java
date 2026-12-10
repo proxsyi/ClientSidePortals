@@ -312,6 +312,12 @@ final class PreviewSession {
                 ? current : null;
     }
 
+    static boolean hasRenderedConfirmedReturn(SnapshotRegion region) {
+        var session = active;
+        return session != null && session.confirmedReturn && session.snapshotForDisplay == region
+                && session.lastCompleteView != null;
+    }
+
     static boolean keepsNearbyReturn(Minecraft client, ClientLevel level) {
         var session = active;
         return session != null && session.confirmedReturn && session.level == level && client.player != null
@@ -529,6 +535,7 @@ final class PreviewSession {
     static long worldFrameCount() { return worldFrames; }
 
     private static void draw(LevelRenderContext context) {
+        NetherSnapshots.noteRenderFrame();
         if (!NativeScreenPlanes.available()) return;
         worldFrames++;
         Active session = active;

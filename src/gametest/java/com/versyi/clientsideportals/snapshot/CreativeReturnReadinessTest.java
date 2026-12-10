@@ -98,6 +98,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 context.waitFor(c -> c.player != null && loadedFixtureColumns(c) >= 260, 360);
             }
             long entered = context.computeOnClient(client -> NetherSnapshots.usedEntrySnapshots());
+            long afterRevealWrites = Boolean.getBoolean("clientSidePortals.testDeferredPortalWrite")
+                    ? context.computeOnClient(c -> NetherSnapshots.deferredWritesAfterReveal()) : 0;
             server.runCommand("tp @a 39.5 81 4.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
                     && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null
@@ -110,6 +112,15 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 int captured = context.computeOnClient(c -> NetherSnapshots.lastEntrySnapshotColumns());
                 if (captured < 260)
                     throw new AssertionError("Entry snapshot only captured " + captured + " columns at QA distance");
+                if (Boolean.getBoolean("clientSidePortals.testDeferredPortalWrite")) {
+                    var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
+                    var persisted = NetherSnapshots.fileFor(cache, NETHER_OPENING);
+                    context.waitFor(client -> Files.isRegularFile(persisted), 70);
+                    if (context.computeOnClient(c -> NetherSnapshots.deferredWritesAfterReveal()) != afterRevealWrites + 1)
+                        throw new AssertionError("The cache did not commit by the visible and quiet gate");
+                    LoggerFactory.getLogger("client_side_portals_test")
+                            .info("Deferred Nether snapshot verified on disk after immediate return view");
+                }
                 verifyResidency(context, server);
                 return;
             }

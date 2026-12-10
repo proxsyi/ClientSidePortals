@@ -45,7 +45,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -53,19 +55,25 @@ import java.util.concurrent.TimeUnit;
 public final class NetherSnapshots {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
     private static final int MAX_VISUAL_RECORDS = 2_048;
-    // A slow disk write must not suppress capture of a following crossing. Keep
-    // this queue bounded; superseded persistence never removes an existing file.
-    private static final ExecutorService DISK = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(2), task -> {
-                Thread thread = new Thread(task, "Client Side Portals cache");
-                thread.setDaemon(true);
-                return thread;
-            }, new ThreadPoolExecutor.DiscardOldestPolicy());
+    // Small captures showed no reliable gain from delaying cache work. The denser
+    // measured case had over two thousand sections and competed with visible preparation.
+    private static final int LARGE_WRITE_SECTIONS = 2_000;
+    private static final DeferredSnapshotWrites<CacheKey, CacheWrite> WRITES = new DeferredSnapshotWrites<>(2);
+    private static final ExecutorService DISK = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "Client Side Portals cache");
+        thread.setDaemon(true);
+        return thread;
+    });
+    // At most one submitted job; all waiting work is bounded and coalesced by file on the client thread.
+    private static volatile boolean writing;
     private static Pending pending;
     private static ApproachLight approach;
     private static PortalEntry entry;
     private static long usedEntrySnapshots;
     private static int lastEntrySnapshotColumns;
+    private static long deferredWritesAfterReveal;
+
+    static long deferredWritesAfterReveal() { return deferredWritesAfterReveal; }
 
     static int lastEntrySnapshotColumns() { return lastEntrySnapshotColumns; }
 
@@ -316,6 +324,7 @@ public final class NetherSnapshots {
             LOGGER.debug("Skipped speculative approach lighting", failure);
         }
         tryPublishArrival(minecraft, true);
+        dispatchReadyWrite();
     }
 
     /** The position packet can bind a prepared exit without waiting for the next tick. */
@@ -340,16 +349,48 @@ public final class NetherSnapshots {
         PortalOpening viewer = target.get();
         AutomaticPreviews.publishCapture(current.scope, current.next, viewer, current.prepared);
         Path directory = current.scope.directory();
+        boolean defer = current.capture.sections().size() >= LARGE_WRITE_SECTIONS
+                || Boolean.getBoolean("clientSidePortals.testDeferredPortalWrite")
+                && Boolean.getBoolean("clientSidePortals.testPortalResidency");
+        CompletableFuture<SnapshotRegion> returnRegion = defer
+                ? current.prepared.handle((prepared, failure) -> prepared == null ? null : prepared.region())
+                : CompletableFuture.completedFuture(null);
+        WRITES.offer(new CacheKey(directory, viewer), new CacheWrite(directory, current.origin, viewer,
+                current.capture, returnRegion), defer, System.nanoTime());
+        dispatchReadyWrite();
+    }
+
+    static void noteRenderFrame() {
+        if (!WRITES.isEmpty()) WRITES.frame(System.nanoTime());
+    }
+
+    private static void dispatchReadyWrite() {
+        if (writing || WRITES.isEmpty()) return;
+        var dispatch = WRITES.poll(System.nanoTime(), entry -> {
+            var region = entry.returnRegion().getNow(null);
+            return region != null && PreviewSession.hasRenderedConfirmedReturn(region);
+        });
+        if (dispatch == null) return;
+        if (dispatch.release() == DeferredSnapshotWrites.Release.QUIET_AFTER_REVEAL) deferredWritesAfterReveal++;
+        var next = dispatch.value();
+        writing = true;
         DISK.execute(() -> {
             try {
-                Path saved = write(directory, current.origin, viewer, current.capture);
+                Path saved = write(next.directory(), next.source(), next.viewer(), next.capture());
                 LOGGER.info("Stored confirmed Nether crossing snapshot {} ({} -> {})",
-                        saved.getFileName(), current.origin.dimension(), target.get().dimension());
+                        saved.getFileName(), next.source().dimension(), next.viewer().dimension());
             } catch (IOException | RuntimeException ex) {
-                LOGGER.warn("Could not write the portal snapshot; keeping vanilla portal rendering", ex);
+                LOGGER.warn("Could not write the portal snapshot; keeping the previous usable cache", ex);
+            } finally {
+                writing = false;
             }
         });
     }
+
+    private record CacheKey(Path directory, PortalOpening viewer) {}
+
+    private record CacheWrite(Path directory, PortalOpening source, PortalOpening viewer, Capture capture,
+                              CompletableFuture<SnapshotRegion> returnRegion) {}
 
     public static boolean isNetherPair(ClientLevel old, ClientLevel next) {
         if (old == null || next == null) return false;
