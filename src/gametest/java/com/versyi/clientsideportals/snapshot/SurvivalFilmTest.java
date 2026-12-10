@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.DetachedPortalRenderer;
+import com.versyi.clientsideportals.render.PortalDrawRequest;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -77,8 +79,8 @@ public final class SurvivalFilmTest implements FabricClientGameTest {
                     preview.target().getDepthTexture(), RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
             encoder.clearColorAndDepthTextures(host.target().getColorTexture(), new Vector4f(0.17f, 0.24f, 0.63f, 1),
                     host.target().getDepthTexture(), block ? 1.0 : RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
-            PortalComposite.drawTiles(encoder, preview.target(), host.target(), new Matrix4f(),
-                    APERTURE, 0, client, opacity, 2, 3);
+            DetachedPortalRenderer.compose(encoder, PortalDrawRequest.screen(preview.target(), host.target(),
+                    new Matrix4f(), APERTURE, 0, DetachedPortalRenderer.film(client, opacity, 2, 3)));
             encoder.submit();
             Screenshot.takeScreenshot(host.target(), image -> {
                 try (image) {

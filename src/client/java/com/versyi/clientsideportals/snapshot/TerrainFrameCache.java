@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.PortalRasterWindow;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 
