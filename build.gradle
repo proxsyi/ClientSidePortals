@@ -216,6 +216,7 @@ def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixt
 def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFixture').isPresent()
 if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
     throw new GradleException('Select the nested handoff fixture before choosing its End route.')
+def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent()
 def pipMixedFixtureOnly = providers.gradleProperty('portalPipMixedFixtureOnly').isPresent()
 def pipVerticalFixtureOnly = providers.gradleProperty('portalPipVerticalFixtureOnly').isPresent()
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
@@ -225,9 +226,10 @@ def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipVerticalFixtureOnly', pipVerticalFixtureOnly)
     inputs.property('portalPipMixedFixtureOnly', pipMixedFixtureOnly)
-    if (pipMixedFixtureOnly && pipVerticalFixtureOnly)
+    inputs.property('portalPipBranchFixtureOnly', pipBranchFixtureOnly)
+    if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly].count { it } > 1)
         throw new GradleException('Choose one PIP fixture.')
-    if ((pipVerticalFixtureOnly || pipMixedFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
+    if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
             || timedArrivalFixtureOnly || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly
             || endFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
             || contentFixturesOnly || irisRoute || providers.gradleProperty('portalVanillaPort').isPresent()))
@@ -277,8 +279,9 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
-            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly) {
-        def route = pipMixedFixtureOnly ? 'PipMixedTest'
+            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly) {
+        def route = pipBranchFixtureOnly ? 'PipBranchTest'
+                : pipMixedFixtureOnly ? 'PipMixedTest'
                 : pipVerticalFixtureOnly ? 'PipVerticalTest'
                 : maximumPortalFixtureOnly ? 'MaximumPortalTest'
                 : customDimensionFixtureOnly ? 'CustomDimensionRouteTest'
@@ -305,6 +308,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipVertical', 'true'
     if (pipMixedFixtureOnly)
         systemProperty 'clientSidePortals.testPipMixed', 'true'
+    if (pipBranchFixtureOnly)
+        systemProperty 'clientSidePortals.testPipBranches', 'true'
     if (timedArrivalFixtureOnly)
         systemProperty 'clientSidePortals.testTimedArrivalOnly', 'true'
     if (fixtureProcessors.isPresent()) {
