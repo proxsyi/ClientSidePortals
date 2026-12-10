@@ -29,9 +29,9 @@ public final class IrisScopedStageTrial {
             if (handle == 0 || window == 0) return null;
             try {
                 var capabilities = GL.getCapabilities();
-                Object device = RenderSystem.getDevice();
-                if (!capabilities.OpenGL20 || !device.getClass().getName()
-                        .equals("com.mojang.renderpearl.backend.opengl.GlDevice")) return null;
+                var device = RenderSystem.getDevice();
+                // RenderPearl exposes a frontend device; check its actual backend via the API.
+                if (!capabilities.OpenGL20 || !"OpenGL".equals(device.getDeviceInfo().backendName())) return null;
                 return new Context(Thread.currentThread(), handle, window, capabilities, device);
             } catch (IllegalStateException ignored) {
                 return null;
