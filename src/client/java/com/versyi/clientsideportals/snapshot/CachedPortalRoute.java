@@ -26,6 +26,14 @@ interface CachedPortalRoute<P> {
     Optional<P> snapshotOpening(SnapshotRegion region, BlockPos pos, Vec3 eye);
     PreparedNested prepareNested(Path directory, P opening, Codec<PalettedContainer<BlockState>> codec) throws IOException;
 
+    /** Confirm snapshot shape without imposing any one camera; no cache I/O or live world queries. */
+    default Optional<IndexedOpening<P>> indexedOpening(SnapshotRegion region, BlockPos pos) { return Optional.empty(); }
+
+    record IndexedOpening<P>(Sighting<P> sighting, List<BlockPos> tiles,
+                             java.util.function.Function<Vec3, List<List<org.joml.Vector3fc>>> quads) {
+        public IndexedOpening { tiles = List.copyOf(tiles); }
+    }
+
     record PreparedNested(PortalOpening nether, EndPortalPatch end, SnapshotRegion.EndArrival arrival,
                           SnapshotRegion region, SnapshotBlockLight light, CacheStamp stamp) {
         enum Live { UNKNOWN, EXACT, DIFFERENT }
@@ -119,6 +127,23 @@ interface CachedPortalRoute<P> {
             return PortalOpening.at(region.destinationDimension(), pos, region::blockState, true);
         }
 
+        @Override public Optional<IndexedOpening<PortalOpening>> indexedOpening(SnapshotRegion region, BlockPos pos) {
+            return snapshotOpening(region, pos, Vec3.ZERO).map(opening -> {
+                var tiles = new java.util.ArrayList<BlockPos>(opening.width() * opening.height());
+                var direction = opening.axis() == net.minecraft.core.Direction.Axis.X
+                        ? net.minecraft.core.Direction.EAST : net.minecraft.core.Direction.SOUTH;
+                for (int y = 0; y < opening.height(); y++) for (int x = 0; x < opening.width(); x++)
+                    tiles.add(opening.corner().relative(direction, x).above(y));
+                return new IndexedOpening<>(new Sighting<>(this, opening), tiles, eye -> {
+                    var center = NetherViewTransform.center(opening);
+                    double signed = opening.axis() == net.minecraft.core.Direction.Axis.X
+                            ? eye.z - center.z : eye.x - center.x;
+                    return Math.abs(signed) < 0.135 ? List.of()
+                            : List.of(PreviewSession.mask(opening, eye, Math.copySign(0.126, signed)));
+                });
+            });
+        }
+
         @Override public PreparedNested prepareNested(Path directory, PortalOpening opening,
                 Codec<PalettedContainer<BlockState>> codec) throws IOException {
             Path file = NetherSnapshots.fileFor(directory, opening);
@@ -166,6 +191,15 @@ interface CachedPortalRoute<P> {
         @Override public Optional<EndPortalPatch> snapshotOpening(SnapshotRegion region, BlockPos pos, Vec3 eye) {
             return EndPortalPatch.at(region.destinationDimension(), pos, region::blockState)
                     .filter(opening -> eye.y > EndViewTransform.center(opening).y + 0.025);
+        }
+
+        @Override public Optional<IndexedOpening<EndPortalPatch>> indexedOpening(SnapshotRegion region, BlockPos pos) {
+            return EndPortalPatch.at(region.destinationDimension(), pos, region::blockState).map(opening -> {
+                var aperture = EndViewTransform.Aperture.of(opening);
+                return new IndexedOpening<>(new Sighting<>(this, opening), opening.tiles(), eye ->
+                        eye.y <= aperture.planeY() + 0.025 ? List.of()
+                                : opening.tiles().stream().map(tile -> aperture.quad(tile, eye)).toList());
+            });
         }
 
         @Override public PreparedNested prepareNested(Path directory, EndPortalPatch opening,
