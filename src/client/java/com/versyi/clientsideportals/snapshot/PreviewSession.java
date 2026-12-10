@@ -640,7 +640,7 @@ final class PreviewSession {
                     current.snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     drawAtmosphere);
             // The held view uses destination weather and scene depth with no aperture clip.
-            // Only confirmed arrivals may opt into the actual destination render phase.
+            // Only confirmed arrivals may use the actual destination render phase.
             // Prepared and source aperture paths keep their established clock.
             var weatherTime = !validate ? PortalWeather.matchingArrivalTime(client,
                     current.snapshotForDisplay.destinationDimension()) : null;

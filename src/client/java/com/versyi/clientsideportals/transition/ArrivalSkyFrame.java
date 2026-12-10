@@ -1,6 +1,5 @@
 package com.versyi.clientsideportals.transition;
 
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.SkyRenderState;
@@ -17,13 +16,9 @@ public record ArrivalSkyFrame(Vector3fc sky, Vector4fc fog, float environmentalS
                               float renderStart, float renderEnd, float skyEnd, float cloudEnd,
                               float sun, float moon, float stars, MoonPhase moonPhase,
                               float rainBrightness, float starBrightness, Vector4fc sunrise) {
-    private static final boolean EXPERIMENT = FabricLoader.getInstance().isDevelopmentEnvironment()
-            && Boolean.getBoolean("clientSidePortals.testNativeArrivalSky")
-            && !FabricLoader.getInstance().isModLoaded("iris");
-
     static ArrivalSkyFrame matching(Minecraft client, CameraRenderState camera, SkyRenderState state) {
         var fog = camera.fogData;
-        if (!EXPERIMENT || state.skybox != Skybox.OVERWORLD || state.shouldRenderDarkDisc
+        if (!NativeArrivalAtmosphere.matches(client) || state == null || state.skybox != Skybox.OVERWORLD || state.shouldRenderDarkDisc
                 || fog == null || fog.color == null || !fog.color.isFinite()
                 || !Float.isFinite(fog.skyEnd) || fog.skyEnd <= 0 || state.skyColor == null
                 || state.sunriseAndSunsetColor == null || state.moonPhase == null

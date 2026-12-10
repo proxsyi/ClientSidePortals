@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.render.PortalRasterWindow;
+import com.versyi.clientsideportals.transition.NativeArrivalAtmosphere;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -63,14 +64,10 @@ final class PortalWeather {
         return renderedPasses;
     }
 
-    private static final boolean MATCH_ARRIVAL_CLOCK = net.fabricmc.loader.api.FabricLoader.getInstance()
-            .isDevelopmentEnvironment() && Boolean.getBoolean("clientSidePortals.testNativeArrivalWeatherTime")
-            && !net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris");
-
     record Timing(long gameTick, float partial) {}
 
     static Timing matchingArrivalTime(Minecraft client, String destination) {
-        if (!MATCH_ARRIVAL_CLOCK || client.level == null
+        if (!NativeArrivalAtmosphere.matches(client)
                 || !client.level.dimension().identifier().toString().equals(destination)) return null;
         // 26.3 GameRenderer.extract passes this partial to LevelExtractor,
         // and WeatherEffectRenderer seeds its native columns using that frame's

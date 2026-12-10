@@ -376,6 +376,7 @@ public final class SnapshotCheck {
         PipRetainFilesCheck.verify();
         com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
         com.versyi.clientsideportals.compat.iris.IrisOptionalAdapterCheck.verify();
+        com.versyi.clientsideportals.transition.NativeArrivalAtmosphereCheck.verify();
         checkMaximumOpening();
         checkVisualText();
         checkChestPosePayload();
