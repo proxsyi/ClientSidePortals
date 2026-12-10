@@ -17,7 +17,6 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +33,12 @@ public final class EndRouteTest implements FabricClientGameTest {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         int oldDistance = context.computeOnClient(client -> client.options.renderDistance().get());
-        context.runOnClient(client -> client.options.renderDistance().set(8));
+        boolean oldBob = context.computeOnClient(client -> client.options.bobView().get());
+        context.runOnClient(client -> {
+            client.options.renderDistance().set(8);
+            client.options.bobView().set(false);
+            client.gui.hud.toggle();
+        });
         try (var game = context.worldBuilder().create()) {
             // Require a playable local scene rather than every Sodium section
             // in the advertised eight-chunk startup radius.
@@ -61,13 +65,24 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("fill 3 80 3 5 80 5 minecraft:end_portal");
             context.waitFor(client -> client.level != null && client.level.getBlockState(new BlockPos(4, 80, 4))
                     .is(Blocks.END_PORTAL), 300);
+            server.runCommand("execute in minecraft:the_end run forceload add 96 -16 111 15");
+            context.waitTicks(28);
+            server.runCommand("execute in minecraft:the_end run fill 97 49 -4 100 57 4 minecraft:air");
+            server.runCommand("execute in minecraft:the_end run fill 96 48 -4 96 53 4 minecraft:red_concrete");
+            server.runCommand("execute in minecraft:the_end run fill 96 51 -4 96 53 4 minecraft:lime_concrete");
+            server.runCommand("execute in minecraft:the_end run fill 96 48 -4 96 53 -1 minecraft:blue_concrete");
+            server.runCommand("fill 6 80 12 10 86 12 minecraft:cyan_concrete");
             long initialCaptures = EndSnapshotCapture.completedCount();
             var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(4, 80, 4)).orElseThrow());
-            server.runCommand("tp @a 4.5 80 4.5 0 0");
+            server.runCommand("tp @a 4.5 80 4.5 0 -20");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
             context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
             var endRoute = assertRoute(dir, entrance, "minecraft:the_end", 9);
             assertArrivalAim(entrance, endRoute);
+            if (endRoute.facingRule() == null || endRoute.facingRule().yawOffset() != null
+                    || !Float.valueOf(0f).equals(endRoute.facingRule().pitchOffset())
+                    || endRoute.yaw() != 90 || endRoute.pitch() != -20)
+                throw new AssertionError("Observed End entrance did not carry native yaw/pitch policy: " + endRoute);
             // A real downward arrival must remain downward; correcting the
             // source-side peek is not license to substitute a horizon camera.
             assertArrivalAim(entrance, new SnapshotRegion.EndArrival(
@@ -115,6 +130,9 @@ public final class EndRouteTest implements FabricClientGameTest {
             context.waitFor(client -> EndSnapshotCapture.completedCount() > previous, 400);
             var returnRoute = assertRoute(dir, exit, "minecraft:overworld", 8);
             assertArrivalAim(exit, returnRoute);
+            if (returnRoute.facingRule() == null || returnRoute.facingRule().yawOffset() != null
+                    || returnRoute.facingRule().pitchOffset() != null)
+                throw new AssertionError("Observed End exit did not carry an absolute spawn orientation");
             if (returnRoute.position().distanceToSqr(7.5, 80.0, 7.5) > 16) {
                 throw new AssertionError("End return did not record the new player spawn: " + returnRoute.position());
             }
@@ -151,6 +169,18 @@ public final class EndRouteTest implements FabricClientGameTest {
                 PortalShowcaseCapture.clip(context, "end-iris-preview-observation", 12, 1);
             }
             if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+            requireCenterMarker(context, server, "", 4.5, 80.76, 4.5, 82, 15, 0, 0);
+            requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, 0, 2);
+            requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, -55, 2);
+            PortalShowcaseCapture.still(context, "end-entrance-fixed-offcenter-landmark");
+            var predictedEnd = endRoute.facing(180, 15, false);
+            server.runCommand("tp @a 4.5 80 4.5 180 15");
+            compareLiveLanding(context, Level.END, endRoute, predictedEnd, 0);
+            PortalShowcaseCapture.still(context, "end-entrance-real-current-pitch");
+            server.runCommand("execute in minecraft:overworld run tp @a 4.5 89 4.5 0 90");
+            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
+                    && client.gui.screen() == null, 240);
             long beforeBreak = context.computeOnClient(client -> PreviewSession.endFrameCount());
             server.runCommand("fill 3 80 3 5 80 5 minecraft:air");
             context.waitFor(client -> !PreviewSession.isActiveFor(client.level, entrance), 100);
@@ -220,26 +250,93 @@ public final class EndRouteTest implements FabricClientGameTest {
             if (EndSnapshotCapture.completedCount() != routeCount)
                 throw new AssertionError("Viewing an End portal altered its observed landing");
             PortalShowcaseCapture.still(context, "end-return-oblique-complete");
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+            // The eight tiles have a central bedrock hole. An actual tile near its center
+            // still shows the center landmark at the observed absolute spawn facing.
+            requireCenterMarker(context, server, "execute in minecraft:the_end run ",
+                    103.1, 90.76, 1.8, 92, 50, 0, 1);
+            var predictedReturn = returnRoute.facing(115, 42, false);
+            server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5 115 42");
+            compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
+            PortalShowcaseCapture.still(context, "end-return-real-absolute-spawn");
         } finally {
-            context.runOnClient(client -> client.options.renderDistance().set(oldDistance));
+            context.runOnClient(client -> {
+                client.options.renderDistance().set(oldDistance);
+                client.options.bobView().set(oldBob);
+                client.gui.hud.toggle();
+            });
         }
     }
 
+    private static void requireCenterMarker(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, String prefix,
+            double x, double plane, double z, double y, float pitch, float bearing, int channel) {
+        double angle = Math.toRadians(bearing);
+        double r = (y + 1.62 - plane) / Math.tan(Math.toRadians(pitch));
+        double playerX = x + Math.sin(angle) * r, playerZ = z + Math.cos(angle) * r;
+        float yaw = 180 - bearing;
+        long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+        server.runCommand(prefix + "tp @a " + playerX + " " + y + " " + playerZ + " " + yaw + " " + pitch);
+        context.waitFor(client -> Math.abs(client.player.getX() - playerX) < 0.01
+                && Math.abs(client.player.getZ() - playerZ) < 0.01
+                && Math.abs(client.player.getXRot() - pitch) < 0.01, 120);
+        context.waitFor(client -> PreviewSession.endFrameCount() > frames + 3
+                && PreviewSession.remainingEndCoverage() == 0, 460);
+        context.waitTicks(5);
+        PortalShowcaseCapture.still(context, "aim-check-" + channel + "-" + (int) bearing);
+        PortalShowcaseCapture.still(context, "aim-check-target-" + channel + "-" + (int) bearing,
+                client -> PreviewSession.activeTarget().target());
+        assertMarker(sampleCenter(context), channel, "fixed physical aperture texel at " + x + "," + z + " bearing " + bearing);
+    }
+
+    private static void compareLiveLanding(ClientGameTestContext context, net.minecraft.resources.ResourceKey<Level> dim,
+            SnapshotRegion.EndArrival known, TextCameraAngles predicted, int channel) {
+        context.waitFor(client -> client.gui.screen() instanceof WinScreen
+                || client.level.dimension().equals(dim), 360);
+        context.runOnClient(client -> {
+            if (client.gui.screen() instanceof WinScreen credits) credits.onClose();
+        });
+        context.waitFor(client -> client.level.dimension().equals(dim)
+                && client.gui.screen() == null && client.level.hasChunk(
+                        client.player.chunkPosition().x(), client.player.chunkPosition().z()), 360);
+        var live = context.computeOnClient(client -> new TextCameraAngles(client.player.getYRot(), client.player.getXRot()));
+        var livePos = context.computeOnClient(client -> client.player.position());
+        if (Math.abs(net.minecraft.util.Mth.wrapDegrees(predicted.yaw() - live.yaw())) > 0.01
+                || Math.abs(predicted.pitch() - live.pitch()) > 0.01 || livePos.distanceToSqr(known.position()) > 0.03)
+            throw new AssertionError("Preview did not predict first playable vanilla view: expected " + predicted
+                    + " at " + known.position() + ", got " + live + " at " + livePos);
+        assertMarker(sampleCenter(context), channel, "first playable vanilla landing in " + dim.identifier());
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Fixed End target and first playable {} matched at yaw {}, pitch {}, position {}, marker channel {}",
+                dim.identifier(), live.yaw(), live.pitch(), livePos, channel);
+    }
+
+    private static void assertMarker(int[] pixels, int channel, String where) {
+        long matching = 0;
+        for (int pixel : pixels) {
+            // NativeImage samples are ARGB. Cyan requires both green and blue
+            // above red; lime never passes the blue test used for side landmarks.
+            int r = pixel >>> 16 & 255, g = pixel >>> 8 & 255, b = pixel & 255;
+            if (switch (channel) {
+                case 0 -> r > g + 16 && r > b + 16;
+                case 1 -> Math.min(g, b) > r + 12;
+                default -> b > r + 16 && b > g + 16;
+            }) matching++;
+        }
+        if (matching < 105) throw new AssertionError(where + ": expected marker " + channel + ", got " + matching
+                + " / " + pixels.length + " (center ARGB " + Integer.toHexString(pixels[pixels.length / 2]) + ")");
+    }
+
     private static void assertArrivalAim(EndPortalPatch portal, SnapshotRegion.EndArrival arrival) {
-        var center = EndViewTransform.center(portal);
-        var mapping = new EndViewTransform(center, arrival);
-        var arrivalLook = Vec3.directionFromRotation(arrival.pitch(), arrival.yaw());
+        var mapping = new EndViewTransform(portal, arrival);
+        var look = Vec3.directionFromRotation(arrival.pitch(), arrival.yaw());
         var eye = arrival.position().add(0, 1.62, 0);
         if (mapping.landingEye().distanceToSqr(eye) > 1.0e-12)
             throw new AssertionError("Preview substituted a synthetic landing location");
-        var forward = new Vector3f((float) arrivalLook.x, (float) arrivalLook.y, (float) arrivalLook.z);
-        for (var host : List.of(center.add(0, 3, 0), center.add(2.2, 1.6, -0.8), center.add(-2, 0.4, 1))) {
-            var through = center.subtract(host).normalize();
-            var expected = new Vector3f((float) through.x, (float) through.y, (float) through.z);
-            var actual = mapping.orientForTarget(new Matrix4f(), host).transformDirection(new Vector3f(forward));
-            if (actual.distance(expected) > 1.0e-4f)
-                throw new AssertionError("The aperture center no longer aims along the observed landing: " + actual);
-        }
+        var clip = new org.joml.Vector4f((float) look.x, (float) look.y, (float) look.z, 1)
+                .mul(mapping.view(new TextCameraAngles(arrival.yaw(), arrival.pitch()), 70, 128));
+        if (Math.abs(clip.x / clip.w) > 1e-4 || Math.abs(clip.y / clip.w) > 1e-4)
+            throw new AssertionError("The fixed preview no longer aims along its landing view: " + clip);
     }
 
     private static void assertTint(ClientGameTestContext context, SnapshotRegion saved) {
@@ -333,8 +430,8 @@ public final class EndRouteTest implements FabricClientGameTest {
                 // Exact tile identity is required for replay.
             }
             LoggerFactory.getLogger("client_side_portals_test")
-                    .info("End route saved {} exact portal tiles and native terrain from {} to {}",
-                            tileCount, viewer.dimension(), target);
+                    .info("End route saved {} exact portal tiles and native terrain from {} to {} at {} yaw {} pitch {}",
+                            tileCount, viewer.dimension(), target, arrival.position(), arrival.yaw(), arrival.pitch());
             return arrival;
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);

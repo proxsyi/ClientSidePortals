@@ -11,7 +11,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
-import org.joml.Vector3f;
+import org.joml.Vector2fc;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
 
@@ -40,7 +40,7 @@ final class NestedPortalView {
     record Candidate(CachedPortalRoute.Sighting<?> sighting, BlockPos witness) {}
     record Geometry(Matrix4f source, Matrix4f target, Vector4f exit, Vec3 eye,
                     ApertureSectionCull.Bounds bounds, List<List<Vector3fc>> quads, List<Vector3fc> points,
-                    TextCameraAngles textCamera) {}
+                    TextCameraAngles textCamera, EndViewTransform.Aperture aperture, List<List<Vector2fc>> apertureUvs) {}
     record Request(PortalCacheScope scope, CachedPortalRoute.Sighting<?> sighting, SnapshotRegion parent) {}
 
     private Request request;
@@ -173,7 +173,7 @@ final class NestedPortalView {
 
     static Geometry geometry(CachedPortalRoute.PreparedNested child, Vec3 origin, SectionPos anchor,
             Vec3 eye, Matrix4f parentClip, Vector4f parentExit, ApertureSectionCull.Bounds parentBounds,
-            TextCameraAngles parentTextCamera) {
+            TextCameraAngles parentTextCamera, float fov, float depthFar) {
         var source = new Matrix4f(parentClip).translate((float) eye.x, (float) eye.y, (float) eye.z);
         var worldEye = origin.add(eye);
         List<List<Vector3fc>> quads;
@@ -181,6 +181,8 @@ final class NestedPortalView {
         Vec3 destinationEye;
         Vector4f exit;
         TextCameraAngles textCamera;
+        EndViewTransform.Aperture aperture = null;
+        List<List<Vector2fc>> uv = List.of();
         var childOrigin = new Vec3(anchor.x() * 16.0, anchor.y() * 16.0, anchor.z() * 16.0);
         if (child.nether() != null) {
             var local = child.nether();
@@ -201,23 +203,25 @@ final class NestedPortalView {
             var opening = child.end();
             var center = EndViewTransform.center(opening);
             if (worldEye.y <= center.y + 0.025) return null;
-            var map = new EndViewTransform(center, child.arrival());
+            var map = new EndViewTransform(opening, child.arrival());
+            aperture = map.aperture();
             destinationEye = map.landingEye().subtract(childOrigin);
-            var arrivalBasis = map.sourceToArrival(worldEye);
-            target = EndViewTransform.orientForTarget(source, arrivalBasis);
-            textCamera = EndViewTransform.textCamera(arrivalBasis, parentTextCamera.yaw(), parentTextCamera.pitch());
+            textCamera = child.arrival().facing(parentTextCamera.yaw(), parentTextCamera.pitch(), false);
+            target = map.view(textCamera, fov, depthFar);
             exit = new Vector4f(0, 0, 0, 1);
             quads = new ArrayList<>(opening.tiles().size());
+            uv = new ArrayList<>(opening.tiles().size());
             for (var pos : opening.tiles()) {
-                float x = (float) (pos.getX() - worldEye.x), y = (float) (center.y - worldEye.y);
-                float z = (float) (pos.getZ() - worldEye.z);
-                quads.add(List.of(new Vector3f(x, y, z), new Vector3f(x + 1, y, z),
-                        new Vector3f(x + 1, y, z + 1), new Vector3f(x, y, z + 1)));
+                var quad = aperture.quad(pos, worldEye);
+                if (quad.stream().allMatch(p -> inside(parentExit, eye.add(p.x(), p.y(), p.z())))) {
+                    quads.add(quad);
+                    uv.add(aperture.uv(pos));
+                }
             }
         }
         // Never composite a child across a plane its parent did not render.
-        quads = quads.stream().filter(quad -> quad.stream().allMatch(p -> inside(parentExit,
-                eye.add(p.x(), p.y(), p.z())))).toList();
+        if (aperture == null) quads = quads.stream().filter(quad -> quad.stream().allMatch(
+                p -> inside(parentExit, eye.add(p.x(), p.y(), p.z())))).toList();
         if (quads.isEmpty()) return null;
         var points = quads.stream().flatMap(List::stream).toList();
         var bounds = ApertureSectionCull.fromVisibleNetherMask(source, points);
@@ -228,6 +232,7 @@ final class NestedPortalView {
                 Math.min(1, Math.min(bounds.top(), parentBounds.top())));
         if (bounds.left() >= bounds.right() || bounds.bottom() >= bounds.top()) return null;
         target.translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
-        return new Geometry(source, target, exit, destinationEye, bounds, quads, points, textCamera);
+        return new Geometry(source, target, exit, destinationEye,
+                aperture == null ? bounds : ApertureSectionCull.Bounds.FULL, quads, points, textCamera, aperture, uv);
     }
 }

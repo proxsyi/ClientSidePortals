@@ -13,7 +13,8 @@ layout(location = 0) in vec2 filmUv;
 layout(location = 0) out vec4 fragColor;
 
 void main() {
-    vec2 uv = gl_FragCoord.xy / TargetSize.xy;
+    // Smooth interpolation corrects for distance and foreshortening across the host quad.
+    vec2 uv = FilmTiles.z > 0.5 ? filmUv : gl_FragCoord.xy / TargetSize.xy;
     if (TargetSize.z > 0.0) {
         uvec2 tile = uvec2(gl_FragCoord.xy / 9.0);
         uint h = tile.x * 0x1f123bb5u + tile.y * 0x5f356495u;

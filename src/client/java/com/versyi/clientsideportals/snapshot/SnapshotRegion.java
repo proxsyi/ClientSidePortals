@@ -171,8 +171,22 @@ final class SnapshotRegion {
                 || !Float.isFinite(pitch) || Math.abs(pitch) > 90) {
             throw new IOException("Invalid End arrival pose");
         }
+        EndFacingRule rule = null;
+        if (arrival.contains("packetFacing")) {
+            var facing = arrival.getCompound("packetFacing").orElseThrow(() -> new IOException("Invalid End facing rule"));
+            Float yawOffset = optionalAngle(facing, "relativeYaw");
+            Float pitchOffset = optionalAngle(facing, "relativePitch");
+            rule = new EndFacingRule(yawOffset, pitchOffset);
+        }
         return new EndArrival(readTerrain(root, null, target, BlockPos.containing(x, y, z), codec),
-                new net.minecraft.world.phys.Vec3(x, y, z), yaw, pitch);
+                new net.minecraft.world.phys.Vec3(x, y, z), yaw, pitch, rule);
+    }
+
+    private static Float optionalAngle(CompoundTag tag, String name) throws IOException {
+        if (!tag.contains(name)) return null;
+        float value = tag.getFloatOr(name, Float.NaN);
+        if (!Float.isFinite(value) || Math.abs(value) > 360) throw new IOException("Invalid End relative rotation");
+        return value;
     }
 
     private static SnapshotRegion readTerrain(CompoundTag root, PortalOpening destination, String dimension,
@@ -260,7 +274,23 @@ final class SnapshotRegion {
         return destinationAnchor;
     }
 
-    record EndArrival(SnapshotRegion region, net.minecraft.world.phys.Vec3 position, float yaw, float pitch) {}
+    record EndFacingRule(Float yawOffset, Float pitchOffset) {}
+
+    record EndArrival(SnapshotRegion region, net.minecraft.world.phys.Vec3 position, float yaw, float pitch,
+                      EndFacingRule facingRule) {
+        EndArrival(SnapshotRegion region, net.minecraft.world.phys.Vec3 position, float yaw, float pitch) {
+            this(region, position, yaw, pitch, null);
+        }
+
+        TextCameraAngles facing(float sourceYaw, float sourcePitch, boolean legacyIntegratedEntrance) {
+            var rule = facingRule;
+            if (rule == null) return new TextCameraAngles(yaw, legacyIntegratedEntrance ? sourcePitch : pitch);
+            float targetYaw = rule.yawOffset() == null ? yaw : sourceYaw + rule.yawOffset();
+            float targetPitch = rule.pitchOffset() == null ? pitch : sourcePitch + rule.pitchOffset();
+            return new TextCameraAngles(net.minecraft.util.Mth.wrapDegrees(targetYaw),
+                    net.minecraft.util.Mth.clamp(targetPitch, -90f, 90f));
+        }
+    }
 
     Optional<BlockState> blockState(BlockPos pos) {
         int x = pos.getX() >> 4, y = pos.getY() >> 4, z = pos.getZ() >> 4;

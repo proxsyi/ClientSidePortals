@@ -60,6 +60,7 @@ abstract class ClientRespawnMixin {
         var client = Minecraft.getInstance();
         PortalTransitions.onServerPosition(client);
         NetherSnapshots.onArrivalPosition(client);
+        EndSnapshotCapture.onArrivalPosition(client, packet);
     }
 
     @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"))

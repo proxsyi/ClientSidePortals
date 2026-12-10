@@ -729,26 +729,33 @@ final class PreviewSession {
         var opening = session.endOpening;
         Vec3 eye = camera.pos;
         var map = session.endTransform;
+        var aperture = map.aperture();
         Vec3 center = map.sourceCenter();
         if (eye.y <= center.y + 0.025 || eye.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE
                 || camera.cullFrustum != null && !camera.cullFrustum.isVisible(session.endBounds)) return;
         Vec3 destinationEye = map.landingEye().subtract(sectionOrigin(session.anchor));
         var source = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
-        var arrivalBasis = map.sourceToArrival(eye);
-        var target = EndViewTransform.orientForTarget(source, arrivalBasis)
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        if (player == null) return;
+        var arrival = session.endArrival;
+        // Legacy local caches predate packet rotation flags. Stock End entrances
+        // preserve source pitch, but a remote legacy route might have custom rules.
+        boolean localLegacyEntrance = client.hasSingleplayerServer()
+                && arrival.region().destinationDimension().equals("minecraft:the_end");
+        var facing = arrival.facing(player.getYRot(), player.getXRot(), localLegacyEntrance);
+        var cameraView = map.view(facing, client.options.fov().get(), camera.depthFar);
+        var target = new Matrix4f(cameraView)
                 .translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
-        var quads = opening.tiles().stream().map(pos -> {
-            double x = pos.getX() - eye.x, z = pos.getZ() - eye.z, y = center.y - eye.y;
-            return List.of(vector(x, y, z), vector(x + 1, y, z),
-                    vector(x + 1, y, z + 1), vector(x, y, z + 1));
-        }).toList();
+        var quads = opening.tiles().stream().map(tile -> aperture.quad(tile, eye)).toList();
+        var uv = session.endTexels;
         long start = PreviewTiming.start();
         try {
             var points = quads.stream().flatMap(List::stream).toList();
             var plane = new Vector4f(0, 0, 0, 1);
             var bounds = ApertureSectionCull.fromVisibleMask(source, points);
             if (bounds == null) return;
-            var layers = session.select(target, bounds, destinationEye,
+            var layers = session.select(target, ApertureSectionCull.Bounds.FULL, destinationEye,
                     Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
             session.pumpNative();
             if (session.geometryChanged) layers = session.refreshResidentLayers();
@@ -757,17 +764,16 @@ final class PreviewSession {
             // present. A cold view waits for exact coverage; an established view
             // masks only missing sections while their full-detail meshes arrive.
             if (!session.establishedLive && (!complete || layers.isEmpty())) return;
-            session.target(host.width, host.height);
+            session.target(aperture.width(host.width, host.height), aperture.height(host.width, host.height));
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
-            session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points,
-                    EndViewTransform.textCamera(arrivalBasis, camera.yRot, camera.xRot));
+            session.terrain(client, encoder, layers, target, plane, destinationEye, cameraView, List.of(), facing);
             if (!complete) {
                 UnreadySections.draw(encoder, session.target.target(), session.anchor,
                         session.visibleMissingSections(), target, plane, session.terrainCache.rasterWindow());
                 session.terrainCache.invalidate();
             }
-            PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
+            PortalComposite.drawStableTiles(encoder, session.target.target(), host, source, quads, uv);
             long submit = PreviewTiming.start();
             encoder.submit();
             PreviewTiming.submit(submit);
@@ -938,6 +944,7 @@ final class PreviewSession {
         final PortalOpening destination;
         final EndPortalPatch endOpening;
         final SnapshotRegion.EndArrival endArrival;
+        final List<List<org.joml.Vector2fc>> endTexels;
         final EndViewTransform endTransform;
         final SectionPos anchor;
         final boolean overworldView;
@@ -1035,7 +1042,9 @@ final class PreviewSession {
             this.endOpening = endOpening;
             this.endArrival = endArrival;
             this.endTransform = endOpening == null ? null
-                    : new EndViewTransform(EndViewTransform.center(endOpening), endArrival);
+                    : new EndViewTransform(endOpening, endArrival);
+            this.endTexels = endTransform == null ? List.of()
+                    : endOpening.tiles().stream().map(endTransform.aperture()::uv).toList();
             this.anchor = SectionPos.of(destination == null ? endArrival.region().destinationAnchor() : destination.corner());
             this.overworldView = destination != null && destination.dimension().equals("minecraft:overworld");
             this.localOpeningCenter = (destination == null ? endArrival.position() : NetherViewTransform.center(destination))
@@ -1649,10 +1658,19 @@ final class PreviewSession {
         private record NestedDraw(Active scene, NestedPortalView.Geometry view, List<PreviewTarget.Layer> layers) {
             void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                       com.mojang.blaze3d.pipeline.RenderTarget parent) {
-                scene.target(parent.width, parent.height);
-                scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(), view.points(),
-                        view.textCamera());
-                PortalComposite.drawTiles(encoder, scene.target.target(), parent, view.source(), view.quads(), 0);
+                var aperture = view.aperture();
+                if (aperture == null) {
+                    scene.target(parent.width, parent.height);
+                    scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(),
+                            view.points(), view.textCamera());
+                    PortalComposite.drawTiles(encoder, scene.target.target(), parent, view.source(), view.quads(), 0);
+                } else {
+                    scene.target(aperture.width(parent.width, parent.height), aperture.height(parent.width, parent.height));
+                    scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.target(),
+                            List.of(), view.textCamera());
+                    PortalComposite.drawStableTiles(encoder, scene.target.target(), parent, view.source(),
+                            view.quads(), view.apertureUvs());
+                }
                 nestedCompositeFrames++;
             }
         }
@@ -1693,7 +1711,8 @@ final class PreviewSession {
                 }
             }
             var scene = nestedChild;
-            var geometry = NestedPortalView.geometry(nestedPrepared, origin, scene.anchor, eye, clip, plane, bounds, textCamera);
+            var geometry = NestedPortalView.geometry(nestedPrepared, origin, scene.anchor, eye, clip, plane, bounds, textCamera,
+                    client.options.fov().get(), client.options.getEffectiveRenderDistance() * 64f);
             if (geometry == null || scene.plan == null) return null;
             nestedVisibleNs = now;
             var layers = scene.select(geometry.target(), geometry.bounds(), geometry.eye(),

@@ -18,6 +18,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
+import org.joml.Vector2fc;
 import org.joml.Vector3fc;
 
 import java.util.List;
@@ -76,6 +77,20 @@ final class PortalComposite {
     static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
                           List<? extends List<? extends Vector3fc>> quads, float reveal,
                           Minecraft client, float filmOpacity, int columns, int rows) {
+        drawTiles(encoder, preview, host, clipFromLocal, quads, reveal, client, filmOpacity, columns, rows, null);
+    }
+
+    static void drawStableTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
+                          List<? extends List<? extends Vector3fc>> quads, List<List<Vector2fc>> apertureUvs) {
+        drawTiles(encoder, preview, host, clipFromLocal, quads, 0, null, 0, 1, 1, apertureUvs);
+    }
+
+    private static void drawTiles(CommandEncoder encoder, RenderTarget preview, RenderTarget host, Matrix4f clipFromLocal,
+                          List<? extends List<? extends Vector3fc>> quads, float reveal,
+                          Minecraft client, float filmOpacity, int columns, int rows, List<List<Vector2fc>> apertureUvs) {
+        if (apertureUvs != null && (apertureUvs.size() != quads.size()
+                || apertureUvs.stream().anyMatch(quad -> quad.size() != 4)))
+            throw new IllegalArgumentException("Stable portal UVs must match the aperture quads");
         if (preview == host || !host.hasDepth() || quads.isEmpty() || quads.size() > MAX_QUADS
                 || quads.stream().anyMatch(quad -> quad.size() != 4)) {
             throw new IllegalArgumentException("Compositing requires separate targets, host depth and aperture quads");
@@ -102,11 +117,14 @@ final class PortalComposite {
         GpuBufferSlice view;
         try (var mapped = heap.allocateGpuMapped(vertexCount * 5 * Float.BYTES, 16, GpuBuffer.USAGE_VERTEX)) {
             int i = 0;
-            for (var quad : quads) {
+            for (int q = 0; q < quads.size(); q++) {
+                var quad = quads.get(q);
                 for (int index : QUAD_TRIANGLES) {
                     var p = quad.get(index);
                     mapped.data().putFloat(i, p.x()).putFloat(i + 4, p.y()).putFloat(i + 8, p.z());
-                    mapped.data().putFloat(i + 12, QUAD_UV[index * 2]).putFloat(i + 16, QUAD_UV[index * 2 + 1]);
+                    var uv = apertureUvs == null ? null : apertureUvs.get(q).get(index);
+                    mapped.data().putFloat(i + 12, uv == null ? QUAD_UV[index * 2] : uv.x())
+                            .putFloat(i + 16, uv == null ? QUAD_UV[index * 2 + 1] : uv.y());
                     i += 20;
                 }
             }
@@ -117,7 +135,7 @@ final class PortalComposite {
             mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, reveal)
                     .putFloat(76, hasFilm ? filmOpacity : 0);
             mapped.data().putFloat(80, u0).putFloat(84, v0).putFloat(88, u1).putFloat(92, v1)
-                    .putFloat(96, columns).putFloat(100, rows).putFloat(104, 0).putFloat(108, 0);
+                    .putFloat(96, columns).putFloat(100, rows).putFloat(104, apertureUvs == null ? 0 : 1).putFloat(108, 0);
             view = mapped.slice();
         }
         var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);

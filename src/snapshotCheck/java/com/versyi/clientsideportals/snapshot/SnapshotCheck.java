@@ -176,15 +176,20 @@ public final class SnapshotCheck {
         require(Math.abs(vertical.yaw() + 73) < 0.02 && vertical.pitch() == 90,
                 "vertical portal view keeps the camera yaw from its right vector");
         var center = net.minecraft.world.phys.Vec3.ZERO;
-        var observed = new SnapshotRegion.EndArrival(null, center, -73f, 64.5f);
-        var end = new EndViewTransform(center, observed);
-        var hostEye = center.add(3, 4, -2);
-        var centerAim = TextCameraAngles.fromBasis(center.subtract(hostEye),
-                net.minecraft.world.phys.Vec3.directionFromRotation(0, 90));
-        var endText = EndViewTransform.textCamera(end.sourceToArrival(hostEye), centerAim.yaw(), centerAim.pitch());
-        require(Math.abs(endText.yaw() - observed.yaw()) < 0.02
-                && Math.abs(endText.pitch() - observed.pitch()) < 0.02,
-                "End text follows the observed landing direction through an off-axis opening");
+        var arrival = new SnapshotRegion.EndArrival(null, center, 90f, 64.5f,
+                new SnapshotRegion.EndFacingRule(null, 0f));
+        var end = new EndViewTransform(new EndPortalPatch("minecraft:overworld", java.util.List.of(BlockPos.ZERO)), arrival);
+        var facing = arrival.facing(-73f, 15f, false);
+        var ray = net.minecraft.world.phys.Vec3.directionFromRotation(15f, 90f);
+        var clip = new org.joml.Vector4f((float) ray.x, (float) ray.y, (float) ray.z, 1)
+                .mul(end.view(facing, 70f, 160));
+        require(facing.yaw() == 90f && facing.pitch() == 15f
+                && Math.abs(clip.x / clip.w) < 1.0e-4 && Math.abs(clip.y / clip.w) < 1.0e-4,
+                "End camera centers fixed destination yaw and current native relative pitch");
+        var absolute = new SnapshotRegion.EndArrival(null, center, 90f, 64.5f,
+                new SnapshotRegion.EndFacingRule(null, null));
+        require(absolute.facing(-73f, 15f, false).pitch() == 64.5f,
+                "absolute End destinations ignore source angle");
     }
 
     public static void main(String[] args) throws Exception {

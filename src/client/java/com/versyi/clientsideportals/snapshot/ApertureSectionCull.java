@@ -166,6 +166,6 @@ final class ApertureSectionCull {
             return new Bounds(left - extra, bottom - extra, right + extra, top + extra);
         }
 
-        private static final Bounds FULL = new Bounds(-1.2f, -1.2f, 1.2f, 1.2f);
+        static final Bounds FULL = new Bounds(-1.2f, -1.2f, 1.2f, 1.2f);
     }
 }

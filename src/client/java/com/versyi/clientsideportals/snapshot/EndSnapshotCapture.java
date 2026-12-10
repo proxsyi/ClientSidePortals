@@ -9,6 +9,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.world.entity.Relative;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -55,6 +57,26 @@ public final class EndSnapshotCapture {
         var patch = EndPortalPatch.touching(client.level, client.player.getBoundingBox());
         if (patch.isEmpty()) return;
         pending = new Pending(scope, target, patch.get());
+    }
+
+    // The first native move packet identifies transfer facing. Waiting for chunks to
+    // settle can otherwise record mouse movement rather than the server's landing.
+    public static void onArrivalPosition(Minecraft client, ClientboundPlayerPositionPacket packet) {
+        Pending state = pending;
+        var player = client.player;
+        if (state == null || state.position != null || client.level != state.target || player == null
+                || !state.scope.equals(PortalCacheScope.current(client))) return;
+        var flags = packet.relatives();
+        var change = packet.change();
+        float yaw = player.getYRot(), pitch = player.getXRot();
+        if (!Float.isFinite(yaw) || !Float.isFinite(pitch)) return;
+        Float yawOffset = flags.contains(Relative.Y_ROT) ? change.yRot() : null;
+        Float pitchOffset = flags.contains(Relative.X_ROT) ? change.xRot() : null;
+        if (yawOffset != null && !Float.isFinite(yawOffset) || pitchOffset != null && !Float.isFinite(pitchOffset)) return;
+        state.facingRule = new SnapshotRegion.EndFacingRule(yawOffset, pitchOffset);
+        state.position = player.position();
+        state.yaw = yaw;
+        state.pitch = pitch;
     }
 
     private static void tick(Minecraft client) {
@@ -115,6 +137,12 @@ public final class EndSnapshotCapture {
         arrival.putDouble("z", state.position.z);
         arrival.putFloat("yaw", state.yaw);
         arrival.putFloat("pitch", state.pitch);
+        if (state.facingRule != null) {
+            CompoundTag facing = new CompoundTag();
+            if (state.facingRule.yawOffset() != null) facing.putFloat("relativeYaw", state.facingRule.yawOffset());
+            if (state.facingRule.pitchOffset() != null) facing.putFloat("relativePitch", state.facingRule.pitchOffset());
+            arrival.put("packetFacing", facing);
+        }
         root.put("arrival", arrival);
         Path stage = Files.createTempFile(dir, "end-snapshot-", ".tmp");
         try {
@@ -145,6 +173,7 @@ public final class EndSnapshotCapture {
         Vec3 position;
         float yaw;
         float pitch;
+        SnapshotRegion.EndFacingRule facingRule;
 
         Pending(PortalCacheScope scope, ClientLevel target, EndPortalPatch patch) {
             this.scope = scope;
