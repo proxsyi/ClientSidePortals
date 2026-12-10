@@ -22,6 +22,33 @@ public final class PortalCrop {
 
     public record Uv(double u, double v) {}
 
+    /**
+     * Exact 1:1 reference texel lattice in OpenGL's bottom-origin framebuffer coordinates.
+     * Every crop retains the reference raster's density, including previously reduced deep views.
+     */
+    public record ScreenTexels(Extent parentReference, int parentX, int parentY,
+                               Extent sourceReference, int sourceX, int sourceY) {
+        public int sourceX(int localX) { return nearest(localX + parentX, parentReference.width, sourceReference.width) - sourceX; }
+        public int sourceY(int localY) { return nearest(localY + parentY, parentReference.height, sourceReference.height) - sourceY; }
+        private static int nearest(int position, int output, int input) {
+            return (int) (((2L * position + 1) * input) / (2L * output));
+        }
+    }
+
+    public static ScreenTexels screenTexels(Extent parentRaster, Plan parent, Extent sourceRaster, Plan source) {
+        var p = parent == null ? new Rect(0, 0, parentRaster) : parent.source;
+        var pr = parent == null ? parentRaster : parent.reference;
+        var s = source == null ? new Rect(0, 0, sourceRaster) : source.source;
+        var sr = source == null ? sourceRaster : source.reference;
+        if (!parentRaster.equals(p.extent) || !sourceRaster.equals(s.extent))
+            throw new IllegalArgumentException("Exact matching requires native reference density after crop");
+        // The bounded shader multiplies dimensions in a signed int (2 * N²).
+        if (Math.max(Math.max(pr.width, pr.height), Math.max(sr.width, sr.height)) > 16384)
+            throw new IllegalArgumentException("Reference texture exceeds the exact GPU integer range");
+        return new ScreenTexels(pr, p.x, pr.height - p.y - p.extent.height,
+                sr, s.x, sr.height - s.y - s.extent.height);
+    }
+
     /** Local host framebuffer fragment coordinate -> cropped child UV, in backend bottom origin. */
     public record ScreenSampling(double scaleX, double scaleY, double offsetX, double offsetY) {
         public Uv at(double x, double y) { return new Uv(x * scaleX + offsetX, y * scaleY + offsetY); }

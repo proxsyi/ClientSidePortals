@@ -9,7 +9,8 @@ layout(std140) uniform ApertureView {
     vec4 TargetSize;
     vec4 FilmRegion;
     vec4 FilmTiles;
-    vec4 CropToSource;
+    ivec4 ParentReference;
+    ivec4 SourceReference;
 };
 
 void main() {

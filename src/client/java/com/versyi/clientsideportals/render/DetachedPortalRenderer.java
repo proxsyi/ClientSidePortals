@@ -104,15 +104,17 @@ public final class DetachedPortalRenderer {
             geometry.writeVertices(mapped.data());
             vertices = mapped.slice();
         }
-        try (var mapped = heap.allocateGpuMapped(sampling == null ? 112 : 128, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
+        try (var mapped = heap.allocateGpuMapped(sampling == null ? 112 : 144, RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment(), GpuBuffer.USAGE_UNIFORM)) {
             geometry.writeClip(mapped.data());
             mapped.data().putFloat(64, host.width).putFloat(68, host.height).putFloat(72, request.reveal())
                     .putFloat(76, film.atlas() == null ? 0 : film.opacity());
             mapped.data().putFloat(80, film.u0()).putFloat(84, film.v0()).putFloat(88, film.u1()).putFloat(92, film.v1())
                     .putFloat(96, film.columns()).putFloat(100, film.rows()).putFloat(104, geometry.stable() ? 1 : 0).putFloat(108, 0);
             if (sampling != null)
-                mapped.data().putFloat(112, (float) sampling.scaleX()).putFloat(116, (float) sampling.scaleY())
-                        .putFloat(120, (float) sampling.offsetX()).putFloat(124, (float) sampling.offsetY());
+                mapped.data().putInt(112, sampling.parentReference().width()).putInt(116, sampling.parentReference().height())
+                        .putInt(120, sampling.parentX()).putInt(124, sampling.parentY())
+                        .putInt(128, sampling.sourceReference().width()).putInt(132, sampling.sourceReference().height())
+                        .putInt(136, sampling.sourceX()).putInt(140, sampling.sourceY());
             view = mapped.slice();
         }
         var pipeline = RenderSystem.getCompiledPipeline(sampling == null ? PIPELINE : CropPipeline.PIPELINE);

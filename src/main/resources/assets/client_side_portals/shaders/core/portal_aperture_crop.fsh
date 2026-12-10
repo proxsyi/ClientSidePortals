@@ -8,16 +8,21 @@ layout(std140) uniform ApertureView {
     vec4 TargetSize;
     vec4 FilmRegion;
     vec4 FilmTiles;
-    vec4 CropToSource;
+    ivec4 ParentReference;
+    ivec4 SourceReference;
 };
 layout(location = 0) in vec2 filmUv;
 layout(location = 0) out vec4 fragColor;
 
 void main() {
     // Smooth interpolation corrects for distance and foreshortening across the host quad.
-    vec2 uv = gl_FragCoord.xy * CropToSource.xy + CropToSource.zw;
+    // Match the original nearest full-view sample's exact texel center; a cropped
+    // parent and a pre-existing reduced-depth child carry independent reference extents.
+    ivec2 parentTexel = ivec2(gl_FragCoord.xy) + ParentReference.zw;
+    ivec2 sourceTexel = ((2 * parentTexel + ivec2(1)) * SourceReference.xy)
+        / (2 * ParentReference.xy) - SourceReference.zw;
     // Parent portions beyond the proven source rectangle cannot sample edge color or write depth.
-    if (any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1)))) discard;
+    if (any(lessThan(sourceTexel, ivec2(0))) || any(greaterThanEqual(sourceTexel, textureSize(PortalColor, 0)))) discard;
     if (TargetSize.z > 0.0) {
         uvec2 tile = uvec2(gl_FragCoord.xy / 9.0);
         uint h = tile.x * 0x1f123bb5u + tile.y * 0x5f356495u;
@@ -26,7 +31,7 @@ void main() {
         h ^= h >> 16u;
         if (float(h & 1023u) / 1024.0 < TargetSize.z) discard;
     }
-    fragColor = texture(PortalColor, uv);
+    fragColor = texelFetch(PortalColor, sourceTexel, 0);
     if (TargetSize.w > 0.0) {
         vec2 inset = 0.5 / vec2(textureSize(VanillaFilm, 0));
         vec2 atlasUv = mix(FilmRegion.xy + inset, FilmRegion.zw - inset, fract(filmUv * FilmTiles.xy));

@@ -26,6 +26,7 @@ public final class PortalCropCheck {
         check(deep.raster().equals(new Extent(107, 105)), "Scale both crop axes using the lower density cap");
         verifyProjection(deep);
         verifyScreenSampling(frame, deep);
+        verifyExactTexels();
         check(frame.bytes() == 3_279_360 && deep.raster().bytes() == 89_880, "RGBA8 + D32 bytes");
 
         var clipped = plan(frame, new Bounds(-73, 471.001, 18.1, 509), PROVEN, 2, 2, null).plan();
@@ -44,6 +45,26 @@ public final class PortalCropCheck {
                 "Bad transform cannot suppress the aperture");
         check(plan(frame, new Bounds(60, 0, 50, 80), PROVEN, 2, 2, null).status() == Status.FULL_VIEW,
                 "Reversed bounds cannot suppress the aperture");
+    }
+
+    private static void verifyExactTexels() {
+        var host = new Extent(854, 480);
+        var deep = new Extent(782, 439);
+        var parent = plan(host, new Bounds(530, 16, 670, 480), PROVEN, 2, 2, null).plan();
+        var child = plan(deep, new Bounds(486, 75, 595, 392), PROVEN, 2, 2, null).plan();
+        var remap = screenTexels(parent.raster(), parent, child.raster(), child);
+        for (int i = 0; i < parent.raster().width(); i++) {
+            int original = (int) Math.floor((i + parent.source().x() + .5) * deep.width() / host.width());
+            check(remap.sourceX(i) + child.source().x() == original, "Exact source X lattice");
+        }
+        for (int i = 0; i < parent.raster().height(); i++) {
+            int offset = host.height() - parent.source().y() - parent.source().extent().height();
+            int original = (int) Math.floor((i + offset + .5) * deep.height() / host.height());
+            int reference = deep.height() - child.source().y() - child.source().extent().height();
+            check(remap.sourceY(i) + reference == original, "Exact source Y lattice");
+        }
+        var translated = new PortalRasterWindow(536, 24, 190, 400).inside(parent);
+        check(translated.equals(new PortalRasterWindow(8, 24, 136, 400)), "Scissor transported without rerounding");
     }
 
     private static void verifyScreenSampling(Extent frame, Plan child) {

@@ -228,6 +228,9 @@ public final class PipBranchTest implements FabricClientGameTest {
             if (!crop) context.runOnClient(client -> logFixtureFootprints(requested));
             var proofFile = System.getProperty("clientSidePortals.testPipCropProof");
             if (proofFile != null) {
+                // Publication can precede mesh refinement. Compare the matched static pose
+                // only after workers have settled; warmup timings above are still untouched.
+                context.waitTicks(35);
                 var open = acquireCoverage(context);
                 var bytes = context.computeOnClient(client -> attachmentBytes(requested));
                 if (crop && bytes >= 8_000_000) throw new AssertionError("Crop did not allocate the smaller real attachments: " + bytes);
@@ -331,25 +334,44 @@ public final class PipBranchTest implements FabricClientGameTest {
             } else {
                 var data = Files.readAllBytes(path);
                 if (data.length != 2 * n) throw new AssertionError("Unmatched full-view readback size");
+                // Save the controlled crop witness even if validation fails. It contains
+                // only synthetic fixture class codes, not screen captures or personal data.
+                var combined = new byte[2 * n];
+                System.arraycopy(open.classes(), 0, combined, 0, n);
+                System.arraycopy(blocked.classes(), 0, combined, n, n);
+                Files.write(path.resolveSibling(path.getFileName() + ".crop"), combined,
+                        java.nio.file.StandardOpenOption.CREATE_NEW);
+                int changedBlocker = 0, comparableBlocker = 0;
+                for (int at = 0; at < n; at++) {
+                    // Branch texture can itself be yellow. Only independently introduced gold marks
+                    // that transition from another color provide the foreground-depth witness.
+                    boolean knownBlocker = data[n + at] == 2 && data[at] != 2;
+                    boolean localBlocker = combined[n + at] == 2 && combined[at] != 2;
+                    if (knownBlocker || localBlocker) comparableBlocker++;
+                    if (knownBlocker != localBlocker) changedBlocker++;
+                }
+                if (comparableBlocker < 100) throw new AssertionError("No useful foreground depth witness");
+                var failures = new java.util.ArrayList<String>();
+                if (changedBlocker != 0) failures.add("foreground delta " + changedBlocker + "/" + comparableBlocker);
                 for (int phase = 0; phase < 2; phase++) {
                     var ours = phase == 0 ? open.classes() : blocked.classes();
-                    int painted = 0, changed = 0, maskMismatch = 0, foregroundMismatch = 0;
+                    int painted = 0, changed = 0, maskMismatch = 0;
+                    var classChanges = new int[6];
                     for (int at = 0; at < n; at++) {
                         int known = data[phase * n + at], now = ours[at];
                         if ((known == 0) != (now == 0)) maskMismatch++;
-                        if ((known == 2) != (now == 2)) foregroundMismatch++;
                         if (known >= 3 || now >= 3) {
                             painted++;
-                            if (known != now) changed++;
+                            if (known != now) { changed++; classChanges[known]++; }
                         }
                     }
-                    if (maskMismatch != 0 || foregroundMismatch != 0 || painted == 0 || changed > painted * .02)
-                        throw new AssertionError("PIP crop readback mismatch phase=" + phase + " mask=" + maskMismatch
-                                + " foreground=" + foregroundMismatch + " markers=" + changed + "/" + painted);
+                    if (maskMismatch != 0 || painted == 0 || changed > painted * .02)
+                        failures.add("phase=" + phase + " mask=" + maskMismatch + " markers=" + changed + "/" + painted);
                     LoggerFactory.getLogger("client_side_portals_test").info(
-                            "PIP crop readback parity phase={} aperture mask={} foreground={} marker changes={}/{}",
-                            phase, maskMismatch, foregroundMismatch, changed, painted);
+                            "PIP crop readback phase={} aperture mask={} foreground delta={}/{} marker changes={}/{} from class={}",
+                            phase, maskMismatch, changedBlocker, comparableBlocker, changed, painted, Arrays.toString(classChanges));
                 }
+                if (!failures.isEmpty()) throw new AssertionError("PIP crop readback mismatch " + failures);
             }
         } catch (IOException failure) { throw new UncheckedIOException(failure); }
     }

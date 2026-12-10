@@ -18,7 +18,7 @@ import java.util.Objects;
  * routing, capture, clock, shader-pack state or nesting decisions to this renderer.
  */
 public record PortalDrawRequest(RenderTarget source, RenderTarget target, Geometry geometry,
-                                float reveal, Film film, PortalCrop.ScreenSampling cropSampling) {
+                                float reveal, Film film, PortalCrop.ScreenTexels cropSampling) {
     public PortalDrawRequest {
         Objects.requireNonNull(source);
         Objects.requireNonNull(target);
@@ -39,7 +39,7 @@ public record PortalDrawRequest(RenderTarget source, RenderTarget target, Geomet
     }
 
     public static PortalDrawRequest cropScreen(RenderTarget source, RenderTarget target, Matrix4fc clip,
-            List<? extends List<? extends Vector3fc>> quads, PortalCrop.ScreenSampling sampling) {
+            List<? extends List<? extends Vector3fc>> quads, PortalCrop.ScreenTexels sampling) {
         return new PortalDrawRequest(source, target, Geometry.screen(clip, quads), 0, Film.NONE, Objects.requireNonNull(sampling));
     }
 

@@ -62,3 +62,14 @@ allocations and no warm reallocations. Report repaints normalized to sample
 counts rather than asserting performance based on one pair. This is not raw
 pixel/raster/shader parity outside the tested native aperture and has no
 bearing on the End or on older physical hardware.
+
+The first real crop run allocated 4,631,176 bytes vs 12,584,464 bytes but failed
+strict raster parity. The follow-up compares after matched fixture settling
+and keeps the marker threshold. It logs per-class differences and derives the
+foreground witness from blocked-minus-open frames, not unrelated gold tones in
+the original image. OpenGL crop now uses exact integer center mapping with
+`texelFetch` through cropped parents, and projects the old full target scissor
+onto the local raster instead of recalculating guard tiles in a different
+viewport. The stock path still uses its unchanged nearest shader. The pure UV
+affine helper remains useful for a future stable perspective path, not proof
+that End sampling has been qualified.

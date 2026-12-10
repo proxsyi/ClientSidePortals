@@ -36,6 +36,20 @@ public record PortalRasterWindow(int x, int y, int width, int height) {
         return new PortalRasterWindow(x0, y0, x1 - x0, y1 - y0);
     }
 
+    /** Preserve the pre-crop OpenGL scissor exactly, transported to the same local texel lattice. */
+    public PortalRasterWindow inside(PortalCrop.Plan crop) {
+        var rect = crop.source();
+        if (!rect.extent().equals(crop.raster()))
+            throw new IllegalArgumentException("Scissor transport requires the same reference texel density");
+        int left = rect.x();
+        int bottom = crop.reference().height() - rect.y() - rect.extent().height();
+        int x0 = Math.max(x, left), y0 = Math.max(y, bottom);
+        int x1 = Math.min(x + width, left + rect.extent().width());
+        int y1 = Math.min(y + height, bottom + rect.extent().height());
+        return new PortalRasterWindow(Math.max(0, x0 - left), Math.max(0, y0 - bottom),
+                Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    }
+
     private static int edge(float ndc, int size, boolean ceil) {
         double pixels = (Math.clamp(ndc, -1f, 1f) + 1.0) * size * 0.5;
         int rounded = ceil ? (int) Math.ceil(pixels) + GUARD : (int) Math.floor(pixels) - GUARD;

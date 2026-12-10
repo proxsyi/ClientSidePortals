@@ -1739,7 +1739,8 @@ final class PreviewSession {
             if (sampleCrop != null || parentCrop != null) {
                 // Full-frame parity gate excludes stable End and unknown backend mapping.
                 var projection = cropProjection(aperture.source(), parentCrop);
-                var sampling = PortalCrop.screenSampling(new PortalCrop.Extent(host.width, host.height), parentCrop, sampleCrop);
+                var sampling = PortalCrop.screenTexels(new PortalCrop.Extent(host.width, host.height), parentCrop,
+                        new PortalCrop.Extent(texture.width, texture.height), sampleCrop);
                 DetachedPortalRenderer.compose(encoder, PortalDrawRequest.cropScreen(texture, host, projection,
                         aperture.quads(), sampling));
             } else {
@@ -1775,6 +1776,7 @@ final class PreviewSession {
             var proofs = new ArrayList<PipBranchProof>();
             boolean canCrop = PIP_BRANCH_CROP && RenderSystem.getDevice().getDeviceInfo().backendName()
                     .toLowerCase(java.util.Locale.ROOT).startsWith("opengl")
+                    && frame.width() <= 16384 && frame.height() <= 16384
                     && sorted.stream().allMatch(draw -> eligible(draw.current.view));
             var uses = new java.util.IdentityHashMap<PipEdge, Integer>();
             if (canCrop) {
@@ -1798,9 +1800,18 @@ final class PreviewSession {
                     var geometry = view.geometry;
                     boolean stable = geometry.aperture() != null;
                     var targetClip = cropProjection(geometry.target(), crop);
-                    var sourceClip = cropProjection(geometry.source(), crop);
-                    scene.terrain(client, encoder, view.layers, targetClip, geometry.exit(), geometry.eye(),
-                            stable ? targetClip : sourceClip, stable ? List.of() : geometry.points(), geometry.textCamera());
+                    if (crop == null) {
+                        scene.terrain(client, encoder, view.layers, targetClip, geometry.exit(), geometry.eye(),
+                                stable ? targetClip : geometry.source(), stable ? List.of() : geometry.points(), geometry.textCamera());
+                    } else {
+                        // Recomputing the conservative scissor in the smaller viewport alters
+                        // its screen-space Y union/tile rounding. Carry the original scissor.
+                        var window = PortalRasterWindow.fromMask(geometry.source(), geometry.points(),
+                                crop.reference().width(), crop.reference().height());
+                        scene.terrain(client, encoder, view.layers, targetClip, geometry.exit(), geometry.eye(),
+                                geometry.source(), geometry.points(), window == null ? null : window.inside(crop),
+                                geometry.textCamera());
+                    }
                     for (var child : draw.children) child.draw(encoder, scene.target.target(), crop);
                     edge.branchDirty = next;
                     edge.branchCrop = crop;
@@ -1837,7 +1848,14 @@ final class PreviewSession {
             // Target already encodes the old depth-specific density. Preserve it
             // exactly; only allocate the touched reference cells plus guard.
             var plan = PortalCrop.plan(reference, bounds, new PortalCrop.Evidence(true, true, true), 2, 2, null);
-            return plan.status() == PortalCrop.Status.CROPPED ? plan.plan() : null;
+            if (plan.status() != PortalCrop.Status.CROPPED) return null;
+            var old = PortalRasterWindow.fromMask(view.geometry.source(), view.geometry.points(),
+                    reference.width(), reference.height());
+            if (old != null) {
+                var overlap = old.inside(plan.plan());
+                if (overlap.width() == 0 || overlap.height() == 0) return null;
+            }
+            return plan.plan();
         }
     }
 
@@ -2546,9 +2564,16 @@ final class PreviewSession {
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera) {
+            var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
+            terrain(client, encoder, layers, clip, plane, eye, sourceClip, mask, window, textCamera);
+        }
+
+        private void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                             List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
+                             Matrix4f sourceClip, List<? extends Vector3fc> mask,
+                             PortalRasterWindow window, TextCameraAngles textCamera) {
             PreviewAnimatedSprites.markActive(client, visibleSprites);
             long now = System.nanoTime();
-            var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
             boolean movingProjectile = projectiles.animating(now);
             var props = propsForRender();
             boolean present = hasProps(props);
