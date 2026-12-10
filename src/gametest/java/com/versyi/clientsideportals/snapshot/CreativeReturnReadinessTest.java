@@ -485,6 +485,12 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             server.runCommand("time set " + ArrivalAtmosphereTrace.CLOCK);
             server.runCommand("weather " + (ArrivalAtmosphereTrace.WET ? "rain" : "clear"));
             server.runCommand("fillbiome 22 64 -12 53 111 12 minecraft:plains");
+            if (ArrivalAtmosphereTrace.WET) {
+                // Camera is at z=7, facing +X. Both fixed landmark rays stay
+                // beneath this high roof; the outdoor gold target at z>=10
+                // remains exposed and provides a disjoint rain witness.
+                server.runCommand("fill 39 92 4 46 92 9 minecraft:glass");
+            }
         }
         server.runCommand("tp @a 39.5 81 7.5 180 0");
         if (ArrivalAtmosphereTrace.ENABLED)

@@ -8,6 +8,7 @@ import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.Level;
 
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.WeakHashMap;
 
 /** Test-only inputs and final RGB from exact composited arrival renders. */
@@ -66,10 +67,17 @@ public final class ArrivalAtmosphereTrace {
     record Inputs(int alpha, SnapshotAtmosphere detached, boolean nativeDisc, long clock, float rain, float thunder,
                    String nativeSky, String nativeFog, float nativeFogEnd, float sunAngle,
                    float sunriseAlpha, long weatherPasses) {}
-    record Frame(Inputs input, int[] rgb, int rainHighlightPixels) {
+    record Frame(Inputs input, int[] rgb, int rainArea, BitSet openRain) {
+        int openRainCount() { return openRain.cardinality(); }
+        int rainMotion(Frame previous) {
+            var changed = (BitSet) openRain.clone();
+            changed.xor(previous.openRain);
+            return changed.cardinality();
+        }
         @Override public String toString() {
             return input.toString() + " rgb=" + Arrays.toString(Arrays.stream(rgb)
-                    .mapToObj(n -> String.format("%06x", n)).toArray()) + " rainHighlightPixels=" + rainHighlightPixels;
+                    .mapToObj(n -> String.format("%06x", n)).toArray()) + " openRain=" + openRainCount() + "/" + rainArea
+                    + " openRainSignature=" + openRain.hashCode();
         }
     }
 
@@ -101,20 +109,20 @@ public final class ArrivalAtmosphereTrace {
             int y = coordinates[i][1] * image.getHeight() / 480;
             rgb[i] = image.getPixel(x, y) & 0xffffff;
         }
-        // Raw feature count, not a threshold claiming precipitation by itself.
-        // Dry independently quantifies whether background, clouds or vanilla
-        // particles give similar values to this rain-sensitive horizontal edge.
-        int highlights = 0;
-        for (int y = image.getHeight()/8; y < image.getHeight()/2; y++)
-            for (int x = image.getWidth()*89/100; x < image.getWidth()*98/100; x++) {
-                int center = image.getPixel(x, y), a = image.getPixel(x-1, y), b = image.getPixel(x+1, y);
-                int luminosity = luma(center);
-                if (luminosity >= luma(a) + 9 && luminosity >= luma(b) + 9) highlights++;
+        // A separate exposed gold surface at z>=10 (right side of the wall)
+        // identifies blue precipitation against an independently verified
+        // zero-blue dry control, without interpreting intrinsic sky/cyan blue
+        // as water. Stay within the golden projected face and above hand/HUD.
+        int left = 632 * image.getWidth() / 854, right = 718 * image.getWidth() / 854;
+        int top = 64 * image.getHeight() / 480, bottom = 274 * image.getHeight() / 480;
+        var open = new BitSet((right - left) * (bottom - top));
+        for (int y = top; y < bottom; y++)
+            for (int x = left; x < right; x++) {
+                int rgbValue = image.getPixel(x, y);
+                int r = rgbValue >>> 16 & 255, g = rgbValue >>> 8 & 255, b = rgbValue & 255;
+                if (b >= g + 9 && b >= r + 8) open.set((y - top) * (right - left) + x - left);
             }
-        return new Frame(inputs, rgb, highlights);
+        return new Frame(inputs, rgb, (right - left) * (bottom - top), open);
     }
 
-    private static int luma(int rgb) {
-        return (54 * (rgb >>> 16 & 255) + 183 * (rgb >>> 8 & 255) + 19 * (rgb & 255)) >> 8;
-    }
 }

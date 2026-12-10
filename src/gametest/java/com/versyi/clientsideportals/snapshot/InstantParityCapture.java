@@ -197,9 +197,64 @@ public final class InstantParityCapture {
                 java.util.Arrays.toString(heldDelta), java.util.Arrays.toString(blendDelta), java.util.Arrays.toString(liveDelta));
         if (Boolean.getBoolean("clientSidePortals.testNativeArrivalSky") != (nativeDiscFrames > 0))
             throw new AssertionError("Selected stock disc did not match trace: native frames=" + nativeDiscFrames);
+        verifyOpenRain(firstBlend, firstLive);
         if (!sawPartial || sawWeather != ArrivalAtmosphereTrace.WET)
             throw new AssertionError("No real fade or wrong detached precipitation control, partial=" + sawPartial
                     + " weatherPasses=" + sawWeather);
+    }
+
+    private void verifyOpenRain(int blend, int live) {
+        if (!ArrivalAtmosphereTrace.WET) {
+            for (int i = 0; i < frames; i++)
+                if (samples[i].atmosphere.openRainCount() != 0)
+                    throw new AssertionError("Dry rain witness contaminated at render " + samples[i].serial);
+            return;
+        }
+        if (blend < 2 || live - blend < 2 || frames - live < 2)
+            throw new AssertionError("Wet analysis missed a held/blend/live motion phase");
+        var settledHeld = rainStats(0, blend);
+        var transitioning = rainStats(blend, live);
+        var settledLive = rainStats(live, frames);
+        int area = samples[0].atmosphere.rainArea();
+        // Prior live/held wet controls measured 828–1414 hits of 18060 at
+        // these coordinates; dry hit zero. This floor is intentionally far
+        // below steady rain, but rejects isolated stray particles or a missed crop.
+        int visibleFloor = Math.max(16, area / 200);
+        int reference = Math.min(settledHeld.median, settledLive.median);
+        int jointFloor = Math.max(visibleFloor, reference / 2);
+        // Even a single rain-free/suddenly much thinner frame matters during
+        // the handoff. Do not average away a one-frame discontinuity.
+        for (int i = 0; i < frames; i++) {
+            int observed = samples[i].atmosphere.openRainCount();
+            if (observed < jointFloor)
+                throw new AssertionError("Open rain coverage dropped at render " + samples[i].serial + ": "
+                        + observed + "/" + area + ", steady-reference floor " + jointFloor
+                        + "; held " + settledHeld + ", blend " + transitioning + ", live " + settledLive);
+        }
+        for (var phase : new RainStats[]{settledHeld, transitioning, settledLive})
+            if (phase.movingComparisons * 2 < phase.comparisons)
+                throw new AssertionError("Rain froze across consecutive renders: " + phase);
+        // Report the actual boundary changes as well as the independent
+        // per-phase minima; each run's raw evidence remains private.
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "{} open-rain area {}, held {}, blend {}, live {}; first blend coverage {}→{}, first live {}→{}",
+                label, area, settledHeld, transitioning, settledLive,
+                samples[blend-1].atmosphere.openRainCount(), samples[blend].atmosphere.openRainCount(),
+                samples[live-1].atmosphere.openRainCount(), samples[live].atmosphere.openRainCount());
+    }
+
+    private record RainStats(int minimum, int median, int maximum, int movingComparisons, int comparisons) {}
+
+    private RainStats rainStats(int begin, int end) {
+        int[] counts = new int[end - begin];
+        int moving = 0, floor = Math.max(8, samples[begin].atmosphere.rainArea() / 1000);
+        for (int i = begin; i < end; i++) {
+            var sample = samples[i].atmosphere;
+            counts[i - begin] = sample.openRainCount();
+            if (i > begin && sample.rainMotion(samples[i-1].atmosphere) >= floor) moving++;
+        }
+        java.util.Arrays.sort(counts);
+        return new RainStats(counts[0], counts[counts.length/2], counts[counts.length-1], moving, counts.length-1);
     }
 
     private static int maxChannelDifference(int a, int b) {
