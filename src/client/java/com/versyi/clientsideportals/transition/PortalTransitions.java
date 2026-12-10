@@ -23,6 +23,9 @@ import net.minecraft.resources.Identifier;
 /** Developer-only destination view; never changes the server teleport or collision state. */
 public final class PortalTransitions {
     private static final long TIMED_PEEL_NS = 220_000_000L;
+    private static final boolean EARLY_LOADING_BACKGROUND = com.versyi.clientsideportals.compat.IrisArrivalMixinGate.arrivalEnabled()
+            && Boolean.getBoolean("clientSidePortals.probeEarlyArrivalBackground");
+    private static final long EARLY_LOADING_LIMIT_NS = 650_000_000L;
     private static final boolean TRACE_ARRIVAL = FabricLoader.getInstance().isDevelopmentEnvironment()
             && Boolean.getBoolean("clientSidePortals.traceArrivalTiming");
     private static long tracedArrivalDisplays;
@@ -156,6 +159,10 @@ public final class PortalTransitions {
         var state = new Crossing(destination, committed, expected, instant);
         state.snapshot = snapshot;
         if (TRACE_ARRIVAL) state.timing = new ArrivalTimingTrace();
+        if (EARLY_LOADING_BACKGROUND) {
+            state.earlyEye = expected.position().add(0, client.player.getEyeHeight(), 0);
+            state.earlyFov = client.options.fov().get();
+        }
         replace(state);
         if (instant) {
             instantCommits++;
@@ -305,12 +312,43 @@ public final class PortalTransitions {
         }
     }
 
+    /** Background-only view from the private integrated server's resolved pose.
+     *  Never enters the authoritative frame field, world renderer, input or collision gates. */
+    public static void drawBeforeClientPose(Minecraft client) {
+        if (!EARLY_LOADING_BACKGROUND || !com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()) return;
+        var state = crossing;
+        if (state == null) return;
+        state.earlyFrame = null; // GUI must never reuse a previously captured image.
+        if (state.earlyEye == null || state.confirmed || state.rejectPreview || state.ready != 0
+                || state.destination != client.level || !(client.gui.screen() instanceof LevelLoadingScreen)
+                || client.player == null || client.player.isSpectator() || !client.player.isAlive()
+                || !client.options.getCameraType().isFirstPerson() || client.options.fov().get() != state.earlyFov
+                || client.getSingleplayerServer() == null || client.getSingleplayerServer().isPublished()
+                || System.nanoTime() - state.committed >= EARLY_LOADING_LIMIT_NS) return;
+        try {
+            if (state.timing != null) state.timing.earlyAttempts++;
+            state.earlyFrame = state.snapshot.drawBeforeClientPose(client, state.earlyEye,
+                    state.expected.yaw(), state.expected.pitch());
+            if (state.timing != null && state.earlyFrame != null) state.timing.earlyDraws++;
+        } catch (RuntimeException failure) {
+            state.earlyEye = null; // Keep the native screen; do not retry a broken draw on every frame.
+        }
+    }
+
     public static boolean loading(Minecraft client, GuiGraphicsExtractor graphics,
                                   LevelLoadingScreen.Reason reason) {
         Crossing state = loadingState(client, reason);
         if (state == null) return false;
         if (state.snapshot != null) {
-            if (state.frame == null) return false;
+            if (state.frame == null) {
+                var early = state.earlyFrame;
+                state.earlyFrame = null; // Single extraction consumes only a freshly submitted standalone draw.
+                if (!EARLY_LOADING_BACKGROUND || state.confirmed || early == null) return false;
+                ArrivalOverlay.draw(early, graphics, 255);
+                if (state.timing != null && state.timing.firstEarlyUi == 0)
+                    state.timing.firstEarlyUi = System.nanoTime();
+                return true; // Preserve native progress widgets and narration.
+            }
             drawSnapshot(state, graphics, 255, System.nanoTime());
             if (state.instant) instantPreviewFrames++;
             else survivalSnapshotLoadingFrames++;
@@ -360,6 +398,15 @@ public final class PortalTransitions {
         // player starts to move. Rechecking at reveal would abandon valid walking
         // arrivals and abruptly replace the snapshot instead of fading it.
         if (state.confirmed || state.rejectPreview) return;
+        if (EARLY_LOADING_BACKGROUND) {
+            state.earlyFrame = null;
+            if (state.timing != null && state.timing.firstEarlyUi != 0 && state.expected != null) {
+                Vec3 actualEye = client.player.position().add(0, client.player.getEyeHeight(), 0);
+                state.timing.earlyEyeDelta = state.earlyEye == null ? -1 : state.earlyEye.distanceTo(actualEye);
+                state.timing.earlyYawDelta = Math.abs(net.minecraft.util.Mth.wrapDegrees(state.expected.yaw() - client.player.getYRot()));
+                state.timing.earlyPitchDelta = Math.abs(state.expected.pitch() - client.player.getXRot());
+            }
+        }
         if (state.expected != null && !state.expected.matches(client.player)) {
             state.pixels = null;
             state.rejectPreview = true;
@@ -534,16 +581,19 @@ public final class PortalTransitions {
         final boolean held = Boolean.getBoolean("clientSidePortals.testHoldLevelReadiness")
                 || Boolean.getBoolean("clientSidePortals.testHoldCreativeArrivalScene")
                 || Boolean.getBoolean("clientSidePortals.testHoldArrivalSectionCallback");
-        long firstWorld, firstEligible, firstSubmitted, firstUi;
+        long firstWorld, firstEligible, firstSubmitted, firstUi, firstEarlyUi;
+        int earlyAttempts, earlyDraws;
+        double earlyEyeDelta = -1, earlyYawDelta = -1, earlyPitchDelta = -1;
         String authority = "none";
         boolean reported;
 
         void report(Crossing state, String outcome) {
             reported = true;
             LoggerFactory.getLogger("client_side_portals").info(
-                    "Arrival timing (ms from commit; -1 = unreached) instant={} held={} outcome={} lease={} authority={} at={} firstDestinationMain={} firstEligibleMain={} drawSubmitted={} uiEnqueued={}",
+                    "Arrival timing (ms from commit; -1 = unreached) instant={} held={} outcome={} lease={} authority={} at={} firstDestinationMain={} firstEligibleMain={} drawSubmitted={} uiEnqueued={} earlyUiEnqueued={} earlyAttempts={} earlyDraws={} earlyEyeDelta={} earlyYawDelta={} earlyPitchDelta={}",
                     state.instant, held, outcome, millis(state, leaseReady), authority, millis(state, state.firstAuthoritative),
-                    millis(state, firstWorld), millis(state, firstEligible), millis(state, firstSubmitted), millis(state, firstUi));
+                    millis(state, firstWorld), millis(state, firstEligible), millis(state, firstSubmitted), millis(state, firstUi),
+                    millis(state, firstEarlyUi), earlyAttempts, earlyDraws, earlyEyeDelta, earlyYawDelta, earlyPitchDelta);
         }
 
         private static long millis(Crossing state, long time) {
@@ -572,6 +622,9 @@ public final class PortalTransitions {
         ArrivalTimingTrace timing;
         final ArrivalBlend blend = new ArrivalBlend();
         RenderTarget frame;
+        RenderTarget earlyFrame;
+        Vec3 earlyEye;
+        int earlyFov;
         Vec3 lastSnapshotEye;
         boolean revealStarted;
         boolean confirmed;

@@ -274,6 +274,8 @@ final class PreviewSession {
         current.arrivalReferences++;
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
             private boolean closed;
+            private long verifiedEarlyRevision = Long.MIN_VALUE;
+            private int verifiedEarlyDistance = -1;
 
             @Override
             public com.mojang.blaze3d.pipeline.RenderTarget draw(Minecraft minecraft, Vec3 eye, float yaw,
@@ -283,6 +285,34 @@ final class PreviewSession {
                         || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
                 current.target(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
                 return drawArrival(minecraft, current, eye, yaw, pitch, projection == null ? current.lastProjection : projection, false);
+            }
+
+            @Override
+            public com.mojang.blaze3d.pipeline.RenderTarget drawBeforeClientPose(
+                    Minecraft minecraft, Vec3 eye, float yaw, float pitch) {
+                if (closed || current.models != minecraft.getModelManager().getBlockStateModelSet()
+                        || current.snapshotForDisplay == null || current.target == null
+                        || current.target.target().width != minecraft.getWindow().getWidth()
+                        || current.target.target().height != minecraft.getWindow().getHeight()
+                        || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
+                var view = arrivalView(current, eye, yaw, pitch, current.lastProjection);
+                int distance = minecraft.options.getEffectiveRenderDistance();
+                // Speculation cannot display partially uploaded saved geometry. Use the
+                // full landing frustum, not the source aperture's culling proof.
+                if (current.plan != null && (verifiedEarlyRevision != current.geometryRevision
+                        || verifiedEarlyDistance != distance)) {
+                    var planes = ApertureSectionCull.compile(view.clip(), view.bounds());
+                    var selection = new Selection(view.clip(), view.bounds(),
+                            current.anchor.x() + SectionPos.posToSectionCoord(view.eye().x),
+                            current.anchor.z() + SectionPos.posToSectionCoord(view.eye().z), distance,
+                            view.plane(), planes, planes, planes);
+                    for (SectionPos section : current.plan.candidates)
+                        if (!current.resident.containsKey(section)
+                                && selection.includes(current.anchor, section, false)) return null;
+                    verifiedEarlyRevision = current.geometryRevision;
+                    verifiedEarlyDistance = distance;
+                }
+                return drawArrival(minecraft, current, eye, yaw, pitch, current.lastProjection, true);
             }
 
             @Override public void warm() {

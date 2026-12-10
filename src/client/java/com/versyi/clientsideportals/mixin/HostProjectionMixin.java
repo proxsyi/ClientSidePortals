@@ -2,6 +2,9 @@ package com.versyi.clientsideportals.mixin;
 
 import com.versyi.clientsideportals.snapshot.HostProjection;
 import com.versyi.clientsideportals.snapshot.IrisEndResolve;
+import com.versyi.clientsideportals.transition.PortalTransitions;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
@@ -30,5 +33,11 @@ abstract class HostProjectionMixin {
             "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"))
     private void csp$renderEndAfterIrisResolve(CallbackInfo ci) {
         IrisEndResolve.compose();
+    }
+    // Vanilla has extracted camera state but has not started world or GUI render passes.
+    @Inject(method = "extract", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/gui/Gui;extractRenderState(Lnet/minecraft/client/DeltaTracker;ZZ)V"))
+    private void csp$drawLoadingSnapshotBeforeGui(DeltaTracker delta, boolean renderLevel, CallbackInfo ci) {
+        PortalTransitions.drawBeforeClientPose(Minecraft.getInstance());
     }
 }
