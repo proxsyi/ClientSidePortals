@@ -10,14 +10,19 @@ Put only Sodium 0.9.4 for Minecraft 26.3 in the disposable game-test mod
 directory (see [DEV_ENV.md](DEV_ENV.md)). Run:
 
 ```sh
-./gradlew --offline runClientGameTest -PportalBetaFixtureOnly -PportalHostDrawMeasurement
+./gradlew --offline runClientGameTest -PportalHostDrawMeasurement
 ```
 
 The 8×6 end of the real unequal Survival fixture warms an existing saved
-destination, measures a reference trace and restarts the preview without
-rebuilding the world. It separately measures first exact full-framebuffer
-coverage after activation and replays the same close sidestep trace with
-the measurement active. These are local wall-clock p95 intervals, not
+destination, then measures a reference trace and restarts the preview. Only in
+this benchmark, remove the fixture’s near opaque source wall and add sparse
+source terrain behind the aperture so wider/deeper candidates can be sampled.
+The timed case separates detection/read/light (through session activation)
+from meshing/first full-framebuffer aperture. It replays the same close
+sidestep trace with measurement active. A second approach starts 27 blocks
+away for offscreen prewarming, verifies zero off-range draws, and measures
+command-to-first-exact at the same final pose. The regular unequal-route and
+hidden-turn regression paths are unchanged and still run without this opt-in. These are local wall-clock p95 intervals, not
 isolated GPU duration or an FPS claim. The activation sample is a fresh
 preview from an already saved snapshot; it is not cold filesystem I/O or
 first-ever portal travel.

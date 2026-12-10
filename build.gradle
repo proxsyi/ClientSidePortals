@@ -143,17 +143,21 @@ loom.runs.named('clientGameTest') {
 }
 
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
+def hostDrawMeasurement = providers.gradleProperty('portalHostDrawMeasurement').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
-    if (arrivalReplayIsolation || weatherFixtureOnly) {
+    inputs.property('portalHostDrawMeasurement', hostDrawMeasurement)
+    if (arrivalReplayIsolation || weatherFixtureOnly || hostDrawMeasurement) {
+        if ([arrivalReplayIsolation, weatherFixtureOnly, hostDrawMeasurement].count(true) > 1)
+            throw new GradleException('Select only one isolated portal fixture per run.')
+        String fixture = weatherFixtureOnly ? 'DestinationWeatherTest'
+                : (arrivalReplayIsolation ? 'CreativeReturnReadinessTest' : 'UnequalFrameTest')
         filesMatching('fabric.mod.json') {
             filter { line ->
                 line.contains('"fabric-client-gametest"')
-                        ? (weatherFixtureOnly
-                                ? '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.DestinationWeatherTest"]'
-                                : '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.CreativeReturnReadinessTest"]')
+                        ? "    \"fabric-client-gametest\": [\"com.versyi.clientsideportals.snapshot.${fixture}\"]"
                         : line
             }
         }
@@ -167,7 +171,7 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.previewWeather', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
-    if (providers.gradleProperty('portalHostDrawMeasurement').isPresent())
+    if (hostDrawMeasurement)
         systemProperty 'clientSidePortals.hostDrawMeasurement', 'true'
 
     if (providers.gradleProperty('portalTextFixture').isPresent())

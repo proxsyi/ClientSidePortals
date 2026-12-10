@@ -28,7 +28,7 @@ public final class HostDrawMeasurement {
     private final long started = System.nanoTime();
     private final int fullWidth, fullHeight;
     private long completeFrames = PreviewSession.frameCount();
-    private long firstExactNs;
+    private long firstExactNs, firstActiveNs;
     private long sectionCommands, candidates, classificationNs;
     private long pendingCommands, pendingCandidates, pendingNs;
     private int frames, observedExactFrames;
@@ -42,13 +42,24 @@ public final class HostDrawMeasurement {
         fullHeight = target.height;
     }
 
+    static boolean enabled() { return Boolean.getBoolean("clientSidePortals.hostDrawMeasurement"); }
+
     static void collect(ClientGameTestContext context, TestServerContext server, PortalOpening portal) {
-        if (!Boolean.getBoolean("clientSidePortals.hostDrawMeasurement")) return;
+        if (!enabled()) return;
         var loader = FabricLoader.getInstance();
         if (loader.isModLoaded("iris") || loader.getModContainer("sodium")
                 .filter(mod -> mod.getMetadata().getVersion().getFriendlyString().equals("0.9.4+mc26.3")).isEmpty())
             throw new IllegalStateException("Host draw measurement requires the pinned Sodium profile without Iris");
         if (portal.axis() != Direction.Axis.X) throw new IllegalArgumentException("Fixture requires an X aperture");
+        // An opaque wall just beyond the portal prevents this pose from even
+        // submitting deeper source terrain. For the benchmark only, remove that
+        // marker and keep repeatable sparse occupied sections deep behind the
+        // aperture without building another wall.
+        server.runCommand("fill -2 81 7 10 88 7 minecraft:air");
+        for (int z : new int[]{24, 40, 56, 72, 88}) {
+            server.runCommand("fill 4 79 " + z + " 7 82 " + z + " minecraft:stone");
+            server.runCommand("fill 8 81 " + (z+3) + " 11 85 " + (z+3) + " minecraft:stone");
+        }
         Runnable motion = () -> {
             for (int i = 0; i < 8; i++) {
                 double x = i % 2 == 0 ? 3.4 : 4.6;
@@ -57,7 +68,7 @@ public final class HostDrawMeasurement {
             }
         };
         server.runCommand("tp @a 4.0 82 -2.0 0 0");
-        context.waitTicks(12);
+        context.waitTicks(30);
         String baseline = FramePacing.measure(context, motion);
         server.runCommand("tp @a 4.0 82 -2.0 0 0");
         context.waitTicks(12);
@@ -89,10 +100,36 @@ public final class HostDrawMeasurement {
                         "Host draw audit: {}; baseline moving window {}; instrumented moving window {}",
                         active.report(), baseline, pacing);
             });
+            measureDistantApproach(context, server, portal);
         } finally {
             context.runOnClient(client -> active = null);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
         }
+    }
+
+    private static void measureDistantApproach(ClientGameTestContext context, TestServerContext server,
+                                                PortalOpening portal) {
+        context.runOnClient(client -> {
+            active = null;
+            AutomaticPreviews.enable(false);
+            PreviewSession.stop();
+        });
+        server.runCommand("tp @a 4.0 82 -24.5 0 0");
+        context.waitTicks(12);
+        long drawBefore = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.runOnClient(client -> AutomaticPreviews.enable(true));
+        context.waitTicks(52);
+        int prewarmed = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+        if (context.computeOnClient(client -> PreviewSession.frameCount()) != drawBefore)
+            throw new AssertionError("Outer prewarm drew an aperture outside its allowed distance");
+
+        context.runOnClient(client -> active = new HostDrawMeasurement(portal, client));
+        server.runCommand("tp @a 4.0 82 -2.0 0 0");
+        context.waitFor(client -> active.firstExactNs > 0, 300);
+        context.runOnClient(client -> LoggerFactory.getLogger("client_side_portals_test").info(
+                "Hidden approach wide-aperture audit: {} resident sections before entering draw range; "
+                        + "command to first full-resolution exact frame {} ms",
+                prewarmed, active.firstExactNs / 1_000_000.0));
     }
 
     public static void beginBatch(Object batch, Object pass) {
@@ -162,7 +199,9 @@ public final class HostDrawMeasurement {
     private void endFrame() {
         long total = PreviewSession.frameCount();
         var client = Minecraft.getInstance();
-        boolean exact = total > completeFrames && PreviewSession.isActiveFor(client.level, portal)
+        boolean matched = PreviewSession.isActiveFor(client.level, portal);
+        if (matched && firstActiveNs == 0) firstActiveNs = System.nanoTime() - started;
+        boolean exact = total > completeFrames && matched
                 && PreviewSession.lastTraversal() != null && PreviewSession.lastTraversal().reveal() == 0;
         completeFrames = total;
         if (exact) {
@@ -182,8 +221,10 @@ public final class HostDrawMeasurement {
 
     private String report() {
         return String.format(Locale.ROOT,
-                "fresh preview activation (warm saved snapshot) to exact %.2f ms at %dx%d; %d paired exact frames with cached-or-rebuilt SOLID section submissions; "
+                "fresh preview from warm disk snapshot: detection/read/light to activation %.2f ms, activation to exact %.2f ms, "
+                        + "total %.2f ms at %dx%d; %d paired exact frames with cached-or-rebuilt SOLID section submissions; "
                         + "%d / %d fixture-bound candidates; instrumented average %.3f µs per section",
+                firstActiveNs / 1_000_000.0, (firstExactNs - firstActiveNs) / 1_000_000.0,
                 firstExactNs / 1_000_000.0, fullWidth, fullHeight, observedExactFrames,
                 candidates, sectionCommands, classificationNs / (Math.max(1, sectionCommands) * 1_000.0));
     }
