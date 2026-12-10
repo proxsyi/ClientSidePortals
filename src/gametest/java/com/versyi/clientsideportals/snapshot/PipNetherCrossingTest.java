@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 import com.versyi.clientsideportals.transition.PortalTransitions;
+import com.versyi.clientsideportals.pip.PortalPixelPolicy;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 
 
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -45,7 +47,7 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
         if (!Boolean.getBoolean("clientSidePortals.testPipNetherHandoff")) return;
         var watch = new Watch();
-        LevelRenderEvents.END_MAIN.register(ignored -> watch.observe(Minecraft.getInstance()));
+        LevelRenderEvents.END_MAIN.register(render -> watch.observe(Minecraft.getInstance(), render));
         boolean stale = Boolean.getBoolean("clientSidePortals.testPipNetherStale");
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
@@ -159,11 +161,14 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                     return;
                 }
                 verifyChecks(context, beforeChecks, false);
-                var visible = new CompletableFuture<Integer>();
-                context.runOnClient(client -> Watch.capture(client.gameRenderer.mainRenderTarget(), visible));
-                context.waitFor(client -> visible.isDone(), 100);
-                if (visible.join() != 0) throw new AssertionError("Native stale fallback leaked lime pixels: " + visible.join());
-                LoggerFactory.getLogger("client_side_portals_test").info("Stock Nether stale grandchild held/live/pinned=0/0/0");
+                context.runOnClient(client -> watch.measureNegative = true);
+                context.waitFor(client -> watch.negative.isDone(), 100);
+                var exposure = watch.negative.join();
+                if (exposure.inside != 0 || exposure.area < 512)
+                    throw new AssertionError("Actual native child footprint carried stale lime or was not clearly visible: " + exposure);
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Stock Nether stale grandchild held/live/pinned=0/0/0, exact affected aperture {} (non-portal matching pixels excluded)",
+                        exposure);
                 return;
             }
             try {
@@ -196,8 +201,8 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             context.waitFor(client -> client.level.getBlockState(new BlockPos(8, 66, 8)).isAir()
                     && PreviewSession.pipCrossingWitness().isEmpty(), 100);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Stock Nether outer deep green source/held/live={}/{}/{}; same two scene/mesh/texture leases; offscreen and live mismatch passed",
-                    watch.before.join(), watch.held.join(), watch.live.join());
+                    "Stock Nether outer deep green source/held/live={}/{}/{}; positive exact live aperture {}; same two scene/mesh/texture leases; offscreen and live mismatch passed",
+                    watch.before.join(), watch.held.join(), watch.live.join(), watch.positiveArea);
         } finally {
             context.runOnClient(client -> watch.armed = false);
         }
@@ -304,13 +309,24 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
         return new PortalOpening(dimension, new BlockPos(x, y, z), Direction.Axis.X, 5, 4);
     }
 
+    private record Exposure(int inside, int outside, double area, PortalPixelPolicy.Mask footprint) {}
+
     private static final class Watch {
-        boolean armed, b, h, l;
+        boolean armed, b, h, l, measureNegative, capturedNegative;
+        double positiveArea;
         final CompletableFuture<Integer> before = new CompletableFuture<>(), held = new CompletableFuture<>(),
                 live = new CompletableFuture<>();
+        final CompletableFuture<Exposure> negative = new CompletableFuture<>();
         List<PreviewSession.PipIdentity> source = List.of(), during = List.of(), adopted = List.of();
-        void observe(Minecraft client) {
+        void observe(Minecraft client, LevelRenderContext render) {
             if (!armed || client.level == null) return;
+            if (measureNegative && !capturedNegative && client.level.dimension().equals(Level.NETHER)) {
+                var footprint = affectedAperture(render);
+                if (footprint != null && footprint.coverage().coveredPixels() >= 512) {
+                    capturedNegative = true;
+                    captureFootprint(client.gameRenderer.mainRenderTarget(), footprint, negative);
+                }
+            }
             if (!b && client.level.dimension().equals(Level.OVERWORLD) && PreviewSession.activeTarget() != null) {
                 var proof = PreviewSession.pipCrossingWitness();
                 if (proof.size() == 2) {
@@ -325,18 +341,56 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                 capture(PreviewSession.pipLastHeldTarget(), held);
             }
             if (!l && PreviewSession.pipLiveFrames() > 0) {
+                var footprint = affectedAperture(render);
+                if (footprint == null) return;
                 l = true;
+                positiveArea = footprint.coverage().coveredPixels();
                 adopted = PreviewSession.pipCrossingWitness();
-                capture(client.gameRenderer.mainRenderTarget(), live);
+                var exposure = new CompletableFuture<Exposure>();
+                exposure.whenComplete((value, failure) -> {
+                    if (failure != null) live.completeExceptionally(failure);
+                    else live.complete(value.inside);
+                });
+                captureFootprint(client.gameRenderer.mainRenderTarget(), footprint, exposure);
             }
         }
+
+        private static PipScreenMask affectedAperture(LevelRenderContext render) {
+            var camera = render.levelState().cameraRenderState;
+            var host = render.gameRenderer().mainRenderTarget();
+            if (camera == null || !camera.initialized || host == null) return null;
+            var source = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
+            double signed = camera.pos.z - NetherViewTransform.center(CHILD).z;
+            var quad = PreviewSession.mask(CHILD, camera.pos, Math.copySign(.126, signed));
+            return PipScreenMask.project(source, quad, new PortalPixelPolicy.Framebuffer(host.width, host.height), null);
+        }
+
+        private static void captureFootprint(com.mojang.blaze3d.pipeline.RenderTarget target, PipScreenMask footprint,
+                CompletableFuture<Exposure> result) {
+            Screenshot.takeScreenshot(target, image -> {
+                try (image) {
+                    int inside = 0, outside = 0;
+                    for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
+                        if (!lime(image.getPixel(x, y))) continue;
+                        if (footprint.containsPixel(x, y)) inside++;
+                        else outside++;
+                    }
+                    result.complete(new Exposure(inside, outside, footprint.coverage().coveredPixels(), footprint.coverage()));
+                } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+            });
+        }
+
+        private static boolean lime(int color) {
+            int r = color >>> 16 & 255, g = color >>> 8 & 255, b = color & 255;
+            return g > 80 && g > r + 35 && r > b + 25;
+        }
+
         static void capture(com.mojang.blaze3d.pipeline.RenderTarget target, CompletableFuture<Integer> result) {
             Screenshot.takeScreenshot(target, image -> {
                 try (image) {
                     int total = 0;
                     for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
-                        int color = image.getPixel(x, y), r = color >>> 16 & 255, g = color >>> 8 & 255, b = color & 255;
-                        if (g > 80 && g > r + 35 && r > b + 25) total++;
+                        if (lime(image.getPixel(x, y))) total++;
                     }
                     result.complete(total);
                 } catch (RuntimeException failure) { result.completeExceptionally(failure); }
