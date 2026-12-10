@@ -30,9 +30,34 @@ final class SnapshotBlockLight {
     }
 
     static SnapshotBlockLight rebuild(SnapshotRegion region) {
+        return rebuild(region, java.util.Map.of(), null);
+    }
+
+    static SnapshotBlockLight rebuild(SnapshotRegion region, Map<Long, int[]> skySources, CrossingLight.Layer copiedBlock) {
         boolean skylight = region.hasSkyLight();
-        var source = new Source(region, skylight);
-        var engine = new LevelLightEngine(source, true, skylight);
+        var source = new Source(region, skylight, skySources);
+        if (!skylight || skySources.isEmpty())
+            return new SnapshotBlockLight(region, propagate(region, source, true, skylight));
+        // The native block and sky propagators have separate queues and share only
+        // read-only snapshot/input-column state. Keep the native per-layer outputs.
+        var sky = propagate(region, source, false, true);
+        var block = copiedBlock != null ? copiedBlock
+                : propagate(region, source, true, false).getLayerListener(LightLayer.BLOCK);
+        var view = new LevelLightEngine(source, false, false) {
+            @Override public net.minecraft.world.level.lighting.LayerLightEventListener getLayerListener(LightLayer layer) {
+                return layer == LightLayer.SKY ? sky.getLayerListener(layer) : block;
+            }
+
+            @Override public int getRawBrightness(BlockPos pos, int skyDarken) {
+                return Math.max(block.getLightValue(pos),
+                        sky.getLayerListener(LightLayer.SKY).getLightValue(pos) - skyDarken);
+            }
+        };
+        return new SnapshotBlockLight(region, view);
+    }
+
+    private static LevelLightEngine propagate(SnapshotRegion region, Source source, boolean block, boolean sky) {
+        var engine = new LevelLightEngine(source, block, sky);
         for (long key : region.columns()) {
             ChunkPos chunk = ChunkPos.unpack(key);
             for (int section = source.getMinSectionY(); section < source.getMaxSectionY(); section++) {
@@ -50,7 +75,7 @@ final class SnapshotBlockLight {
             if (i == 32) throw new IllegalStateException("Snapshot block-light propagation did not converge");
             engine.runLightUpdates();
         }
-        return new SnapshotBlockLight(region, engine);
+        return engine;
     }
 
     static SnapshotBlockLight captured(SnapshotRegion region, CrossingLight lights) {
@@ -84,9 +109,13 @@ final class SnapshotBlockLight {
         private final Map<Long, Column> columns = new HashMap<>();
 
         Source(SnapshotRegion region, boolean skylight) {
+            this(region, skylight, java.util.Map.of());
+        }
+
+        Source(SnapshotRegion region, boolean skylight, Map<Long, int[]> skySources) {
             this.region = region;
             for (long key : region.columns()) {
-                columns.put(key, new Column(ChunkPos.unpack(key), skylight));
+                columns.put(key, new Column(ChunkPos.unpack(key), skylight, skySources.get(key)));
             }
         }
 
@@ -107,8 +136,29 @@ final class SnapshotBlockLight {
             private final ChunkPos pos;
             private final ChunkSkyLightSources sky;
 
-            Column(ChunkPos pos, boolean skylight) {
+            Column(ChunkPos pos, boolean skylight, int[] copied) {
                 this.pos = pos;
+                if (skylight && copied != null && copied.length == 256) {
+                    int highest = ChunkSkyLightSources.NEGATIVE_INFINITY;
+                    boolean valid = true;
+                    for (int y : copied) {
+                        if (y != ChunkSkyLightSources.NEGATIVE_INFINITY
+                                && (y < getMinY() || y > getMinY() + getHeight())) {
+                            valid = false;
+                            break;
+                        }
+                        highest = Math.max(highest, y);
+                    }
+                    if (valid) {
+                        final int top = highest;
+                        // Values are detached copies. Native propagation only reads these two getters.
+                        sky = new ChunkSkyLightSources(this) {
+                            @Override public int getLowestSourceY(int x, int z) { return copied[x * 16 + z]; }
+                            @Override public int getHighestLowestSourceY() { return top; }
+                        };
+                        return;
+                    }
+                }
                 sky = new ChunkSkyLightSources(this);
                 if (!skylight) return;
 

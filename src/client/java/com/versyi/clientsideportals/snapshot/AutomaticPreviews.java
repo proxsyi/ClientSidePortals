@@ -144,15 +144,16 @@ final class AutomaticPreviews {
     record PreparedReturn(SnapshotRegion region, SnapshotBlockLight light) {}
 
     private record CapturePreparation(PortalOpening source, NetherSnapshots.Capture data,
-                                      CrossingLight lights, CompletableFuture<PreparedReturn> result) implements Runnable {
+                                      CrossingLight lights, java.util.Map<Long, int[]> skySources, CrossingLight.Layer block,
+                                      CompletableFuture<PreparedReturn> result) implements Runnable {
         @Override public void run() {
             try {
                 long started = System.nanoTime();
                 var region = SnapshotRegion.fromCapture(source, data);
-                // The Overworld uses scrolling local sky and brightness that must
-                // retain the established native detached-light behavior.
+                // Rebuild all actual block/sky light in the detached world.
+                // Only the full-height skylight source heights are copied to avoid rescanning the same blocks.
                 var prepared = new PreparedReturn(region, lights == null
-                        ? SnapshotBlockLight.rebuild(region) : SnapshotBlockLight.captured(region, lights));
+                        ? SnapshotBlockLight.rebuild(region, skySources, block) : SnapshotBlockLight.captured(region, lights));
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
                 result.complete(prepared);
@@ -163,10 +164,12 @@ final class AutomaticPreviews {
     }
 
     /** Prepare detached source terrain while the new dimension is still loading. */
-    static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data, CrossingLight lights) {
+    static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data,
+                                                               CrossingLight lights, java.util.Map<Long, int[]> skySources,
+                                                               CrossingLight.Layer block) {
         if (!enabled) return CompletableFuture.completedFuture(null);
         var result = new CompletableFuture<PreparedReturn>();
-        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, result));
+        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, skySources, block, result));
         return result;
     }
 

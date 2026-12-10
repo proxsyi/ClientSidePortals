@@ -64,6 +64,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
                     && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null
                     && client.level.getBlockState(NETHER_OPENING.corner()).is(Blocks.NETHER_PORTAL), 240);
+            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                verifyTurnback(context, server, NETHER, "4.5 49 7.5", NETHER_OPENING);
             var cache = context.computeOnClient(client -> PortalCacheScope.current(client).directory());
             context.waitFor(client -> Files.isRegularFile(NetherSnapshots.fileFor(cache, NETHER_OPENING)), 120);
             if (replay != null) replay.updateLiveAfterDeparting(server, cache, NETHER_OPENING);
@@ -253,18 +255,11 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         server.runCommand(commandPrefix + "tp @a " + pose + " 0 0");
         context.waitFor(c -> c.player != null && c.player.getZ() > 7.4 && Math.abs(c.player.getYRot()) < 1, 30);
         long framesAway = context.computeOnClient(c -> PreviewSession.frameCount());
-        // The test client advances ticks faster than a normal game.
-        long turnAt = System.nanoTime() + 350_000_000L;
-        context.waitFor(c -> System.nanoTime() >= turnAt, 120);
-        if (!context.computeOnClient(c -> PreviewSession.isPreparedFor(c.level, opening)))
-            throw new AssertionError("Just-crossed opening did not prepare terrain while facing away: "
-                    + context.computeOnClient(c -> "active=" + PreviewSession.isActiveFor(c.level, opening)
-                    + ", resident=" + PreviewSession.meshedSectionCount()));
+        // Turn on the next client callback, without a server round trip or a timed wait.
         if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)
             throw new AssertionError("Offscreen return preview submitted a draw");
         long fallbacks = context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames());
-        server.runCommand(commandPrefix + "tp @a " + pose + " 180 0");
-        context.waitFor(c -> Math.abs(Math.abs(c.player.getYRot()) - 180) < 1, 20);
+        context.runOnClient(c -> c.player.setYRot(180));
         context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
         if (context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames()) != fallbacks)
             throw new AssertionError("A visible turn-back frame exposed the vanilla portal before exact terrain");

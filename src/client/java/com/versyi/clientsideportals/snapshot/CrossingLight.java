@@ -20,6 +20,10 @@ record CrossingLight(Layer block, Layer sky) {
                 copy(engine, LightLayer.SKY, columns, source.dimensionType().hasSkyLight()));
     }
 
+    static Layer copyBlock(ClientLevel source, List<ChunkPos> columns) {
+        return copy(source.getChunkSource().getLightEngine(), LightLayer.BLOCK, columns, false);
+    }
+
     private static Layer copy(LevelLightEngine live, LightLayer type, List<ChunkPos> columns, boolean sky) {
         var copy = new Long2ObjectOpenHashMap<DataLayer>();
         var layer = live.getLayerListener(type);

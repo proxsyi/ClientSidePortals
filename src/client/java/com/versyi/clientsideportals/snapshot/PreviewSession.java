@@ -148,6 +148,12 @@ final class PreviewSession {
         try {
             active = next;
             queueNearby(client, region, light);
+            if (confirmedReturn && client.player != null && client.gameRenderer.mainCamera() != null) {
+                var camera = client.gameRenderer.mainCamera();
+                var projection = camera.getViewRotationProjectionMatrix(new Matrix4f())
+                        .mul(camera.getViewRotationMatrix(new Matrix4f()).invert());
+                next.predictTurn(client, client.player.getEyePosition(), projection);
+            }
             next.pumpNative();
         } catch (RuntimeException failure) {
             stop();
