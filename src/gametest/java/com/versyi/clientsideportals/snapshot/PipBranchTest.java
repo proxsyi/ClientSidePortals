@@ -60,13 +60,16 @@ public final class PipBranchTest implements FabricClientGameTest {
             marker(server, OW, "cyan_concrete", 24, 24, 41);
             marker(server, N, "lime_concrete", -18, 48, -3);
             server.runCommand(N + "fill -18 150 47 -3 150 47 minecraft:light[level=15]");
-            capture(context, world.getConnection()::waitForChunksRender, server, cache, ROOT, LAND, 4);
-            capture(context, world.getConnection()::waitForChunksRender, server, cache, LEFT, LEFT_LAND, 18);
-            capture(context, world.getConnection()::waitForChunksRender, server, cache, RIGHT, RIGHT_LAND, 18);
-            capture(context, world.getConnection()::waitForChunksRender, server, cache, DEEP, DEEP_LAND, 44);
+            if (PipBranchTextProbe.ENABLED) PipBranchTextProbe.create(server);
+            capture(context, world.getConnection()::waitForChunksRender, server, cache, ROOT, LAND, 4, null);
+            capture(context, world.getConnection()::waitForChunksRender, server, cache, LEFT, LEFT_LAND, 18, null);
+            capture(context, world.getConnection()::waitForChunksRender, server, cache, RIGHT, RIGHT_LAND, 18, PipBranchTextProbe.ENABLED ? PipBranchTextProbe.NEAR : null);
+            capture(context, world.getConnection()::waitForChunksRender, server, cache, DEEP, DEEP_LAND, 44, PipBranchTextProbe.ENABLED ? PipBranchTextProbe.LEAF : null);
+            if (PipBranchTextProbe.ENABLED) PipBranchTextProbe.removeLive(server);
             position(server, OW, -1.5, 0);
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                     && client.gui.screen() == null && Math.abs(client.player.getZ() + 1.5) < .03, 240);
+            if (PipBranchTextProbe.ENABLED) PipBranchTextProbe.assertNoHostLabels(context);
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             try {
                 context.waitFor(client -> proof(LEFT) != null && proof(RIGHT) != null && proof(DEEP) != null, 390);
@@ -83,6 +86,8 @@ public final class PipBranchTest implements FabricClientGameTest {
             var readback = colors(context, left, right, deep);
             if (Arrays.stream(readback).anyMatch(number -> number < 20))
                 throw new AssertionError("Missing red/cyan/lime in its own root polygon: " + Arrays.toString(readback));
+            if (PipBranchTextProbe.ENABLED)
+                PipBranchTextProbe.verifyForeground(context, server, right, deep);
             position(server, OW, -1.5, -47);
             context.waitFor(client -> client.player.getYRot() < -45 && proof(LEFT) == null && proof(RIGHT) != null, 160);
             var rightOnly = context.computeOnClient(client -> proof(RIGHT));
@@ -90,6 +95,16 @@ public final class PipBranchTest implements FabricClientGameTest {
                 throw new AssertionError("An offscreen sibling forced the visible branch to reload");
             var rightPixels = colors(context, null, rightOnly, null)[1];
             if (rightPixels < 20) throw new AssertionError("Visible remaining sibling went blank: " + rightPixels);
+            if (PipBranchTextProbe.ENABLED) {
+                PipBranchTextProbe.verifyText(context, rightOnly, null, "pip-text-left-offscreen");
+                position(server, OW, -1.5, 0);
+                context.waitFor(c -> Math.abs(c.player.getYRot()) < .1 && proof(DEEP) != null && proof(RIGHT) != null, 180);
+                var restoredRight = context.computeOnClient(c -> proof(RIGHT));
+                if (restoredRight.target() != right.target())
+                    throw new AssertionError("The visible sibling reloaded while the other returned onscreen");
+                PipBranchTextProbe.verifyText(context, restoredRight, context.computeOnClient(c -> proof(DEEP)),
+                        "pip-text-restored");
+            }
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP branches painted left/right/deeper in disjoint host polygons {}, surviving sibling pixels={}",
                     Arrays.toString(readback), rightPixels);
@@ -123,14 +138,16 @@ public final class PipBranchTest implements FabricClientGameTest {
     }
 
     private static void capture(ClientGameTestContext context, Runnable waitForChunks, TestServerContext server, Path cache,
-                                PortalOpening viewer, PortalOpening destination, int z) {
+                                PortalOpening viewer, PortalOpening destination, int z, PipBranchTextProbe.Label label) {
         position(server, destination.dimension().equals("minecraft:overworld") ? OW : N, z, 0);
         context.waitFor(client -> client.level.dimension().identifier().toString().equals(destination.dimension())
                 && client.gui.screen() == null && Math.abs(client.player.getZ() - z) < .03
                 && PortalOpening.at(client.level, destination.corner()).filter(destination::equals).isPresent(), 240);
         waitForChunks.run();
+        if (label != null) context.waitFor(client -> PipBranchTextProbe.hasLive(client, label), 100);
         var root = context.computeOnClient(client -> NetherSnapshots.encodeRegion(
                 NetherSnapshots.capture(client.level, client.player.chunkPosition(), client.player.getEyePosition(), 1)));
+        if (label != null) PipBranchTextProbe.requireCaptured(root, label);
         root.put("viewer", viewer.toTag());
         root.put("destination", destination.toTag());
         var file = NetherSnapshots.fileFor(cache, viewer);

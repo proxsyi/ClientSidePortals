@@ -221,7 +221,8 @@ def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPr
 if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
     throw new GradleException('Select the stock End crossing fixture to test PIP sharpening.')
 def pipLoopFixtureOnly = providers.gradleProperty('portalPipLoopFixtureOnly').isPresent()
-def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent()
+def pipBranchTextFixtureOnly = providers.gradleProperty('portalPipBranchTextFixtureOnly').isPresent()
+def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent() || pipBranchTextFixtureOnly
 def pipMixedFixtureOnly = providers.gradleProperty('portalPipMixedFixtureOnly').isPresent()
 def pipVerticalFixtureOnly = providers.gradleProperty('portalPipVerticalFixtureOnly').isPresent()
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
@@ -232,6 +233,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipVerticalFixtureOnly', pipVerticalFixtureOnly)
     inputs.property('portalPipMixedFixtureOnly', pipMixedFixtureOnly)
     inputs.property('portalPipBranchFixtureOnly', pipBranchFixtureOnly)
+    inputs.property('portalPipBranchTextFixtureOnly', pipBranchTextFixtureOnly)
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
     inputs.property('portalPipEndCrossingFixtureOnly', pipEndCrossingFixtureOnly)
     if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly].count { it } > 1)
@@ -319,6 +321,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipMixed', 'true'
     if (pipBranchFixtureOnly || pipLoopFixtureOnly)
         systemProperty 'clientSidePortals.testPipBranches', 'true'
+    if (pipBranchTextFixtureOnly)
+        systemProperty 'clientSidePortals.testPipBranchText', 'true'
     if (pipLoopFixtureOnly)
         systemProperty 'clientSidePortals.testPipLoop', 'true'
     if (pipEndCrossingFixtureOnly)
