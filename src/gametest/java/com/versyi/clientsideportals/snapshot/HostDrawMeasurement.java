@@ -128,9 +128,10 @@ public final class HostDrawMeasurement {
             long drawBefore = context.computeOnClient(client -> PreviewSession.frameCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitTicks(52);
-            int prewarmed = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
-            if (context.computeOnClient(client -> PreviewSession.frameCount()) != drawBefore)
-                throw new AssertionError("Outer prewarm drew an aperture outside its allowed distance");
+            int prewarmed = context.computeOnClient(client -> PreviewSession.distantMeshedSectionCount());
+            if (context.computeOnClient(client -> PreviewSession.frameCount() != drawBefore
+                    || PreviewSession.activeTarget() != null || PreviewSession.isActiveFor(client.level, portal)))
+                throw new AssertionError("Outer prewarm activated or drew an aperture outside its allowed distance");
             if (control && prewarmed != 0)
                 throw new AssertionError("The control unexpectedly detected the portal while facing away");
             if (!control && prewarmed < 2)
