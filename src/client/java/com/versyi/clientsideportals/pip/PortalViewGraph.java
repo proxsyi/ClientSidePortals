@@ -1,0 +1,226 @@
+package com.versyi.clientsideportals.pip;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Objects;
+import java.util.PriorityQueue;
+
+/** Builds one renderer-neutral graph from exact, clipped, already confirmed views. */
+public final class PortalViewGraph {
+    private PortalViewGraph() {}
+
+    public enum Availability { RESIDENT, PREPARING, UNKNOWN }
+    public enum Decision {
+        RENDER, REUSE, NOT_VISIBLE, DEFERRED_LINK, DEFERRED_BUDGET, DEFERRED_FEEDBACK
+    }
+
+    /**
+     * Immutable equality witness for equivalent work. Include world scope, exact source/destination
+     * route, snapshot/scene revision, complete camera, clipped-mask shape and environment configuration/revisions.
+     * It is not just a portal ID. Coverage and chosen render target are also checked by the scheduler.
+     */
+    public record Projection<K>(K work, PortalPixelPolicy.Mask mask, Availability availability) {
+        public Projection {
+            Objects.requireNonNull(work);
+            Objects.requireNonNull(mask);
+            Objects.requireNonNull(availability);
+        }
+    }
+
+    /**
+     * Only the projection adapter knows what a detached scene actually contains. The adapter clips
+     * child masks to parent visibility and should enumerate lazily. No query loads chunks or starts I/O.
+     */
+    @FunctionalInterface public interface Children<K> {
+        Iterable<Projection<K>> of(Occurrence<K> parent);
+    }
+
+    public record Budget(long renderPixels, int discoveryUnits) {
+        public Budget {
+            if (renderPixels < 0 || discoveryUnits < 0) throw new IllegalArgumentException("Negative budget");
+        }
+    }
+
+    /** Parent/source indices identify occurrences, not necessarily distinct rendered work. */
+    public record Occurrence<K>(int id, int parent, int depth, Projection<K> view,
+                                PortalPixelPolicy.Target target, Decision decision, int source) {
+        public boolean terminal() { return decision == Decision.NOT_VISIBLE; }
+    }
+
+    public record Plan<K>(List<Occurrence<K>> occurrences, List<Occurrence<K>> renderOrder,
+                          long renderedPixels, int examined, boolean discoveryDeferred) {}
+
+    private record QueueEntry<K>(int parent, int depth, int order, Projection<K> projection) {}
+    private record Work<K>(K key, PortalPixelPolicy.Mask mask) {}
+
+    public static <K> Plan<K> build(PortalPixelPolicy.Framebuffer framebuffer, Budget budget,
+                                    Iterable<Projection<K>> roots, Children<K> children) {
+        Objects.requireNonNull(framebuffer);
+        Objects.requireNonNull(budget);
+        Objects.requireNonNull(roots);
+        Objects.requireNonNull(children);
+        var queue = new PriorityQueue<QueueEntry<K>>(Comparator.<QueueEntry<K>>comparingInt(QueueEntry::depth)
+                .thenComparing(Comparator.comparingDouble((QueueEntry<K> entry) ->
+                        entry.projection.mask.coveredPixels()).reversed()).thenComparingInt(QueueEntry::order));
+        var nodes = new ArrayList<Occurrence<K>>();
+        var rendered = new ArrayList<Occurrence<K>>();
+        var equivalent = new HashMap<Work<K>, Integer>();
+        var rootBatch = enqueue(queue, roots, null, 1, 0, budget.discoveryUnits);
+        int examined = rootBatch.next;
+        boolean deferredDiscovery = rootBatch.deferred;
+        long pixels = 0;
+        while (!queue.isEmpty()) {
+            var next = queue.remove();
+            var projection = next.projection;
+            var target = PortalPixelPolicy.target(framebuffer, projection.mask, next.depth);
+            int id = nodes.size();
+            int source = -1;
+            Decision decision;
+            if (target == null) decision = Decision.NOT_VISIBLE;
+            else if (projection.availability != Availability.RESIDENT) decision = Decision.DEFERRED_LINK;
+            else {
+                var work = new Work<>(projection.work, projection.mask);
+                Integer duplicate = equivalent.get(work);
+                if (duplicate != null) {
+                    // Shallower work with identical projected coverage has equal or better pixel density.
+                    source = duplicate;
+                    decision = Decision.REUSE;
+                } else if (target.pixels() > budget.renderPixels - pixels) decision = Decision.DEFERRED_BUDGET;
+                else {
+                    equivalent.put(work, id);
+                    pixels += target.pixels();
+                    source = id;
+                    decision = Decision.RENDER;
+                }
+            }
+            var node = new Occurrence<>(id, next.parent, next.depth, projection, target, decision, source);
+            nodes.add(node);
+            if (decision != Decision.RENDER) continue;
+            rendered.add(node);
+            // A scheduled node may have cached children even if no new discovery slots remain.
+            // Do not consult its supplier once exhausted; renderer can keep prior proven coverage.
+            if (examined == budget.discoveryUnits) {
+                deferredDiscovery = true;
+                continue;
+            }
+            var batch = enqueue(queue, Objects.requireNonNull(children.of(node)), node, next.depth + 1,
+                    examined, budget.discoveryUnits);
+            examined = batch.next;
+            deferredDiscovery |= batch.deferred;
+        }
+        // A shared view may be needed by a different same-depth branch. Dependencies are not
+        // necessarily depth-ordered, so produce a true iterative child-before-parent order.
+        var order = compositingOrder(nodes, rendered);
+        return new Plan<>(List.copyOf(nodes), order, pixels, examined, deferredDiscovery);
+    }
+
+    private record Batch(int next, boolean deferred) {}
+
+    private static <K> Batch enqueue(PriorityQueue<QueueEntry<K>> queue, Iterable<Projection<K>> projections,
+                                      Occurrence<K> parent, int depth, int used, int limit) {
+        var iterator = projections.iterator();
+        while (used < limit && iterator.hasNext()) {
+            var projected = Objects.requireNonNull(iterator.next());
+            if (parent != null && !isWithin(projected.mask, parent.view.mask))
+                throw new IllegalArgumentException("Child mask was not clipped to its parent");
+            queue.add(new QueueEntry<>(parent == null ? -1 : parent.id, depth, used, projected));
+            used++;
+        }
+        return new Batch(used, used == limit && iterator.hasNext());
+    }
+
+    private static boolean isWithin(PortalPixelPolicy.Mask child, PortalPixelPolicy.Mask parent) {
+        if (child.coveredPixels() == 0) return true;
+        double tolerance = 1e-7;
+        return child.left() >= parent.left() - tolerance && child.top() >= parent.top() - tolerance
+                && child.right() <= parent.right() + tolerance && child.bottom() <= parent.bottom() + tolerance
+                && child.coveredPixels() <= parent.coveredPixels() + tolerance;
+    }
+
+    private static <K> List<Occurrence<K>> compositingOrder(List<Occurrence<K>> nodes, List<Occurrence<K>> rendered) {
+        var order = topological(nodes, rendered);
+        if (order.size() == rendered.size()) return order;
+        // Remove only aliases in a strongly-connected component. A third branch
+        // that depends on a resolved draw from a cycle still keeps its valid alias.
+        int[] groups = feedbackGroups(nodes);
+        for (int i = 0; i < nodes.size(); i++) {
+            var node = nodes.get(i);
+            if (node.decision == Decision.REUSE && node.parent >= 0 && groups[node.parent] == groups[node.source])
+                nodes.set(i, new Occurrence<>(node.id, node.parent, node.depth, node.view, node.target,
+                        Decision.DEFERRED_FEEDBACK, -1));
+        }
+        return topological(nodes, rendered);
+    }
+
+    private static int[] feedbackGroups(List<? extends Occurrence<?>> nodes) {
+        // Iterative Kosaraju; only dependency identity matters here, never depth or size.
+        var forward = new ArrayList<List<Integer>>(nodes.size());
+        var backward = new ArrayList<List<Integer>>(nodes.size());
+        for (int i = 0; i < nodes.size(); i++) {
+            forward.add(new ArrayList<>());
+            backward.add(new ArrayList<>());
+        }
+        for (var node : nodes) {
+            if (node.parent < 0 || node.source < 0) continue;
+            forward.get(node.parent).add(node.source);
+            backward.get(node.source).add(node.parent);
+        }
+        var stack = new ArrayDeque<Integer>();
+        var completed = new ArrayList<Integer>();
+        var seen = new boolean[nodes.size()];
+        for (var node : nodes) {
+            if (seen[node.id]) continue;
+            stack.push(node.id);
+            while (!stack.isEmpty()) {
+                int next = stack.pop();
+                if (next < 0) {
+                    completed.add(~next);
+                } else if (!seen[next]) {
+                    seen[next] = true;
+                    stack.push(~next);
+                    for (int child : forward.get(next)) if (!seen[child]) stack.push(child);
+                }
+            }
+        }
+        var component = new int[nodes.size()];
+        Arrays.fill(component, -1);
+        for (int i = completed.size() - 1; i >= 0; i--) {
+            int next = completed.get(i);
+            if (component[next] != -1) continue;
+            component[next] = next;
+            stack.push(next);
+            while (!stack.isEmpty()) {
+                for (int parent : backward.get(stack.pop())) if (component[parent] == -1) {
+                    component[parent] = next;
+                    stack.push(parent);
+                }
+            }
+        }
+        return component;
+    }
+
+    private static <K> List<Occurrence<K>> topological(List<Occurrence<K>> nodes, List<Occurrence<K>> rendered) {
+        var parents = new ArrayList<List<Integer>>(nodes.size());
+        var dependencies = new int[nodes.size()];
+        for (int i = 0; i < nodes.size(); i++) parents.add(new ArrayList<>());
+        for (var node : nodes) {
+            if (node.parent < 0 || node.source < 0) continue;
+            parents.get(node.source).add(node.parent);
+            dependencies[node.parent]++;
+        }
+        var ready = new PriorityQueue<Occurrence<K>>(Comparator.<Occurrence<K>>comparingInt(Occurrence::depth)
+                .reversed().thenComparingInt(Occurrence::id));
+        for (var node : rendered) if (dependencies[node.id] == 0) ready.add(node);
+        var result = new ArrayList<Occurrence<K>>(rendered.size());
+        while (!ready.isEmpty()) {
+            var node = ready.remove();
+            result.add(node);
+            for (int parent : parents.get(node.id)) if (--dependencies[parent] == 0) ready.add(nodes.get(parent));
+        }
+        return List.copyOf(result);
+    }
+}
