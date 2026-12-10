@@ -53,3 +53,9 @@ This is a runtime integration and verification plan. Its ownership contract is c
   publication of the old revision, and exactly one fenced retirement per owner. Keep a
   vanilla/no-cache baseline, arbitrary third-party servers and shader packs don't count
   as verified by this stock isolated fixture.
+
+## Authoritative descendant generation control
+
+An exact loaded first child is not enough to retain an earlier branch: every submitted child route and deeper route must still have the recorded path, filesystem identity, length, and modification stamp. The native End retention entry point deduplicates those checks, rejects more than eight distinct assets, stops trying additional local metadata reads when its time budget expires, and refuses adoption on any mismatch or unavailable identity. It never reopens a payload or rechecks files during render/tick. A metadata check is not a hard real-time guarantee on abnormal storage.
+
+On exact `e9fbafd`, the muted Sodium negative changed only the nested **grandchild** cache's inode with its original size+mtime, immediately before native End contact. Baseline had carried 78 held frames, 101 live frames and two pins. The corrected run completed the native landing with zero stale frames and zero pins; the single metadata pass rejected after one stat (551 µs). The unchanged control used one successful two-stat pass (278 µs) and kept both exact graph resources with 7,744 / 7,744 / 5,330 before / first-held / first-live deep pixels. These are measured samples on the tested Mac, not maximum times.
