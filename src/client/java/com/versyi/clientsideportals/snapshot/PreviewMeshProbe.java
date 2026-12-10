@@ -46,8 +46,8 @@ public final class PreviewMeshProbe {
     }
 
     public static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client,
-                                                                                      NetherLanding landing) {
-        return PreviewSession.retainArrival(client, landing);
+            ClientLevel destination, NetherLanding landing) {
+        return PreviewSession.retainArrival(client, destination, landing);
     }
 
     public static com.versyi.clientsideportals.transition.SnapshotArrival retainEndArrival(Minecraft client,

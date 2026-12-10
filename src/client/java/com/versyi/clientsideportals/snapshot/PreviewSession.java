@@ -65,7 +65,10 @@ final class PreviewSession {
     private static final boolean PIP_SHARPEN_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipSharpen");
     private static final boolean PIP_END_ROOT_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipEndRoot")
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
-    private static final boolean PIP_BRANCH_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipBranches") || PIP_END_ROOT_FIXTURE;
+    private static final boolean PIP_NETHER_HANDOFF_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipNetherHandoff")
+            && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
+    private static final boolean PIP_BRANCH_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipBranches")
+            || PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE;
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || PIP_MIXED_FIXTURE || PIP_BRANCH_FIXTURE)
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
@@ -444,9 +447,14 @@ final class PreviewSession {
                 landing.yaw(), landing.pitch(), current.lastProjection, true, null, null);
     }
 
-    static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client, NetherLanding landing) {
+    static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client,
+            ClientLevel destination, NetherLanding landing) {
         Active current = active;
-        return hasArrivalSource(client, current, landing) ? retainObservedArrival(client, landing, current) : null;
+        if (!hasArrivalSource(client, current, landing)) return null;
+        // Called only after the native packet dispatcher matched the independently observed
+        // stock landing to this active cached exit. Use the actual new ClientLevel.
+        return retainObservedArrival(client, landing, current,
+                PIP_NETHER_HANDOFF_FIXTURE ? destination : null);
     }
 
     static com.versyi.clientsideportals.transition.SnapshotArrival retainEndArrival(Minecraft client,
@@ -468,11 +476,6 @@ final class PreviewSession {
     }
 
     private static com.versyi.clientsideportals.transition.SnapshotArrival retainObservedArrival(
-            Minecraft client, NetherLanding landing, Active current) {
-        return retainObservedArrival(client, landing, current, null);
-    }
-
-    private static com.versyi.clientsideportals.transition.SnapshotArrival retainObservedArrival(
             Minecraft client, NetherLanding landing, Active current, ClientLevel destination) {
         // Validate coverage without submitting a GPU frame before the respawn
         // packet can install the destination. This view is never shown until the
@@ -484,7 +487,8 @@ final class PreviewSession {
                 || current.select(view.clip(), view.bounds(), view.eye(),
                         client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
         current.arrivalReferences++;
-        var graph = PIP_END_ROOT_FIXTURE && destination != null ? retainPipEnd(client, destination, landing, current) : null;
+        var graph = destination != null && (current.endOpening == null ? PIP_NETHER_HANDOFF_FIXTURE : PIP_END_ROOT_FIXTURE)
+                ? retainPip(client, destination, landing, current) : null;
         var child = graph == null ? detachNestedForArrival(client, current) : null;
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
             private boolean closed;
@@ -703,7 +707,7 @@ final class PreviewSession {
             drawPrimary(context);
         } finally {
             drawAdoptedChild(context);
-            if (PIP_END_ROOT_FIXTURE) drawAdoptedPip(context);
+            if (PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE) drawAdoptedPip(context);
         }
     }
 
@@ -882,6 +886,11 @@ final class PreviewSession {
                 liveCoverageGapFrames++;
                 return;
             }
+            if (PIP_NETHER_HANDOFF_FIXTURE && !dissolving && session.pendingNetherPip instanceof PipBranchFrame frame
+                    && session.lastPipPaint.equals(frame.signature())) {
+                var publication = frame.presented(client, session, session.viewer, destinationEye);
+                if (publication != null) session.pipPresented = publication;
+            }
             session.establishedLive = true;
             session.lastNativeSections = session.selectedNativeSections;
             session.lastCompleteView = session.view;
@@ -968,7 +977,7 @@ final class PreviewSession {
             PreviewTiming.submit(submit);
             if (PIP_END_ROOT_FIXTURE && endGraph instanceof PipBranchFrame frame
                     && session.lastPipPaint.equals(frame.signature())) {
-                var publication = frame.presented(client, session);
+                var publication = frame.presented(client, session, session.endOpening, map.landingEye());
                 if (publication != null) session.pipPresented = publication;
             }
             if (complete) {
@@ -1132,7 +1141,7 @@ final class PreviewSession {
 
     private record PipRevision(SnapshotRegion region, Object models, boolean ambient, int biomeBlend, boolean leaves) {}
     private record PipLanding(String dimension, Vec3 position, Object child) {}
-    private record PipPresented(PortalCacheScope scope, EndPortalPatch source, PipRevision revision, long age,
+    private record PipPresented(PortalCacheScope scope, Object source, Vec3 eye, PipRevision revision, long age,
             PipBorrow root, List<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>> resources,
             List<PipSharpenNode> topology, List<PipRetainFiles.Route> routes) {}
 
@@ -1365,16 +1374,19 @@ final class PreviewSession {
                 root.biomeBlendRadius, root.cutoutLeaves);
     }
 
-    private static PipHeldGraph retainPipEnd(Minecraft client, ClientLevel destination, NetherLanding landing, Active root) {
+    private static PipHeldGraph retainPip(Minecraft client, ClientLevel destination, NetherLanding landing, Active root) {
         var submitted = root.pipPresented;
-        if (submitted == null || !submitted.source.equals(root.endOpening)
+        var source = root.endOpening == null ? root.viewer : root.endOpening;
+        String dimension = destination.dimension().identifier().toString();
+        if (submitted == null || !submitted.source.equals(source) || root.snapshotForDisplay == null
+                || !dimension.equals(root.snapshotForDisplay.destinationDimension())
                 || !submitted.scope.equals(PortalCacheScope.current(client)) || !submitted.revision.equals(pipRevision(root))
                 || submitted.root.source.prepared == null) return null;
         var edge = submitted.root.source;
         var first = edge.prepared;
         var opening = first.nether() == null ? first.end() : first.nether();
         var identity = new PortalLease.Identity<PortalCacheScope, Object, PipRevision>(submitted.scope, submitted.source,
-                new PipLanding(destination.dimension().identifier().toString(), landing.position(), opening), submitted.revision);
+                new PipLanding(dimension, landing.position(), opening), submitted.revision);
         // A valid first-child block pattern is not evidence that the submitted
         // grandchild still belongs to the saved route. Validate all source
         // generations once, before acquiring any scene or target pins.
@@ -1389,7 +1401,7 @@ final class PreviewSession {
         if (pinned == null) return null;
         if (heldPip != null) heldPip.close();
         heldPip = new PipHeldGraph(identity, pinned, first, edge, submitted.root.aperture,
-                root.endTransform.landingEye(), destination, submitted);
+                submitted.eye, destination, submitted);
         return heldPip;
     }
 
@@ -1949,7 +1961,7 @@ final class PreviewSession {
                     queueNearby(scene, client, prepared.region(), prepared.light());
                     edge.scene = scene;
                     edge.prepared = prepared;
-                    if (PIP_END_ROOT_FIXTURE && depth < 0) {
+                    if ((PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE) && depth < 0) {
                         scene.pipManaged = true;
                         edge.sceneOwner = new PortalCrossingResources.Resource<>(scene, RenderSystem::queueFencedTask, scene::close);
                     }
@@ -2170,7 +2182,7 @@ final class PreviewSession {
             return new PipBranchSignature(paint(), sorted.stream().map(PipBranchDraw::children).toList(), roots);
         }
 
-        PipPresented presented(Minecraft client, Active root) {
+        PipPresented presented(Minecraft client, Active root, Object opening, Vec3 eye) {
             // This first End proof adopts one first-child path, but all of its
             // already composited descendants are retained and pinned separately.
             if (roots.size() != 1 || sorted.size() < 2) return null;
@@ -2187,10 +2199,10 @@ final class PreviewSession {
                     return null;
                 actual.add(new PortalCrossingResources.Presented<>(edge, edge.sceneOwner, scene.pipTargetOwner));
                 topology.add(new PipSharpenNode(edge, entry.current.view.geometry, entry.current.view.layers, entry.children));
-                var opening = edge.prepared.nether() == null ? edge.prepared.end() : edge.prepared.nether();
-                routes.add(new PipRetainFiles.Route(opening, edge.prepared.stamp()));
+                var routeOpening = edge.prepared.nether() == null ? edge.prepared.end() : edge.prepared.nether();
+                routes.add(new PipRetainFiles.Route(routeOpening, edge.prepared.stamp()));
             }
-            return new PipPresented(scope, root.endOpening, pipRevision(root), worldFrames, roots.getFirst(),
+            return new PipPresented(scope, opening, eye, pipRevision(root), worldFrames, roots.getFirst(),
                     List.copyOf(actual), List.copyOf(topology), List.copyOf(routes));
         }
 
@@ -2365,6 +2377,7 @@ final class PreviewSession {
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
         PipPresented pipPresented;
+        PipRenderFrame pendingNetherPip;
         boolean pipManaged;
         PortalCrossingResources.Resource<RenderTarget> pipTargetOwner;
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
@@ -2928,6 +2941,7 @@ final class PreviewSession {
                 if (pip == null) pip = new PipChain();
                 pipFrame = pip.prepare(client, this, clip, plane, eye, sourceClip, mask, textCamera, now);
             }
+            if (PIP_NETHER_HANDOFF_FIXTURE && !nested && viewer != null) pendingNetherPip = pipFrame;
             var pipPaint = pipFrame == null ? List.of() : pipFrame.signature();
             var child = netherFixture || PIP_END_ROOT_FIXTURE && !nested && endOpening != null
                     ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);

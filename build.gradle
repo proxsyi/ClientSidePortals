@@ -216,6 +216,10 @@ def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixt
 def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFixture').isPresent()
 if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
     throw new GradleException('Select the nested handoff fixture before choosing its End route.')
+def pipNetherHandoffFixtureOnly = providers.gradleProperty('portalPipNetherHandoffFixtureOnly').isPresent()
+def pipNetherStaleControl = providers.gradleProperty('portalPipNetherStaleControl').isPresent()
+if (pipNetherStaleControl && !pipNetherHandoffFixtureOnly)
+    throw new GradleException('Select the stock Nether crossing fixture for its stale-cache control.')
 def pipEndCrossingFixtureOnly = providers.gradleProperty('portalPipEndCrossingFixtureOnly').isPresent()
 def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPresent()
 if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
@@ -234,9 +238,10 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipBranchFixtureOnly', pipBranchFixtureOnly)
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
     inputs.property('portalPipEndCrossingFixtureOnly', pipEndCrossingFixtureOnly)
-    if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly].count { it } > 1)
+    inputs.property('portalPipNetherHandoffFixtureOnly', pipNetherHandoffFixtureOnly)
+    if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly, pipNetherHandoffFixtureOnly].count { it } > 1)
         throw new GradleException('Choose one PIP fixture.')
-    if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
+    if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly || pipNetherHandoffFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
             || timedArrivalFixtureOnly || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly
             || endFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
             || contentFixturesOnly || irisRoute || providers.gradleProperty('portalVanillaPort').isPresent()))
@@ -286,8 +291,9 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
-            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
-        def route = pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
+            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly || pipNetherHandoffFixtureOnly) {
+        def route = pipNetherHandoffFixtureOnly ? 'PipNetherCrossingTest'
+                : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
                 : pipMixedFixtureOnly ? 'PipMixedTest'
@@ -323,6 +329,10 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipLoop', 'true'
     if (pipEndCrossingFixtureOnly)
         systemProperty 'clientSidePortals.testPipEndRoot', 'true'
+    if (pipNetherHandoffFixtureOnly)
+        systemProperty 'clientSidePortals.testPipNetherHandoff', 'true'
+    if (pipNetherStaleControl)
+        systemProperty 'clientSidePortals.testPipNetherStale', 'true'
     if (pipSharpenFixture)
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
     if (timedArrivalFixtureOnly)

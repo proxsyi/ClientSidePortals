@@ -1,0 +1,267 @@
+package com.versyi.clientsideportals.snapshot;
+
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.Strategy;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+
+/** Native Nether outer and two distinct nested links, all taught by actual stock transfers. */
+@SuppressWarnings("UnstableApiUsage")
+public final class PipNetherCrossingTest implements FabricClientGameTest {
+    private static final String N = "execute in minecraft:the_nether run ";
+    private static final String OW = "execute in minecraft:overworld run ";
+    private static final PortalOpening OUTER = opening("minecraft:overworld", 62, 85, 2);
+    private static final PortalOpening LANDING = opening("minecraft:the_nether", 6, 65, 0);
+    private static final PortalOpening CHILD = opening("minecraft:the_nether", 6, 65, 8);
+    private static final PortalOpening CHILD_EXIT = opening("minecraft:overworld", 62, 85, 68);
+    private static final PortalOpening DEEP = opening("minecraft:overworld", 62, 85, 93);
+    private static final PortalOpening DEEP_EXIT = opening("minecraft:the_nether", 6, 92, 12);
+    private static final BlockPos LIME = new BlockPos(8, 95, 22);
+
+    @Override public void runTest(ClientGameTestContext context) {
+        if (!Boolean.getBoolean("clientSidePortals.testPipNetherHandoff")) return;
+        var watch = new Watch();
+        LevelRenderEvents.END_MAIN.register(ignored -> watch.observe(Minecraft.getInstance()));
+        boolean stale = Boolean.getBoolean("clientSidePortals.testPipNetherStale");
+        try (var world = context.worldBuilder().create()) {
+            var server = world.getServer();
+            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            context.runOnClient(client -> {
+                if (client.options.getSoundSourceVolume(SoundSource.MASTER) != 0f) throw new AssertionError("Not muted");
+                client.options.fovEffectScale().set(0d);
+                client.options.bobView().set(false);
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
+            server.runCommand("gamemode creative @a");
+            server.runCommand("gamerule minecraft:advance_time false");
+            server.runCommand("gamerule minecraft:advance_weather false");
+            server.runCommand(OW + "time set noon");
+            server.runCommand(OW + "weather clear");
+            server.runCommand(OW + "forceload add 48 -16 79 111");
+            server.runCommand(N + "forceload add 0 -16 15 31");
+            context.waitTicks(38);
+            server.runCommand(OW + "fill 55 85 -9 74 97 16 minecraft:air");
+            server.runCommand(OW + "fill 55 84 -9 74 84 16 minecraft:stone");
+            server.runCommand(OW + "fill 55 85 56 74 97 108 minecraft:air");
+            server.runCommand(OW + "fill 55 84 56 74 84 108 minecraft:stone");
+            server.runCommand(N + "fill 1 65 -8 14 77 25 minecraft:air");
+            server.runCommand(N + "fill 1 64 -8 14 64 25 minecraft:polished_blackstone_bricks");
+            // The deep destination is vertically separate; its lime wall is
+            // outside the direct source or actual landing camera frustums.
+            server.runCommand(N + "fill 1 92 6 14 105 25 minecraft:air");
+            server.runCommand(N + "fill 1 91 6 14 91 25 minecraft:polished_blackstone_bricks");
+            server.runCommand(N + "fill 2 92 22 14 102 22 minecraft:lime_concrete");
+            server.runCommand(N + "fill 3 94 21 13 96 21 minecraft:light[level=15]");
+            frame(server, OW, OUTER);
+            frame(server, OW, CHILD_EXIT);
+            frame(server, OW, DEEP);
+            frame(server, N, LANDING);
+            frame(server, N, CHILD);
+            frame(server, N, DEEP_EXIT);
+            var codec = PalettedContainer.codecRW(BlockState.CODEC, Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY),
+                    Blocks.AIR.defaultBlockState());
+            var ready = world.getConnection();
+            var finalRecord = teach(context, ready::waitForChunksRender, server, cache, N, "8.5 92 15", "8.5 92 12.5",
+                    DEEP_EXIT, DEEP, codec);
+            if (!finalRecord.blockState(LIME).orElseThrow().is(Blocks.CONCRETE.lime()))
+                throw new AssertionError("Actual deepest destination failed to capture its lime marker");
+            var firstChild = teach(context, ready::waitForChunksRender, server, cache, OW, "64.5 85 65", "64.5 85 68.5",
+                    CHILD_EXIT, CHILD, codec);
+            if (PortalOpening.at("minecraft:overworld", DEEP.corner(), firstChild::blockState, true).filter(DEEP::equals).isEmpty())
+                throw new AssertionError("Actual child's cache lacks the exact deep opening");
+            var root = teach(context, ready::waitForChunksRender, server, cache, N, "8.5 65 -3", "8.5 65 .5",
+                    LANDING, OUTER, codec);
+            if (PortalOpening.at("minecraft:the_nether", CHILD.corner(), root::blockState, true).filter(CHILD::equals).isEmpty())
+                throw new AssertionError("Actual root's cache lacks the exact first child");
+
+            context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
+            cooldown(server);
+            server.runCommand(OW + "tp @a 64.5 85 -.5 0 0");
+            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
+                    && Math.abs(client.player.getZ() + .5) < .025, 220);
+            context.runOnClient(client -> { watch.armed = true; AutomaticPreviews.enable(true); });
+            try {
+                context.waitFor(client -> watch.before.isDone(), 390);
+            } catch (AssertionError missing) {
+                throw new AssertionError(context.computeOnClient(client -> "Nether PIP source never published: "
+                        + PreviewSession.pipBranchProofs() + "; " + PreviewSession.pipStageSummary()), missing);
+            }
+            if (watch.before.join() < 20 || watch.source.size() != 2)
+                throw new AssertionError("Source Nether pane lacks its deepest lime pixels: " + watch.before.join());
+            if (stale) replaceDeeper(NetherSnapshots.fileFor(cache, DEEP));
+            long beforeChecks = context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts());
+            long beforeHeld = context.computeOnClient(client -> PreviewSession.pipHeldFrames());
+            long beforeLive = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
+            cooldown(server);
+            server.runCommand(OW + "tp @a 64.5 85 2.5 0 0");
+            context.waitFor(client -> client.level.dimension().equals(Level.NETHER), 320);
+            if (stale) {
+                context.waitFor(client -> client.gui.screen() == null, 220);
+                context.waitTicks(15);
+                if (context.computeOnClient(client -> PreviewSession.pipHeldFrames()) != beforeHeld
+                        || context.computeOnClient(client -> PreviewSession.pipLiveFrames()) != beforeLive
+                        || !context.computeOnClient(client -> PreviewSession.pipCrossingWitness()).isEmpty())
+                    throw new AssertionError("Stale grandchild crossed the actual Nether outer");
+                verifyChecks(context, beforeChecks, false);
+                var visible = new CompletableFuture<Integer>();
+                context.runOnClient(client -> Watch.capture(client.gameRenderer.mainRenderTarget(), visible));
+                context.waitFor(client -> visible.isDone(), 100);
+                if (visible.join() != 0) throw new AssertionError("Native stale fallback leaked lime pixels: " + visible.join());
+                LoggerFactory.getLogger("client_side_portals_test").info("Stock Nether stale grandchild held/live/pinned=0/0/0");
+                return;
+            }
+            context.waitFor(client -> watch.held.isDone() && watch.live.isDone(), 250);
+            if (watch.held.join() < 20 || watch.live.join() < 20 || !watch.source.equals(watch.during)
+                    || !watch.source.equals(watch.adopted))
+                throw new AssertionError("Native Nether handoff changed deep visible lease: " + watch.before.join() + "/"
+                        + watch.held.join() + "/" + watch.live.join() + " equals="
+                        + watch.source.equals(watch.during) + "/" + watch.source.equals(watch.adopted));
+            verifyChecks(context, beforeChecks, true);
+            server.runCommand(N + "tp @a 8.5 65 1.2 180 0");
+            context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 100);
+            long away = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
+            context.waitTicks(5);
+            if (context.computeOnClient(client -> PreviewSession.pipLiveFrames()) != away
+                    || !watch.source.equals(context.computeOnClient(client -> PreviewSession.pipCrossingWitness())))
+                throw new AssertionError("Nether offscreen subtree drew or lost identity");
+            server.runCommand(N + "tp @a 8.5 65 1.2 0 0");
+            context.waitFor(client -> PreviewSession.pipLiveFrames() > away, 90);
+            if (!watch.source.equals(context.computeOnClient(client -> PreviewSession.pipCrossingWitness())))
+                throw new AssertionError("Nether return-to-view rebuilt exact adopted resources");
+            server.runCommand(N + "setblock 8 66 8 minecraft:air");
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(8, 66, 8)).isAir()
+                    && PreviewSession.pipCrossingWitness().isEmpty(), 100);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Stock Nether outer deep green source/held/live={}/{}/{}; same two scene/mesh/texture leases; offscreen and live mismatch passed",
+                    watch.before.join(), watch.held.join(), watch.live.join());
+        } finally {
+            context.runOnClient(client -> watch.armed = false);
+        }
+    }
+
+    private static void verifyChecks(ClientGameTestContext context, long prior, boolean expected) {
+        var result = context.computeOnClient(client -> PreviewSession.pipLastRetainFiles());
+        if (result == null || result.accepted() != expected
+                || context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts()) != prior + 1
+                || (expected ? result.checks() != 2 : result.checks() < 1 || result.checks() > 2))
+            throw new AssertionError("Authoritative Nether branch generation check did not match " + result);
+        LoggerFactory.getLogger("client_side_portals_test").info("One native Nether retain validation {} {} stats in {} µs",
+                expected, result.checks(), result.elapsedNanos() / 1_000);
+    }
+
+    private static SnapshotRegion teach(ClientGameTestContext context, Runnable ready, TestServerContext server,
+            java.nio.file.Path cache, String run, String start, String entry, PortalOpening leaving, PortalOpening arriving,
+            com.mojang.serialization.Codec<PalettedContainer<BlockState>> codec) {
+        server.runCommand(run + "tp @a " + start + " 0 0");
+        context.waitFor(client -> client.level.dimension().identifier().toString().equals(leaving.dimension())
+                && client.gui.screen() == null && PortalOpening.at(client.level, leaving.corner()).filter(leaving::equals).isPresent(), 240);
+        ready.run();
+        context.runOnClient(client -> AutomaticPreviews.enable(true));
+        cooldown(server);
+        server.runCommand(run + "tp @a " + entry + " 0 0");
+        var file = NetherSnapshots.fileFor(cache, arriving);
+        context.waitFor(client -> client.level.dimension().identifier().toString().equals(arriving.dimension())
+                && client.gui.screen() == null && Files.isRegularFile(file), 320);
+        try {
+            var observed = SnapshotRegion.read(file, arriving, codec);
+            if (!leaving.equals(observed.destination()))
+                throw new AssertionError("Vanilla selected another endpoint: wanted " + leaving + " from " + arriving
+                        + ", observed " + observed.destination());
+            return observed;
+        } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
+    private static void replaceDeeper(java.nio.file.Path path) {
+        try {
+            var before = CachedPortalRoute.CacheStamp.read(path);
+            byte[] payload = Files.readAllBytes(path);
+            payload[0] ^= (byte) 0xff;
+            var swap = Files.createTempFile(path.getParent(), "csp-disposable-nether-negative-", ".nbt");
+            Files.write(swap, payload);
+            Files.setLastModifiedTime(swap, before.modified());
+            Files.move(swap, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            var afterward = CachedPortalRoute.CacheStamp.read(path);
+            if (before.identity() == null || afterward.identity() == null || before.identity().equals(afterward.identity())
+                    || before.size() != afterward.size() || !before.modified().equals(afterward.modified()))
+                throw new AssertionError("Fixture failed to replace only the descendant generation");
+        } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
+    private static PortalOpening opening(String dimension, int x, int y, int z) {
+        return new PortalOpening(dimension, new BlockPos(x, y, z), Direction.Axis.X, 5, 4);
+    }
+
+    private static final class Watch {
+        boolean armed, b, h, l;
+        final CompletableFuture<Integer> before = new CompletableFuture<>(), held = new CompletableFuture<>(),
+                live = new CompletableFuture<>();
+        List<PreviewSession.PipIdentity> source = List.of(), during = List.of(), adopted = List.of();
+        void observe(Minecraft client) {
+            if (!armed || client.level == null) return;
+            if (!b && client.level.dimension().equals(Level.OVERWORLD) && PreviewSession.activeTarget() != null) {
+                var proof = PreviewSession.pipCrossingWitness();
+                if (proof.size() == 2) {
+                    b = true;
+                    source = proof;
+                    capture(PreviewSession.activeTarget().target(), before);
+                }
+            }
+            if (!h && PreviewSession.pipHeldFrames() > 0 && PreviewSession.pipLastHeldTarget() != null) {
+                h = true;
+                during = PreviewSession.pipCrossingWitness();
+                capture(PreviewSession.pipLastHeldTarget(), held);
+            }
+            if (!l && PreviewSession.pipLiveFrames() > 0) {
+                l = true;
+                adopted = PreviewSession.pipCrossingWitness();
+                capture(client.gameRenderer.mainRenderTarget(), live);
+            }
+        }
+        static void capture(com.mojang.blaze3d.pipeline.RenderTarget target, CompletableFuture<Integer> result) {
+            Screenshot.takeScreenshot(target, image -> {
+                try (image) {
+                    int total = 0;
+                    for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
+                        int color = image.getPixel(x, y), r = color >>> 16 & 255, g = color >>> 8 & 255, b = color & 255;
+                        if (g > 80 && g > r + 35 && r > b + 25) total++;
+                    }
+                    result.complete(total);
+                } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+            });
+        }
+    }
+    private static void cooldown(TestServerContext server) {
+        server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+    }
+
+    private static void frame(TestServerContext server, String run, PortalOpening opening) {
+        var p = opening.corner();
+        int x = p.getX(), y = p.getY(), z = p.getZ(), w = opening.width(), h = opening.height();
+        server.runCommand(run + "fill " + (x - 1) + " " + (y - 1) + " " + z + " " + (x + w)
+                + " " + (y + h) + " " + z + " minecraft:obsidian");
+        server.runCommand(run + "fill " + x + " " + y + " " + z + " " + (x + w - 1)
+                + " " + (y + h - 1) + " " + z + " minecraft:air");
+        server.runCommand(run + "setblock " + x + " " + y + " " + z + " minecraft:fire");
+    }
+}
