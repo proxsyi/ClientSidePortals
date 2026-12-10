@@ -75,7 +75,7 @@ final class AutomaticPreviews {
         ClientTickEvents.END_CLIENT_TICK.register(AutomaticPreviews::tick);
     }
 
-    static boolean enabled() { return enabled; }
+    static boolean enabled() { return enabled && NativeScreenPlanes.available(); }
 
     static void enable(boolean on) {
         enabled = on;
@@ -88,7 +88,7 @@ final class AutomaticPreviews {
     }
 
     private static void tick(Minecraft client) {
-        if (++tick % 4 != 0 || !enabled) return;
+        if (++tick % 4 != 0 || !enabled()) return;
         ClientLevel level = client.level;
         var scope = PortalCacheScope.current(client);
         if (level == null || scope == null || client.player == null) {

@@ -99,6 +99,10 @@ public final class NetherSnapshots {
         var entered = takeEntry();
         var previousApproach = approach;
         approach = null;
+        if (!NativeScreenPlanes.available()) {
+            if (entered != null) AutomaticPreviews.discardReturn(entered.prepared());
+            return;
+        }
         ClientLevel old = minecraft.level;
         LocalPlayer player = minecraft.player;
         PortalCacheScope scope = PortalCacheScope.current(minecraft);

@@ -45,6 +45,7 @@ public final class EndSnapshotCapture {
     }
 
     public static void beforeRespawn(Minecraft client, ClientLevel target) {
+        if (!NativeScreenPlanes.available()) return;
         pending = null;
         var scope = PortalCacheScope.current(client);
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || client.level == null
