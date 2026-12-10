@@ -29,7 +29,14 @@ record EndPortalPatch(String dimension, List<BlockPos> tiles) {
     }
 
     static Optional<EndPortalPatch> at(ClientLevel level, BlockPos start) {
-        if (!loadedPortal(level, start)) return Optional.empty();
+        return at(level.dimension().identifier().toString(), start, pos ->
+                level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
+                        ? Optional.of(level.getBlockState(pos)) : Optional.empty());
+    }
+
+    static Optional<EndPortalPatch> at(String dimension, BlockPos start,
+            java.util.function.Function<BlockPos, Optional<net.minecraft.world.level.block.state.BlockState>> blocks) {
+        if (blocks.apply(start).filter(state -> state.is(Blocks.END_PORTAL)).isEmpty()) return Optional.empty();
         var seen = new HashSet<BlockPos>();
         var tiles = new HashSet<BlockPos>();
         var queue = new ArrayDeque<BlockPos>();
@@ -41,15 +48,15 @@ record EndPortalPatch(String dimension, List<BlockPos> tiles) {
             for (int[] delta : CARDINAL) {
                 BlockPos neighbour = current.offset(delta[0], 0, delta[1]);
                 if (!seen.add(neighbour)) continue;
-                int x = neighbour.getX(), z = neighbour.getZ();
-                if (!level.hasChunk(x >> 4, z >> 4)) return Optional.empty();
-                if (!level.getBlockState(neighbour).is(Blocks.END_PORTAL)) continue;
+                var state = blocks.apply(neighbour);
+                if (state.isEmpty()) return Optional.empty();
+                if (!state.get().is(Blocks.END_PORTAL)) continue;
                 if (tiles.size() >= MAX_TILES) return Optional.empty();
                 tiles.add(neighbour);
                 queue.add(neighbour);
             }
         }
-        return Optional.of(new EndPortalPatch(level.dimension().identifier().toString(),
+        return Optional.of(new EndPortalPatch(dimension,
                 tiles.stream().sorted(ORDER).toList()));
     }
 

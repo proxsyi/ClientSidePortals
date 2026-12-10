@@ -23,4 +23,8 @@ This is the support matrix and implementation checklist for portal routes. A rou
 
 `SnapshotWeather` keeps bounded destination weather, biome precipitation types, and column roof heights. The shared renderer reuses Minecraft's rain/snow textures and motion with the same monotonic clock in the aperture and retained arrival view. The aperture adds the exit plane and raster window; both passes respect the detached scene depth. The renderer does not consult the host world or load chunks. For another dimension, provide verified precipitation observations from its own climate, then reuse the shared renderer; unknown or dry observations remain dry. Compare matched clear/rain/snow views under open sky and roofs, including the first arrival frames before the native renderer takes over.
 
+### Nested previews
+
+A route can expose snapshot-only sight and verified cache preparation without acting on a live level. A visible, bounded ray through the parent view can select one nested Nether or End opening. The child uses its recorded route and camera transform; a missing, uncertain, offscreen, cyclic, or over-budget view never replaces the original surface. Nested previews are on by default and can be turned off in Mod Menu. No nested pass starts another child or requests chunks.
+
 **Keep this page current:** In the same change as any dimension, route, atmosphere, or compatibility update, revise the relevant row and any affected steps. Keep planned, implemented, and verified behavior distinct. Record the actual fixture and any remaining limitation; the changelog is for release notes, not the source of truth for dimension setup.

@@ -71,6 +71,9 @@ final class PreviewSession {
     private static long endFrames;
     private static long landingFrames;
     private static long arrivalWeatherPasses;
+    private static long nestedCompositeFrames;
+    private static final int NESTED_MAX_SECTIONS = 128;
+    private static final long NESTED_MAX_BYTES = 16L * 1024 * 1024;
     private static long dropDraws;
     private static long reusedTerrainFrames;
     private static long reusedSelectionPayloads;
@@ -115,6 +118,7 @@ final class PreviewSession {
                     stop();
                 }
             }
+            session.pumpNested();
         });
     }
 
@@ -260,7 +264,7 @@ final class PreviewSession {
         var modelManager = client.getModelManager();
         session.models = modelManager.getBlockStateModelSet();
         session.finishPlan();
-        if (session.viewer != null) {
+        if (session.viewer != null || session.nested) {
             session.nativeMesher = PreviewMeshProbe.nativeMesher(client, session.level, region, light);
             session.plan = new Plan(candidates, null, null, null);
         } else {
@@ -783,6 +787,8 @@ final class PreviewSession {
         }
     }
 
+    static long nestedCompositeFrameCount() { return nestedCompositeFrames; }
+
     static long endFrameCount() {
         return endFrames;
     }
@@ -981,6 +987,13 @@ final class PreviewSession {
         boolean firstViewShown;
         boolean confirmedReturn;
         boolean coverageLimited;
+        boolean nested;
+        NestedPortalView nestedView;
+        CachedPortalRoute.PreparedNested nestedPrepared;
+        Active nestedChild;
+        long nestedVisibleNs;
+        Active lastCompositedNested;
+        long lastCompositedNestedRevision;
         List<PreviewTarget.Layer> visible = List.of();
         Set<Identifier> visibleSprites = Set.of();
         final ArrayList<SectionPos> nextVisibleSections = new ArrayList<>();
@@ -1384,7 +1397,7 @@ final class PreviewSession {
         // the player is rounding the frame and the old aperture is off-screen.
         void pumpNative() {
             if (nativeMesher == null || plan == null) return;
-            long deadline = System.nanoTime() + NATIVE_UPLOAD_BUDGET_NS;
+            long deadline = System.nanoTime() + (nested ? 300_000L : NATIVE_UPLOAD_BUDGET_NS);
             var ready = pendingNative.entrySet().iterator();
             while (ready.hasNext() && System.nanoTime() < deadline) {
                 var entry = ready.next();
@@ -1402,7 +1415,9 @@ final class PreviewSession {
                     }
                 }
             }
-            if (pendingNative.size() >= NATIVE_IN_FLIGHT) return;
+            int inFlightLimit = nested ? 2 : NATIVE_IN_FLIGHT;
+            int speculativeLimit = nested ? 1 : NATIVE_SPECULATIVE_IN_FLIGHT;
+            if (pendingNative.size() >= inFlightLimit) return;
             // A confirmed arrival's predicted look-back is more useful than
             // optional margin jobs, but still never eligible for compositing.
             var exact = turnView == null ? view : confirmedReturn && !establishedLive ? turnView : null;
@@ -1417,10 +1432,10 @@ final class PreviewSession {
                     var nativeJob = nativeMesher.submit(section);
                     if (nativeJob == null) return;
                     pendingNative.put(section, nativeJob);
-                    if (pendingNative.size() >= NATIVE_IN_FLIGHT) return;
+                    if (pendingNative.size() >= inFlightLimit) return;
                 }
             }
-            if (pendingNative.size() >= NATIVE_SPECULATIVE_IN_FLIGHT
+            if (pendingNative.size() >= speculativeLimit
                     || finishedNativePlan && exhaustedNativePlan == priority && exhaustedOppositePlan == oppositeWarmView) return;
             finishedNativePlan = false;
             // Fill the thin guard ring before farther optional tiles. A large
@@ -1441,7 +1456,7 @@ final class PreviewSession {
                     var submitted = nativeMesher.submit(section);
                     if (submitted == null) return;
                     pendingNative.put(section, submitted);
-                    if (pendingNative.size() >= NATIVE_SPECULATIVE_IN_FLIGHT) return;
+                    if (pendingNative.size() >= speculativeLimit) return;
                 }
             }
             exhaustedNativePlan = priority;
@@ -1465,7 +1480,9 @@ final class PreviewSession {
             if (bytes == 0) return true;
             var priority = turnView == null ? view : turnView;
             boolean visibleNow = priority != null && priority.includes(anchor, section, false);
-            while (gpuResidentCount >= MAX_NATIVE_NETHER_SECTIONS || residentBytes + bytes > MAX_NATIVE_NETHER_BYTES) {
+            int sectionLimit = nested ? NESTED_MAX_SECTIONS : MAX_NATIVE_NETHER_SECTIONS;
+            long byteLimit = nested ? NESTED_MAX_BYTES : MAX_NATIVE_NETHER_BYTES;
+            while (gpuResidentCount >= sectionLimit || residentBytes + bytes > byteLimit) {
                 SectionPos victim = null;
                 for (var entry : resident.entrySet()) {
                     SectionPos available = entry.getKey();
@@ -1711,7 +1728,10 @@ final class PreviewSession {
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
             boolean showWeather = showsWeather();
-            if (!movingProjectile && !lastTargetHadProjectile && showWeather == lastTargetHadWeather
+            var child = nestedDraw(client, clip, plane, eye, sourceClip, mask, now);
+            boolean sameNested = child == null ? lastCompositedNested == null
+                    : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
+            if (sameNested && !movingProjectile && !lastTargetHadProjectile && showWeather == lastTargetHadWeather
                     && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
                     && Objects.equals(drawAtmosphere, lastDrawnAtmosphere)
@@ -1733,6 +1753,17 @@ final class PreviewSession {
                 }
             }
             target.drawUploaded(client, encoder, drawLayers, clip, plane, eye, window, drawAtmosphere);
+            lastCompositedNested = null;
+            if (child != null) {
+                try {
+                    child.draw(client, encoder, target.target());
+                    lastCompositedNested = child.scene();
+                    lastCompositedNestedRevision = child.scene().geometryRevision;
+                } catch (RuntimeException failure) {
+                    LoggerFactory.getLogger("client_side_portals").debug("Nested preview render unavailable", failure);
+                    discardNested();
+                }
+            }
             lastTerrainRenderDistance = renderDistance;
             lastDrawnAtmosphere = drawAtmosphere;
             lastDrawnLighting = drawLighting;
@@ -1766,6 +1797,99 @@ final class PreviewSession {
             terrainCache.capture(clip, plane, layers, window, now);
         }
 
+        private record NestedDraw(Active scene, NestedPortalView.Geometry view, List<PreviewTarget.Layer> layers) {
+            void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                      com.mojang.blaze3d.pipeline.RenderTarget parent) {
+                scene.target(parent.width, parent.height);
+                scene.terrain(client, encoder, layers, view.target(), view.exit(), view.eye(), view.source(), view.points());
+                PortalComposite.drawTiles(encoder, scene.target.target(), parent, view.source(), view.quads(), 0);
+                nestedCompositeFrames++;
+            }
+        }
+
+        private NestedDraw nestedDraw(Minecraft client, Matrix4f clip, Vector4f plane, Vec3 eye,
+                                      Matrix4f sourceClip, List<? extends Vector3fc> mask, long now) {
+            if (nested || snapshotForDisplay == null || !com.versyi.clientsideportals.config.PortalSettings.nestedPortalPreviews()) {
+                discardNested();
+                return null;
+            }
+            var scope = PortalCacheScope.current(client);
+            if (scope == null) {
+                discardNested();
+                return null;
+            }
+            if (nestedView == null) nestedView = new NestedPortalView();
+            var bounds = ApertureSectionCull.fromVisibleNetherMask(sourceClip, mask);
+            var origin = sectionOrigin(anchor);
+            var choice = nestedView.find(snapshotForDisplay, destination, origin, eye, clip, plane, bounds, now);
+            // Invalidate resources when the link/scope changed, but retain an offscreen
+            // scene until a new, different sighting supersedes it.
+            if (choice == null) return null;
+            if (nestedView.setRequest(scope, snapshotForDisplay, choice, now)
+                    || nestedChild != null && nestedChild.cutoutLeaves != cutoutLeaves) closeNestedChild();
+            if (nestedChild == null) {
+                nestedView.start(now);
+                var prepared = nestedView.takeReady(now);
+                if (prepared == null || reversesParent(prepared)) return null;
+                var scene = new Active(level, prepared.nether(), prepared.region().destination(), prepared.end(), prepared.arrival());
+                scene.nested = true;
+                try {
+                    queueNearby(scene, client, prepared.region(), prepared.light());
+                    nestedChild = scene;
+                    nestedPrepared = prepared;
+                } catch (RuntimeException unavailable) {
+                    scene.close();
+                    return null;
+                }
+            }
+            var scene = nestedChild;
+            var geometry = NestedPortalView.geometry(nestedPrepared, origin, scene.anchor, eye, clip, plane, bounds);
+            if (geometry == null || scene.plan == null) return null;
+            nestedVisibleNs = now;
+            var layers = scene.select(geometry.target(), geometry.bounds(), geometry.eye(),
+                    client.options.getEffectiveRenderDistance(), geometry.exit());
+            if (layers.isEmpty() || !scene.nestedReady()) return null;
+            return new NestedDraw(scene, geometry, layers);
+        }
+
+        private boolean reversesParent(CachedPortalRoute.PreparedNested child) {
+            if (viewer != null && viewer.equals(child.region().destination())) return true;
+            return endOpening != null && child.arrival() != null
+                    && endOpening.dimension().equals(child.region().destinationDimension())
+                    && EndViewTransform.center(endOpening).distanceToSqr(child.arrival().position()) <= 16;
+        }
+
+        private boolean nestedReady() {
+            int count = 0;
+            for (var section : plan.candidates) {
+                if (!view.includes(anchor, section, false)) continue;
+                if (++count > NESTED_MAX_SECTIONS || !resident.containsKey(section)) return false;
+            }
+            return count != 0;
+        }
+
+        private void pumpNested() {
+            if (nestedChild == null || System.nanoTime() - nestedVisibleNs >= 200_000_000L) return;
+            try {
+                nestedChild.pumpNative();
+            } catch (RuntimeException failure) {
+                LoggerFactory.getLogger("client_side_portals").debug("Nested preview preparation unavailable", failure);
+                discardNested();
+            }
+        }
+
+        private void closeNestedChild() {
+            if (nestedChild != null) RenderSystem.queueFencedTask(nestedChild::close);
+            nestedChild = null;
+            nestedPrepared = null;
+        }
+
+        private void discardNested() {
+            if (nestedView != null) nestedView.discard();
+            nestedView = null;
+            closeNestedChild();
+        }
+
         private static boolean hasProps(LocalPreviewProps.View props) {
             return props != null && (!props.items().isEmpty() || !props.boats().isEmpty() || !props.texts().isEmpty());
         }
@@ -1785,6 +1909,7 @@ final class PreviewSession {
         }
 
         @Override public void close() {
+            discardNested();
             finishPlan();
             resident.values().forEach(Resident::close);
             if (target != null) target.close();

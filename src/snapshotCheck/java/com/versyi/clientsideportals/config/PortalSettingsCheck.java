@@ -20,6 +20,14 @@ public final class PortalSettingsCheck {
             expect(file, true, true, "Updating arrival preserves weather");
             PortalSettings.write(file, "destinationPrecipitation", false);
             expect(file, true, false, "Disabling weather survives reload");
+            if (!PortalSettings.read(file).nestedPortalPreviews())
+                throw new AssertionError("Existing files must default to nested previews on");
+            PortalSettings.write(file, "nestedPortalPreviews", false);
+            if (PortalSettings.read(file).nestedPortalPreviews())
+                throw new AssertionError("Disabling nested previews must survive reload");
+            PortalSettings.write(file, "snapshotArrival", true);
+            if (PortalSettings.read(file).nestedPortalPreviews())
+                throw new AssertionError("Unrelated writes must preserve nested opt-out");
             try (var input = Files.newBufferedReader(file)) {
                 var props = new Properties();
                 props.load(input);
@@ -35,7 +43,8 @@ public final class PortalSettingsCheck {
     }
 
     private static void expect(Path file, boolean arrival, boolean precipitation, String message) {
-        if (!PortalSettings.read(file).equals(new PortalSettings.Values(arrival, precipitation)))
+        if (PortalSettings.read(file).snapshotArrival() != arrival
+                || PortalSettings.read(file).destinationPrecipitation() != precipitation)
             throw new AssertionError(message);
     }
 }
