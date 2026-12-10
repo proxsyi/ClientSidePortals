@@ -76,6 +76,7 @@ final class PreviewSession {
     private static long precommitDissolveFrames;
     private static long pendingCoverageFrames;
     private static long liveCoverageGapFrames;
+    private static long firstVisibleFallbackFrames;
     private static long fineOverworldFrames;
 
     static void register() {
@@ -474,6 +475,8 @@ final class PreviewSession {
         if (session.detached && session.arrivalReferences == 0) RenderSystem.queueFencedTask(session::close);
     }
 
+    static long firstVisibleFallbackFrames() { return firstVisibleFallbackFrames; }
+
     static long frameCount() {
         return frames;
     }
@@ -613,7 +616,10 @@ final class PreviewSession {
             // a proven view of this linked portal, movement does not switch the
             // entire aperture back to vanilla just because a section is pending.
             if (!complete && (!session.establishedLive
-                    || !continuedDissolve && !keepLiveOutsideTraversal(local, position, signed, crossing.reveal()))) return;
+                    || !continuedDissolve && !keepLiveOutsideTraversal(local, position, signed, crossing.reveal()))) {
+                if (!session.establishedLive) firstVisibleFallbackFrames++;
+                return;
+            }
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
