@@ -22,10 +22,13 @@ isolated GPU duration or an FPS claim. The activation sample is a fresh
 preview from an already saved snapshot; it is not cold filesystem I/O or
 first-ever portal travel.
 
-The opt-in, game-test-only mixin observes both indexed branches after Sodium
-has found a non-empty SOLID slice mask. Cached batches are not rebuilt every
-frame. Thus the denominator counts candidate section submissions observed
-during actual **command rebuilds**, not every draw or all visible chunks.
+The opt-in, game-test-only probes record SOLID membership after Sodium
+has found a non-empty slice mask and then count those sections when the
+actual batch is submitted, including frames when cached batches are reused.
+The denominator counts section paths for each observed batch submission;
+one section can produce several indexed draws. It is not GPU work saved.
+Tracking membership is enabled for the whole test profile, but only the
+instrumented window scans that membership on draw.
 Samples enter the report only when the adjacent final frames both showed
 the same completely drawn non-dissolving aperture. The inset mask requires
 the whole padded section box to project strictly inside the portal and be

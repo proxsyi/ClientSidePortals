@@ -12,7 +12,8 @@ import java.util.Set;
 public final class MeasurementMixins implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        if (!mixinClassName.endsWith(".SodiumHostOpaqueCommands")) return true;
+        if (!mixinClassName.endsWith(".SodiumHostOpaqueCommands")
+                && !mixinClassName.endsWith(".SodiumHostBatchDraw")) return true;
         if (!Boolean.getBoolean("clientSidePortals.hostDrawMeasurement")) return false;
         var loader = FabricLoader.getInstance();
         return !loader.isModLoaded("iris") && loader.getModContainer("sodium")

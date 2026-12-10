@@ -13,13 +13,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Pseudo
 @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.DefaultChunkRenderer", remap = false)
 abstract class SodiumHostOpaqueCommands {
+    @Inject(method = "fillCommandBuffer", at = @At("HEAD"), remap = false)
+    private static void cspPrepare(@Coerce Object batch, @Coerce Object region, @Coerce Object storage,
+            @Coerce Object sections, @Coerce Object camera, @Coerce Object pass,
+            boolean cullFaces, boolean localIndices, CallbackInfo ci) {
+        HostDrawMeasurement.beginBatch(batch, pass);
+    }
+
     @Inject(method = "fillCommandBuffer", at = @At(value = "INVOKE", target =
             "Lnet/caffeinemc/mods/sodium/client/render/chunk/DefaultChunkRenderer;addLocalIndexedDrawCommands(Lnet/caffeinemc/mods/sodium/client/gpu/device/batch/MultiDrawBatch;JI)V"), remap = false)
     private static void cspObserveLocal(@Coerce Object batch, @Coerce Object region, @Coerce Object storage,
             @Coerce Object sections, @Coerce Object camera, @Coerce Object pass,
             boolean cullFaces, boolean localIndices, CallbackInfo ci,
             @Local(index = 15) int sectionX, @Local(index = 16) int sectionY, @Local(index = 17) int sectionZ) {
-        HostDrawMeasurement.observe(pass, sectionX, sectionY, sectionZ);
+        HostDrawMeasurement.track(batch, sectionX, sectionY, sectionZ);
     }
 
     @Inject(method = "fillCommandBuffer", at = @At(value = "INVOKE", target =
@@ -28,6 +35,6 @@ abstract class SodiumHostOpaqueCommands {
             @Coerce Object sections, @Coerce Object camera, @Coerce Object pass,
             boolean cullFaces, boolean localIndices, CallbackInfo ci,
             @Local(index = 15) int sectionX, @Local(index = 16) int sectionY, @Local(index = 17) int sectionZ) {
-        HostDrawMeasurement.observe(pass, sectionX, sectionY, sectionZ);
+        HostDrawMeasurement.track(batch, sectionX, sectionY, sectionZ);
     }
 }
