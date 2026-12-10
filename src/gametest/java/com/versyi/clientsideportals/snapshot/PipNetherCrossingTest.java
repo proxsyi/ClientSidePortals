@@ -34,6 +34,9 @@ import java.util.concurrent.CompletableFuture;
 public final class PipNetherCrossingTest implements FabricClientGameTest {
     private static final String N = "execute in minecraft:the_nether run ";
     private static final String OW = "execute in minecraft:overworld run ";
+    private static final boolean TIMED = Boolean.getBoolean("clientSidePortals.testPipNetherTimed");
+    private static final int REAL_DELAY_TICKS = 30;
+    private static final String HOLD_SCENE = "clientSidePortals.testHoldCreativeArrivalScene";
     private static final boolean RELINK = Boolean.getBoolean("clientSidePortals.testPipNetherRelink");
     private static final int OUTER_Y = RELINK ? 85 : 65;
     private static final PortalOpening OUTER = opening("minecraft:overworld", 62, OUTER_Y, 2);
@@ -131,18 +134,51 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             if (stale) replaceDeeper(NetherSnapshots.fileFor(cache, DEEP));
             long beforeChecks = context.computeOnClient(client -> PreviewSession.pipRetainFileAttempts());
             var prior = context.computeOnClient(client -> transitionCounters());
+            long priorInstant = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
+            long priorTimedFallback = context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount());
+            long priorPeel = context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount());
             long beforeHeld = context.computeOnClient(client -> PreviewSession.pipHeldFrames());
             long beforeLive = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
             long beforeFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             cooldown(server);
-            // Natural input keeps the client's frame-relative position current
-            // when the integrated server commits the actual instant crossing.
+            if (TIMED) {
+                server.runCommand("gamemode survival @a");
+                server.runCommand("gamerule minecraft:players_nether_portal_default_delay " + REAL_DELAY_TICKS);
+                context.waitFor(client -> client.player != null && !client.player.isCreative(), 60);
+                if (!stale) context.runOnClient(client -> {
+                    watch.timed = new PipTimedNetherTrace(watch.source);
+                    watch.timed.install();
+                    // Control *visual readiness only* so the actual timed film
+                    // and held publication survive at least three sampled frames.
+                    System.setProperty(HOLD_SCENE, "true");
+                });
+            }
+            int beforeMotion = server.computeOnServer(MinecraftServer -> MinecraftServer.getTickCount());
+            // True input allows both stock route selection and the body-relative
+            // native placement calculation to follow the physical entrance.
             var input = context.getInput();
             input.holdKey(options -> options.keyUp);
             try {
-                context.waitFor(client -> client.level.dimension().equals(Level.NETHER), 320);
+                if (TIMED) {
+                    context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
+                            && client.player.getZ() >= 2.26 && client.player.getZ() <= 2.60, 100);
+                } else context.waitFor(client -> client.level.dimension().equals(Level.NETHER), 320);
             } finally {
                 input.releaseKey(options -> options.keyUp);
+            }
+            if (TIMED) {
+                context.waitFor(client -> client.level.dimension().equals(Level.NETHER)
+                        && !client.player.isCreative(), 320);
+                int afterMotion = server.computeOnServer(MinecraftServer -> MinecraftServer.getTickCount());
+                if (afterMotion - beforeMotion < REAL_DELAY_TICKS
+                        || context.computeOnClient(client -> PortalTransitions.instantCommitCount()) != priorInstant
+                        || context.computeOnClient(client -> PortalTransitions.survivalNativeFallbackCount()) != priorTimedFallback)
+                    throw new AssertionError("Expected an actual delayed stock Survival snapshot and no instant/fallback path");
+                if (!stale) {
+                    context.waitFor(client -> watch.timed.holds() >= 3
+                            && PortalTransitions.survivalPixelFadeFrameCount() > priorPeel, 160);
+                    context.runOnClient(client -> System.clearProperty(HOLD_SCENE));
+                }
             }
             if (RELINK || stale) {
                 context.waitFor(client -> client.gui.screen() == null, 220);
@@ -186,6 +222,10 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                         + watch.held.join() + "/" + watch.live.join() + " equals="
                         + watch.source.equals(watch.during) + "/" + watch.source.equals(watch.adopted));
             verifyChecks(context, beforeChecks, true);
+            if (TIMED) {
+                watch.timed.verify(context);
+                context.runOnClient(client -> watch.timed.close());
+            }
             server.runCommand(N + "tp @a 8.5 65 1.2 180 0");
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 100);
             long away = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
@@ -204,7 +244,11 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                     "Stock Nether outer deep green source/held/live={}/{}/{}; positive exact live aperture {}; same two scene/mesh/texture leases; offscreen and live mismatch passed",
                     watch.before.join(), watch.held.join(), watch.live.join(), watch.positiveArea);
         } finally {
-            context.runOnClient(client -> watch.armed = false);
+            context.runOnClient(client -> {
+                if (watch.timed != null) watch.timed.close();
+                if (TIMED) System.clearProperty(HOLD_SCENE);
+                watch.armed = false;
+            });
         }
     }
 
@@ -314,12 +358,15 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
     private static final class Watch {
         boolean armed, b, h, l, measureNegative, capturedNegative;
         double positiveArea;
+        PipTimedNetherTrace timed;
         final CompletableFuture<Integer> before = new CompletableFuture<>(), held = new CompletableFuture<>(),
                 live = new CompletableFuture<>();
         final CompletableFuture<Exposure> negative = new CompletableFuture<>();
         List<PreviewSession.PipIdentity> source = List.of(), during = List.of(), adopted = List.of();
         void observe(Minecraft client, LevelRenderContext render) {
             if (!armed || client.level == null) return;
+            if (timed != null && client.level.dimension().equals(Level.NETHER))
+                timed.camera(affectedAperture(render), client.gameRenderer.mainRenderTarget(), PreviewSession.worldFrameCount());
             if (measureNegative && !capturedNegative && client.level.dimension().equals(Level.NETHER)) {
                 var footprint = affectedAperture(render);
                 if (footprint != null && footprint.coverage().coveredPixels() >= 512) {
