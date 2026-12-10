@@ -274,6 +274,9 @@ public final class SnapshotCheck {
                 new org.joml.Vector3f(0, 0, 2), new org.joml.Vector3f(.9f, 0, 2),
                 new org.joml.Vector3f(.9f, .9f, 2), new org.joml.Vector3f(0, .9f, 2)), frame, diamond);
         require(!behind.coverage().onScreen(), "PIP clips rejected homogenous depth before dividing");
+        var signed = PipScreenMask.project(matrix, rectangle.stream().map(v -> new org.joml.Vector3f(v.x, v.y, -.9f))
+                .toList(), frame, diamond);
+        require(signed.coverage().equals(clipped), "signed host depth must not be mistaken for invisible geometry");
     }
 
     public static void main(String[] args) throws Exception {
