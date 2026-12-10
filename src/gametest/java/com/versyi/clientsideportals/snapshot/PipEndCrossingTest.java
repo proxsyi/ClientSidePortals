@@ -22,6 +22,8 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -43,6 +45,8 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
 
     @Override public void runTest(ClientGameTestContext context) {
         if (!Boolean.getBoolean("clientSidePortals.testPipEndRoot")) return;
+        var control = System.getProperty("clientSidePortals.testPipCrossingControl", "");
+        boolean originalHud = context.computeOnClient(client -> client.gui.hud.isHidden());
         var watch = new Watch();
         LevelRenderEvents.END_MAIN.register(ignored -> watch.observe(Minecraft.getInstance()));
         try (var world = context.worldBuilder().create()) {
@@ -145,7 +149,13 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
                     && Math.abs(client.player.getZ() + 3.25) < .025, 240);
-            context.runOnClient(client -> { watch.armed = true; AutomaticPreviews.enable(true); });
+            context.runOnClient(client -> {
+                watch.baseHeld = PreviewSession.pipHeldFrames();
+                watch.baseLive = PreviewSession.pipLiveFrames();
+                if (control.equals("hud-hidden") && !client.gui.hud.isHidden()) client.gui.hud.toggle();
+                watch.armed = true;
+                AutomaticPreviews.enable(true);
+            });
             try {
                 context.waitFor(client -> watch.before.isDone(), 390);
             } catch (AssertionError timeout) {
@@ -154,8 +164,14 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             }
             if (watch.before.join() < 20 || watch.beforeIdentity.size() < 2)
                 throw new AssertionError("Deep green was missing in source End aperture: " + watch.before.join());
+            if (control.equals("changed-spawn")) server.runCommand(OW + "spawnpoint @a 69 85 0 35 0");
+            if (control.equals("deep-cache-replaced")) replaceDeepCache(deepFile);
             cooldown(server);
             server.runCommand(END + "tp @a 103.5 90 1.26 0 8");
+            if (control.equals("changed-spawn") || control.equals("deep-cache-replaced")) {
+                verifyRejectedCrossing(context, control, watch);
+                return;
+            }
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && watch.held.isDone(), 360);
             context.waitFor(client -> watch.live.isDone(), 150);
             if (watch.held.join() < 20 || watch.live.join() < 20
@@ -174,6 +190,8 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             context.waitFor(client -> PreviewSession.pipLiveFrames() > away, 90);
             if (!watch.beforeIdentity.equals(context.computeOnClient(client -> PreviewSession.pipCrossingWitness())))
                 throw new AssertionError("Returning to view rebuilt the child or deeper scene");
+            if (control.equals("hud-hidden") && !context.computeOnClient(client -> client.gui.hud.isHidden()))
+                throw new AssertionError("Hidden-HUD arrival unexpectedly showed the ordinary HUD");
             if (Boolean.getBoolean("clientSidePortals.testPipSharpen")) assertSharpen(context, watch);
             server.runCommand(OW + "setblock 65 86 7 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(new BlockPos(65, 86, 7)).isAir()
@@ -182,8 +200,55 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                     "Stock End nested hold/live deep-green pixels {}/{}/{}; {} identical scene/mesh/target sets, no offscreen paint, exact mismatch retired",
                     watch.before.join(), watch.held.join(), watch.live.join(), watch.beforeIdentity.size());
         } finally {
-            context.runOnClient(client -> watch.armed = false);
+            context.runOnClient(client -> {
+                watch.armed = false;
+                if (client.gui.hud.isHidden() != originalHud) client.gui.hud.toggle();
+            });
         }
+    }
+
+    private static void replaceDeepCache(Path file) {
+        try {
+            // Keep mtime/size from the actual cache while replacing its file identity atomically.
+            // The first-child file and live geometry remain exact; only the deeper stamp is stale.
+            Path replacement = Files.createTempFile(file.getParent(), "pip-stale-control-", ".tmp");
+            try {
+                var old = CachedPortalRoute.CacheStamp.read(file);
+                Files.copy(file, replacement, StandardCopyOption.REPLACE_EXISTING);
+                try (var bytes = java.nio.channels.FileChannel.open(replacement, java.nio.file.StandardOpenOption.WRITE)) {
+                    if (bytes.write(java.nio.ByteBuffer.wrap(new byte[] {0, 1, 2, 3})) != 4)
+                        throw new IOException("Could not invalidate the deeper cache header");
+                }
+                Files.setLastModifiedTime(replacement, old.modified());
+                Files.move(replacement, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                var changed = CachedPortalRoute.CacheStamp.read(file);
+                if (old.identity() == null || changed.identity() == null || old.identity().equals(changed.identity())
+                        || old.size() != changed.size() || !old.modified().equals(changed.modified()))
+                    throw new AssertionError("Did not replace the exact deeper inode while preserving metadata");
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Replaced only the rendered deeper cache's inode (identical size/mtime) before native End contact");
+            } finally {
+                Files.deleteIfExists(replacement);
+            }
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
+    private static void verifyRejectedCrossing(ClientGameTestContext context, String control, Watch watch) {
+        boolean changedSpawn = control.equals("changed-spawn");
+        // Genuine server transfer must finish with the new spawn, or with the original spawn
+        // when only the detached cache was replaced. Missing PIP is not a pass if we never crossed.
+        context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
+                && client.gui.screen() == null && Math.abs(client.player.getX() - (changedSpawn ? 69.5 : 65.5)) < .5, 360);
+        context.waitTicks(16);
+        var result = context.computeOnClient(client -> List.of(
+                PreviewSession.pipHeldFrames() - watch.baseHeld, PreviewSession.pipLiveFrames() - watch.baseLive,
+                (long) PreviewSession.pipCrossingWitness().size()));
+        if (!result.equals(List.of(0L, 0L, 0L)))
+            throw new AssertionError("Rejected PIP crossing " + control + " kept a stale subtree: held/live/pinned " + result);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Native End return completed normally for {} without stale PIP held/live/pinned resources", control);
     }
 
     private static void assertSharpen(ClientGameTestContext context, Watch watch) {
@@ -252,7 +317,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
 
     private static final class Watch {
         boolean armed, sawBefore, sawHeld, sawLive, qualityEnabled;
-        long lastQualityFrame;
+        long lastQualityFrame, baseHeld, baseLive;
         final java.util.ArrayList<QualityFrame> quality = new java.util.ArrayList<>();
         final CompletableFuture<Integer> before = new CompletableFuture<>(),
                 held = new CompletableFuture<>(), live = new CompletableFuture<>();
@@ -274,12 +339,12 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                     capture(PreviewSession.activeTarget().target(), before);
                 }
             }
-            if (!sawHeld && PreviewSession.pipHeldFrames() > 0 && PreviewSession.pipLastHeldTarget() != null) {
+            if (!sawHeld && PreviewSession.pipHeldFrames() > baseHeld && PreviewSession.pipLastHeldTarget() != null) {
                 sawHeld = true;
                 heldIdentity = PreviewSession.pipCrossingWitness();
                 capture(PreviewSession.pipLastHeldTarget(), held);
             }
-            if (!sawLive && PreviewSession.pipLiveFrames() > 0) {
+            if (!sawLive && PreviewSession.pipLiveFrames() > baseLive) {
                 sawLive = true;
                 liveIdentity = PreviewSession.pipCrossingWitness();
                 capture(client.gameRenderer.mainRenderTarget(), live);

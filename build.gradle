@@ -220,6 +220,10 @@ def pipEndCrossingFixtureOnly = providers.gradleProperty('portalPipEndCrossingFi
 def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPresent()
 if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
     throw new GradleException('Select the stock End crossing fixture to test PIP sharpening.')
+def pipCrossingControl = providers.gradleProperty('portalPipCrossingControl').getOrElse('')
+if (pipCrossingControl && (!pipEndCrossingFixtureOnly || pipSharpenFixture
+        || !['changed-spawn', 'deep-cache-replaced', 'hud-hidden'].contains(pipCrossingControl)))
+    throw new GradleException('Select one End PIP control (changed-spawn, deep-cache-replaced, hud-hidden), without sharpening.')
 def pipLoopFixtureOnly = providers.gradleProperty('portalPipLoopFixtureOnly').isPresent()
 def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent()
 def pipMixedFixtureOnly = providers.gradleProperty('portalPipMixedFixtureOnly').isPresent()
@@ -323,6 +327,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipLoop', 'true'
     if (pipEndCrossingFixtureOnly)
         systemProperty 'clientSidePortals.testPipEndRoot', 'true'
+    if (pipCrossingControl)
+        systemProperty 'clientSidePortals.testPipCrossingControl', pipCrossingControl
     if (pipSharpenFixture)
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
     if (timedArrivalFixtureOnly)
