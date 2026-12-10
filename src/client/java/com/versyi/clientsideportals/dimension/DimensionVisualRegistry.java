@@ -59,7 +59,9 @@ public final class DimensionVisualRegistry {
     }
 
     public static Profile observed(ResourceKey<Level> dimension, DimensionType type, boolean canHaveWeather) {
-        var clock = !type.hasFixedTime() && type.skybox() == DimensionType.Skybox.OVERWORLD
+        // A native timeline can drive world fog or lighting even with a
+        // non-Overworld skybox. The renderer decides which draw paths it has.
+        var clock = !type.hasFixedTime()
                 ? type.defaultClock().flatMap(Holder::unwrapKey)
                         .filter(key -> type.timelines().stream().anyMatch(timeline -> timeline.value().clock().is(key)))
                 : Optional.<ResourceKey<WorldClock>>empty();

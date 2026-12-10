@@ -35,6 +35,7 @@ final class LocalDimensionEnvironment {
     private final Map<Identifier, EnvironmentAttributeMap> resolvedBiomes = new HashMap<>();
     private Vec3 serverEye;
     private ServerLevel sampledLevel;
+    private DimensionVisualRegistry.Profile sampledProfile;
     // Cross-thread publication contains only copied render attributes and the observed clock.
     private volatile Reply reply;
     private volatile boolean pending;
@@ -77,13 +78,14 @@ final class LocalDimensionEnvironment {
     }
 
     private Reading sample(ServerLevel world, Vec3 eye) {
-        var profile = DimensionVisualRegistry.observed(world);
-        if (!profile.hasTime() && !profile.hasWeather()) return null;
         if (sampledLevel != world) {
             sampledLevel = world;
+            sampledProfile = DimensionVisualRegistry.observed(world);
             resolvedBiomes.clear();
             serverEye = null;
         }
+        var profile = sampledProfile;
+        if (!profile.hasTime() && !profile.hasWeather()) return null;
         if (!eye.equals(serverEye)) {
             var lookup = world.registryAccess().lookupOrThrow(Registries.BIOME);
             var pos = new BlockPos.MutableBlockPos();
