@@ -5,6 +5,14 @@ public final class ArrivalBlendCheck {
 
     public static void verify() {
         long start = 10_000_000_000L;
+        // A synchronous shader reload can hold back the first drawable arrival by over a second.
+        long firstVisible = start + 1_500_000_000L;
+        if (PortalTransitions.timedPeelRemaining(start, firstVisible) != 0
+                || PortalTransitions.timedPeelRemaining(firstVisible, firstVisible) != 255
+                || PortalTransitions.timedPeelRemaining(firstVisible, firstVisible + 110_000_000L) != 127
+                || PortalTransitions.timedPeelRemaining(firstVisible, firstVisible + 220_000_000L) != 0)
+            throw new AssertionError("A delayed first snapshot must still get one monotonic peel");
+
         var normal = new ArrivalBlend();
         if (normal.sample(start, start) != 255 || normal.sample(start, start + 50_000_000) != 215
                 || normal.sample(start, start + 100_000_000) != 128
