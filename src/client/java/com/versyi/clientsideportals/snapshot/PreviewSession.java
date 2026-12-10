@@ -1433,6 +1433,7 @@ final class PreviewSession {
                   com.mojang.blaze3d.pipeline.RenderTarget outerTarget) {
             PipRenderable child = null;
             var sizes = new ArrayList<PipDepth>();
+            var changed = new java.util.StringJoiner("; ");
             for (var current : sorted) {
                 var edge = current.view.edge;
                 var scene = edge.scene;
@@ -1441,14 +1442,19 @@ final class PreviewSession {
                 if (!state.equals(edge.dirty)) {
                     var previous = edge.dirty;
                     var work = current.paint.work;
-                    pipLastDirty = "depth=" + current.depth + ", new=" + (previous == null)
+                    changed.add("depth=" + current.depth + ", new=" + (previous == null)
                             + (previous == null ? "" : ", projection=" + !work.projection.equals(previous.paint.work.projection)
                                 + ", mask=" + !work.screen.equals(previous.paint.work.screen)
                                 + ", eye=" + !work.eye.equals(previous.paint.work.eye)
                                 + ", visible=" + !current.paint.visible.equals(previous.paint.visible)
                                 + ", extent=" + !current.paint.extent.equals(previous.paint.extent)
-                                + ", environment=" + !current.paint.dynamics.equals(previous.paint.dynamics)
-                                + ", child=" + (state.childRevision != previous.childRevision));
+                                + ", lighting=" + !current.paint.dynamics.lighting.equals(previous.paint.dynamics.lighting)
+                                + ", atmosphere=" + !current.paint.dynamics.atmosphere.equals(previous.paint.dynamics.atmosphere)
+                                + ", weather=" + !current.paint.dynamics.weather.equals(previous.paint.dynamics.weather)
+                                + ", props=" + !Objects.equals(current.paint.dynamics.props, previous.paint.dynamics.props)
+                                + ", animation=" + current.paint.dynamics.animationStep
+                                    + "/" + previous.paint.dynamics.animationStep + ", sprites=" + scene.visibleSprites
+                                + ", child=" + state.childRevision + "/" + previous.childRevision));
                     var geometry = current.view.geometry;
                     scene.target(extent.width(), extent.height());
                     // Reinitialise depth before compositing a differently painted child.
@@ -1463,6 +1469,7 @@ final class PreviewSession {
                 sizes.add(new PipDepth(current.depth, extent.width(), extent.height()));
             }
             if (child != null) child.copyTo(encoder, outerTarget);
+            if (changed.length() > 0) pipLastDirty = changed.toString();
             sizes.add(outer);
             pipLastDraw = List.copyOf(sizes.reversed());
         }
