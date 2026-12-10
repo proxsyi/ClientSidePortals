@@ -64,7 +64,7 @@ final class IrisNetherSurfaceProbe {
     private static void verifyForeground(ClientGameTestContext context, TestServerContext server,
                                          PortalOpening opening, String name) {
         var blocker = new BlockPos(4, 84, -2);
-        var fill = "fill 3 83 -2 4 85 -2 minecraft:";
+        var fill = "fill 3 82 -2 4 86 -2 minecraft:";
         server.runCommand(fill + "iron_block");
         try {
             waitForBlocker(context, blocker);

@@ -193,7 +193,8 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
     }
 
     private static void verifyVisibleIrisRain(ClientGameTestContext context) {
-        int radius = context.computeOnClient(c -> c.options.weatherRadius().get());
+        boolean enabled = context.computeOnClient(c ->
+                com.versyi.clientsideportals.config.PortalSettings.destinationPrecipitation());
         boolean restoreHud = context.computeOnClient(c -> {
             if (c.gui.hud.isHidden()) return false;
             c.gui.hud.toggle();
@@ -204,22 +205,23 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             context.waitFor(c -> IrisEndResolve.lateNetherFrameCount() > first + 2, 120);
             var wet = IrisNetherSurfaceProbe.capture(context, false, 22);
             PortalShowcaseCapture.still(context, "iris-nether-rain-after-resolve");
-            context.runOnClient(c -> c.options.weatherRadius().set(0));
+            context.runOnClient(c ->
+                    com.versyi.clientsideportals.config.WeatherTestSetting.set(false));
             long wetFrames = IrisNetherSurfaceProbe.lateFrames(context);
             context.waitFor(c -> IrisEndResolve.lateNetherFrameCount() > wetFrames + 6, 120);
             var dry = IrisNetherSurfaceProbe.capture(context, false, 22);
             var idle = IrisNetherSurfaceProbe.capture(context, false, 22);
-            PortalShowcaseCapture.still(context, "iris-nether-rain-radius-zero-control");
+            PortalShowcaseCapture.still(context, "iris-nether-rain-precipitation-disabled-control");
             int changed = wet.length - IrisNetherSurfaceProbe.rgbMatching(wet, dry);
             int noise = wet.length - IrisNetherSurfaceProbe.rgbMatching(dry, idle);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Real Iris late Nether aperture weather pixels: {} changed, radius-zero idle control {}",
+                    "Real Iris late Nether aperture weather pixels: {} changed, precipitation-disabled idle control {}",
                     changed, noise);
             if (changed < 16 || changed <= noise * 2)
                 throw new AssertionError("No visible saved rain in the resolved Nether aperture above idle drift");
         } finally {
             context.runOnClient(c -> {
-                c.options.weatherRadius().set(radius);
+                com.versyi.clientsideportals.config.WeatherTestSetting.set(enabled);
                 if (restoreHud && c.gui.hud.isHidden()) c.gui.hud.toggle();
             });
         }

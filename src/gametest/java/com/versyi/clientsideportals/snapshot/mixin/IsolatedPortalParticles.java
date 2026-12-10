@@ -17,6 +17,8 @@ abstract class IsolatedPortalParticles {
                     "Lnet/minecraft/world/level/Level;addParticle(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)V"))
     private boolean cspAllowAmbientPortalParticle(Level level, ParticleOptions particle,
             double x, double y, double z, double dx, double dy, double dz) {
-        return particle != ParticleTypes.PORTAL || !NetherAperturePropsTest.suppressHostPortalParticles();
+        return particle != ParticleTypes.PORTAL || !(NetherAperturePropsTest.suppressHostPortalParticles()
+                || "nether".equals(System.getProperty("clientSidePortals.irisDiagnostic"))
+                || Boolean.getBoolean("clientSidePortals.probeIrisNetherPostResolve"));
     }
 }
