@@ -204,7 +204,10 @@ def mutePortalFixture = tasks.register('mutePortalFixture') {
 def maximumPortalFixtureOnly = providers.gradleProperty('portalMaximumFixtureOnly').isPresent()
 def fixtureProcessors = providers.gradleProperty('portalFixtureProcessors')
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
+def naturalTurnbackFixtureOnly = providers.gradleProperty('portalNaturalTurnbackFixtureOnly').isPresent()
 def instantParityFixtureOnly = providers.gradleProperty('portalInstantParityFixtureOnly').isPresent()
+if (naturalTurnbackFixtureOnly && instantParityFixtureOnly)
+    throw new GradleException('Run natural first look separately from instant fixed-pose and atmosphere fixtures.')
 def instantAtmosphere = providers.gradleProperty('portalInstantAtmosphere').getOrElse('')
 if (instantAtmosphere && (!instantParityFixtureOnly || !(instantAtmosphere in ['dry', 'wet'])))
     throw new GradleException('Choose dry or wet with the dedicated instant parity fixture.')
@@ -250,8 +253,8 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
     inputs.property('portalPipEndCrossingFixtureOnly', pipEndCrossingFixtureOnly)
     inputs.property('portalPipNetherHandoffFixtureOnly', pipNetherHandoffFixtureOnly)
-    if (pipNetherHandoffFixtureOnly && instantParityFixtureOnly)
-        throw new GradleException('Run stock Nether PIP and instant atmosphere independently.')
+    if (pipNetherHandoffFixtureOnly && (instantParityFixtureOnly || naturalTurnbackFixtureOnly))
+        throw new GradleException('Run stock Nether PIP and instant arrival fixtures independently.')
     if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly, pipNetherHandoffFixtureOnly].count { it } > 1)
         throw new GradleException('Choose one PIP fixture.')
     if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly || pipNetherHandoffFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
@@ -274,6 +277,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalNestedHandoffFixtureOnly', nestedHandoffFixtureOnly)
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalTurnbackFixtureOnly', turnbackFixtureOnly)
+    inputs.property('portalNaturalTurnbackFixtureOnly', naturalTurnbackFixtureOnly)
     inputs.property('portalInstantParityFixtureOnly', instantParityFixtureOnly)
     inputs.property('portalTimedArrivalFixture', timedArrivalFixtureOnly)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
@@ -305,9 +309,10 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
-            || maximumPortalFixtureOnly || instantParityFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly
+            || maximumPortalFixtureOnly || naturalTurnbackFixtureOnly || instantParityFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly
             || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly || pipNetherHandoffFixtureOnly) {
-        def route = pipNetherHandoffFixtureOnly ? 'PipNetherCrossingTest'
+        def route = naturalTurnbackFixtureOnly ? 'NaturalFirstTurnbackTest'
+                : pipNetherHandoffFixtureOnly ? 'PipNetherCrossingTest'
                 : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
@@ -352,6 +357,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipNetherRelink', 'true'
     if (pipSharpenFixture)
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
+    if (naturalTurnbackFixtureOnly)
+        systemProperty 'clientSidePortals.testNaturalTurnback', 'true'
     if (instantParityFixtureOnly)
         systemProperty 'clientSidePortals.testInstantParity', 'true'
     if (providers.gradleProperty('portalNativeArrivalSky').isPresent())

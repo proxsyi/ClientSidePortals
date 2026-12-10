@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.snapshot.mixin;
 
 import com.versyi.clientsideportals.snapshot.InstantParityCapture;
+import com.versyi.clientsideportals.snapshot.NaturalFirstTurnbackTest;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -14,5 +15,6 @@ abstract class InstantParityFrameMixin {
     @Inject(method = "render", at = @At("RETURN"))
     private void csp$instantParityFrame(CallbackInfo ci) {
         InstantParityCapture.frame();
+        NaturalFirstTurnbackTest.finalRender();
     }
 }

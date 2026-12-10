@@ -452,7 +452,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         return checkReplay ? ArrivalReplayIsolationCheck.prepare(context, server) : null;
     }
 
-    private static void buildPortals(ClientGameTestContext context, TestServerContext server) {
+    static void buildPortals(ClientGameTestContext context, TestServerContext server) {
         server.runCommand("forceload add -16 -16 48 32");
         server.runCommand(NETHER + "forceload add -16 -16 16 16");
         context.waitTicks(32);
