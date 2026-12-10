@@ -173,7 +173,11 @@ public final class SnapshotCheck {
         require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "invalid weather light is dry");
         var custom = DimensionVisualRegistry.parse("fixture:wet_valley").orElseThrow();
         var copied = new SnapshotWeather(0, wet.centerX(), wet.eyeY(), wet.centerZ(), wet.columns(), custom);
-        var customTag = copied.toTag();
+        var customTag = encodeWeatherRegion(copied).getCompoundOrEmpty("weather");
+        var oldDry = encodeWeatherRegion(SnapshotWeather.DRY).getCompoundOrEmpty("weather");
+        require(oldDry.isEmpty() && SnapshotWeather.read(oldDry, overworld, origin, -64, 320, known)
+                        .equals(SnapshotWeather.DRY),
+                "stock dry without loaded weather fields stays omitted and dry");
         require(SnapshotWeather.read(customTag, custom.identifier().toString(), origin, -64, 320, known).equals(copied)
                         && !copied.wet() && copied.withObservedStrength(0.75f).wet(),
                 "exact custom loaded weather columns can be reused only with observed strength");
@@ -186,6 +190,16 @@ public final class SnapshotCheck {
         oldStock.remove("sourceDimension");
         require(SnapshotWeather.read(oldStock, overworld, origin, -64, 320, known).equals(wet),
                 "stock weather format without new provenance field is preserved");
+    }
+
+    private static CompoundTag encodeWeatherRegion(SnapshotWeather weather) {
+        // No sections: exercise the optional weather fields of the real shared writer without a world.
+        return NetherSnapshots.encodeRegion(new NetherSnapshots.Capture(
+                java.util.List.of(new ChunkPos(-1, -1)), java.util.List.of(), java.util.List.of(),
+                new ListTag(), new ListTag(), new ListTag(), new ListTag(), -4, 20, null,
+                SnapshotAtmosphere.legacy("minecraft:overworld"),
+                SnapshotLighting.read(new CompoundTag(), "minecraft:overworld"), true,
+                net.minecraft.world.level.CardinalLighting.Type.DEFAULT, weather));
     }
 
     private static void checkPassiveDestinationClimate() {
