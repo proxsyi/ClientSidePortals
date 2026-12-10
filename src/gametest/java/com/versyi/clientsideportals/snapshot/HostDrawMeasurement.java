@@ -100,7 +100,9 @@ public final class HostDrawMeasurement {
                         "Host draw audit: {}; baseline moving window {}; instrumented moving window {}",
                         active.report(), baseline, pacing);
             });
-            measureDistantApproach(context, server, portal);
+            server.runCommand("fill 2 81 -26 6 81 -22 minecraft:stone");
+            measureDistantApproach(context, server, portal, true);
+            measureDistantApproach(context, server, portal, false);
         } finally {
             context.runOnClient(client -> active = null);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
@@ -108,28 +110,42 @@ public final class HostDrawMeasurement {
     }
 
     private static void measureDistantApproach(ClientGameTestContext context, TestServerContext server,
-                                                PortalOpening portal) {
+                                                PortalOpening portal, boolean control) {
+        String hold = "clientSidePortals.testHoldDistantWarmup";
         context.runOnClient(client -> {
             active = null;
+            System.setProperty(hold, Boolean.toString(control));
             AutomaticPreviews.enable(false);
             PreviewSession.stop();
         });
-        server.runCommand("tp @a 4.0 82 -24.5 0 0");
-        context.waitTicks(12);
-        long drawBefore = context.computeOnClient(client -> PreviewSession.frameCount());
-        context.runOnClient(client -> AutomaticPreviews.enable(true));
-        context.waitTicks(52);
-        int prewarmed = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
-        if (context.computeOnClient(client -> PreviewSession.frameCount()) != drawBefore)
-            throw new AssertionError("Outer prewarm drew an aperture outside its allowed distance");
+        try {
+            // Fixed floor and opposite yaw prevent a lucky direct ray or
+            // different gravity/approach conditions between the two runs.
+            server.runCommand("tp @a 4.0 82 -24.5 180 0");
+            context.waitFor(client -> client.player != null && Math.abs(client.player.getZ() + 24.5) < 0.1
+                    && Math.abs(Math.abs(client.player.getYRot()) - 180) < 1, 80);
+            context.waitTicks(12);
+            long drawBefore = context.computeOnClient(client -> PreviewSession.frameCount());
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitTicks(52);
+            int prewarmed = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+            if (context.computeOnClient(client -> PreviewSession.frameCount()) != drawBefore)
+                throw new AssertionError("Outer prewarm drew an aperture outside its allowed distance");
+            if (control && prewarmed != 0)
+                throw new AssertionError("The control unexpectedly detected the portal while facing away");
+            if (!control && prewarmed < 2)
+                throw new AssertionError("Remembered distant aperture did not warm real resident sections: " + prewarmed);
 
-        context.runOnClient(client -> active = new HostDrawMeasurement(portal, client));
-        server.runCommand("tp @a 4.0 82 -2.0 0 0");
-        context.waitFor(client -> active.firstExactNs > 0, 300);
-        context.runOnClient(client -> LoggerFactory.getLogger("client_side_portals_test").info(
-                "Hidden approach wide-aperture audit: {} resident sections before entering draw range; "
-                        + "command to first full-resolution exact frame {} ms",
-                prewarmed, active.firstExactNs / 1_000_000.0));
+            context.runOnClient(client -> active = new HostDrawMeasurement(portal, client));
+            server.runCommand("tp @a 4.0 82 -2.0 0 0");
+            context.waitFor(client -> active.firstExactNs > 0, 300);
+            context.runOnClient(client -> LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Hidden approach wide-aperture {}: {} resident sections before entering draw range; "
+                            + "command to first full-resolution exact frame {} ms",
+                    control ? "control" : "remembered link", prewarmed, active.firstExactNs / 1_000_000.0));
+        } finally {
+            context.runOnClient(client -> System.clearProperty(hold));
+        }
     }
 
     public static void beginBatch(Object batch, Object pass) {

@@ -19,9 +19,11 @@ this benchmark, remove the fixture’s near opaque source wall and add sparse
 source terrain behind the aperture so wider/deeper candidates can be sampled.
 The timed case separates detection/read/light (through session activation)
 from meshing/first full-framebuffer aperture. It replays the same close
-sidestep trace with measurement active. A second approach starts 27 blocks
-away for offscreen prewarming, verifies zero off-range draws, and measures
-command-to-first-exact at the same final pose. The regular unequal-route and
+sidestep trace with measurement active. Two paired approaches start on the same floor 27 blocks away with the
+camera explicitly facing away. The control disables only remembered-link
+discovery through a game-test mixin; the candidate warms that same confirmed
+opening. Both verify zero off-range draws and report command-to-first-exact
+at the same final pose, without reducing framebuffer resolution. The regular unequal-route and
 hidden-turn regression paths are unchanged and still run without this opt-in. These are local wall-clock p95 intervals, not
 isolated GPU duration or an FPS claim. The activation sample is a fresh
 preview from an already saved snapshot; it is not cold filesystem I/O or

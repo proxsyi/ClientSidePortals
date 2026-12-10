@@ -1073,7 +1073,18 @@ final class PreviewSession {
             Vec3 fromCenter = sourceEye.subtract(NetherViewTransform.center(viewer));
             if (fromCenter.lengthSqr() > 32 * 32
                     || turnView != null && turnEye != null && sourceEye.distanceToSqr(turnEye) < 0.04) return;
-            turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
+            // A distant aperture projects a small cone that is not useful for
+            // the wide frustum we need when arriving near it. Predict a pose on
+            // the same side and bearing, then apply the existing strict queue
+            // and visibility budgets. Only real camera data ever reaches draw.
+            double signed = viewer.axis() == Direction.Axis.X ? fromCenter.z : fromCenter.x;
+            if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
+                var approaching = fromCenter.scale(6 / Math.abs(signed));
+                turnView = predictFacingOpening(client,
+                        NetherViewTransform.center(viewer).add(approaching), projection, approaching);
+            } else {
+                turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
+            }
             turnEye = sourceEye;
             warmExhausted = false;
         }
