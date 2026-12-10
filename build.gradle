@@ -178,8 +178,21 @@ fabricApi {
 
 def irisRoute = providers.gradleProperty('portalIrisRoute').getOrElse('')
 if (!['', 'end', 'arrival'].contains(irisRoute)) throw new GradleException('Choose end or arrival for portalIrisRoute')
+def portalFixtureRunDir = irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
 loom.runs.named('clientGameTest') {
-    runDir irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
+    runDir portalFixtureRunDir
+}
+
+def portalFixtureOptions = layout.projectDirectory.file("${portalFixtureRunDir}/options.txt").asFile
+def mutePortalFixture = tasks.register('mutePortalFixture') {
+    // Deliberately run before every launch: Minecraft can recreate or save its options.
+    doLast {
+        def lines = portalFixtureOptions.isFile() ? portalFixtureOptions.readLines('UTF-8') : []
+        lines = lines.findAll { !it.startsWith('soundCategory_master:') }
+        lines.add('soundCategory_master:0.0')
+        portalFixtureOptions.parentFile.mkdirs()
+        portalFixtureOptions.setText(lines.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+    }
 }
 
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
@@ -222,6 +235,7 @@ tasks.named('processGametestResources', ProcessResources) {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    dependsOn mutePortalFixture
     if (turnbackFixtureOnly) {
         systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
         if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())
