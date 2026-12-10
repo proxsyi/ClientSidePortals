@@ -48,6 +48,9 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
         var control = System.getProperty("clientSidePortals.testPipCrossingControl", "");
         boolean originalHud = context.computeOnClient(client -> client.gui.hud.isHidden());
         var watch = new Watch();
+        boolean stress = control.equals("continuous-oblique");
+        var visual = stress ? new PipCrossingVisualTrace(CHILD, END_TILE) : null;
+        if (visual != null) LevelRenderEvents.END_MAIN.register(visual::camera);
         LevelRenderEvents.END_MAIN.register(ignored -> watch.observe(Minecraft.getInstance()));
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
@@ -72,6 +75,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             server.runCommand(OW + "fill 68 85 36 89 95 55 minecraft:air");
             server.runCommand(OW + "fill 68 84 36 89 84 55 minecraft:stone");
             server.runCommand(OW + "fill 69 85 49 88 94 49 minecraft:lime_concrete");
+            if (stress) server.runCommand(OW + "fill 48 84 16 95 103 16 minecraft:stone");
             server.runCommand(OW + "spawnpoint @a 65 85 0 0 0");
             frame(server, OW, CHILD);
             frame(server, OW, GRANDCHILD_EXIT);
@@ -153,6 +157,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 watch.baseHeld = PreviewSession.pipHeldFrames();
                 watch.baseLive = PreviewSession.pipLiveFrames();
                 if (control.equals("hud-hidden") && !client.gui.hud.isHidden()) client.gui.hud.toggle();
+                if (visual != null) visual.install();
                 watch.armed = true;
                 AutomaticPreviews.enable(true);
             });
@@ -166,6 +171,10 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 throw new AssertionError("Deep green was missing in source End aperture: " + watch.before.join());
             if (control.equals("changed-spawn")) server.runCommand(OW + "spawnpoint @a 69 85 0 35 0");
             if (control.equals("deep-cache-replaced")) replaceDeepCache(deepFile);
+            if (visual != null) {
+                visual.assertSource(context);
+                context.runOnClient(client -> visual.armArrival());
+            }
             cooldown(server);
             server.runCommand(END + "tp @a 103.5 90 1.26 0 8");
             if (control.equals("changed-spawn") || control.equals("deep-cache-replaced")) {
@@ -173,12 +182,14 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 return;
             }
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && watch.held.isDone(), 360);
+            if (visual != null) visual.releaseAfterRealHold(context);
             context.waitFor(client -> watch.live.isDone(), 150);
             if (watch.held.join() < 20 || watch.live.join() < 20
                     || !watch.beforeIdentity.equals(watch.heldIdentity) || !watch.beforeIdentity.equals(watch.liveIdentity))
                 throw new AssertionError("Identity or deeper pixels changed: " + watch.before.join() + "/"
                         + watch.held.join() + "/" + watch.live.join() + " sizes="
                         + watch.beforeIdentity.size() + "/" + watch.heldIdentity.size() + "/" + watch.liveIdentity.size());
+            if (visual != null) visual.checkObliqueAndAspect(context, server);
             server.runCommand(OW + "tp @a 65.5 85 1.3 180 0");
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 100);
             long away = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
@@ -201,6 +212,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                     watch.before.join(), watch.held.join(), watch.live.join(), watch.beforeIdentity.size());
         } finally {
             context.runOnClient(client -> {
+                if (visual != null) visual.close();
                 watch.armed = false;
                 if (client.gui.hud.isHidden() != originalHud) client.gui.hud.toggle();
             });
