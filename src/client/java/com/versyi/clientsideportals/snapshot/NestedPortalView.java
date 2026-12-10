@@ -164,6 +164,16 @@ final class NestedPortalView {
         }
     }
 
+    boolean currentScope(PortalCacheScope scope) { return request != null && request.scope().equals(scope); }
+
+    static CompletableFuture<Boolean> verifyHandoff(CachedPortalRoute.PreparedNested prepared) {
+        try {
+            return CompletableFuture.supplyAsync(prepared.stamp()::current, READER);
+        } catch (java.util.concurrent.RejectedExecutionException exhausted) {
+            return CompletableFuture.completedFuture(false);
+        }
+    }
+
     void discard() {
         request = null;
         if (future != null) future.cancel(false);

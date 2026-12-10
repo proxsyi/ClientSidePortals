@@ -181,7 +181,8 @@ public final class PortalTransitions {
         var block = camera.blockPos;
         boolean localData = !withinTerrain
                 || hasNearbyColumns(state.destination, block.getX() >> 4, block.getZ() >> 4);
-        boolean sceneReady = state.confirmed && cameraReady && localData;
+        boolean sceneReady = state.confirmed && cameraReady && localData
+                && (state.snapshot == null || state.snapshot.canReveal());
         if (!state.instant) {
             // Count the packet quiet interval while native meshes are compiling.
             // A complete native scene is still required; never reveal a clear
