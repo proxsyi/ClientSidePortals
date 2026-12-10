@@ -568,7 +568,8 @@ public final class NetherSnapshots {
         if (!data.texts.isEmpty()) root.put("texts", data.texts);
         root.put("atmosphere", data.atmosphere.toTag());
         root.put("lighting", data.lighting.toTag());
-        if (data.weather.wet()) root.put("weather", data.weather.toTag());
+        // Weather geometry in a verified custom world must survive a dry capture.
+        if (data.weather.hasCapturedColumns()) root.put("weather", data.weather.toTag());
         root.putBoolean("skyLight", data.skyLight);
         root.putString("cardinalLight", data.cardinalLight.getSerializedName());
         ListTag sections = new ListTag();

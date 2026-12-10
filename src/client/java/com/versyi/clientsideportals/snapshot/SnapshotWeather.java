@@ -53,7 +53,11 @@ record SnapshotWeather(float strength, int centerX, int eyeY, int centerZ, List<
     }
 
     boolean wet() {
-        return strength > 0 && !columns.isEmpty();
+        return strength > 0 && hasCapturedColumns();
+    }
+
+    boolean hasCapturedColumns() {
+        return !columns.isEmpty();
     }
 
     static SnapshotWeather capture(ClientLevel level, Vec3 eye, Set<ChunkPos> savedColumns) {
