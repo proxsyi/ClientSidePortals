@@ -56,6 +56,17 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
+            if (InstantParityCapture.ENABLED) {
+                context.runOnClient(client -> {
+                    if (client.options.getSoundSourceVolume(net.minecraft.sounds.SoundSource.MASTER) != 0f)
+                        throw new AssertionError("Instant parity fixture must be muted");
+                    client.options.fovEffectScale().set(0d);
+                    client.options.bobView().set(false);
+                });
+                runFixture(context, true, true, false);
+                runFixture(context, false, true, false);
+                return;
+            }
             if (Boolean.getBoolean("clientSidePortals.testTimedArrivalOnly")) {
                 runFixture(context, false, true, true);
                 return;
@@ -91,6 +102,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 server.runCommand("gamerule minecraft:players_nether_portal_default_delay " + (timedReturn ? 20 : 0));
                 server.runCommand("gamemode survival @a");
             } else server.runCommand("gamemode creative @a");
+            if (InstantParityCapture.ENABLED)
+                InstantTurnCapture.verifyUnknown(context, server,
+                        new PortalOpening("minecraft:overworld", new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3));
             if (Boolean.getBoolean("clientSidePortals.testApproachWarmFixture")) {
                 // This fixture exercises a separate case: normal approach lead time.
                 // It is never substituted for the cold no-delay gate.
@@ -246,6 +260,14 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 }
                 PortalShowcaseCapture.still(context, timedReturn ? "timed-survival-held-preview"
                         : creative ? "instant-creative-held-preview" : "instant-survival-held-preview");
+                if (InstantParityCapture.ENABLED) {
+                    String label = creative ? "instant-creative" : "instant-zero-delay-survival";
+                    var capture = context.computeOnClient(c -> InstantParityCapture.start(c, label, completed));
+                    capture.awaitHeld(context);
+                    System.clearProperty(HOLD_SCENE);
+                    System.clearProperty("clientSidePortals.testHoldArrivalSectionCallback");
+                    capture.verify(context);
+                }
                 if (timedReturn) {
                     // After proving real movement, choose a stable camera on the other side of
                     // the frame for GPU review, so the reverse portal cannot cover the new props.
@@ -293,6 +315,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     || context.computeOnClient(c -> PortalTransitions.sampledFrameCount()) != sampled)
                 throw new AssertionError("Snapshot arrival used the legacy animation or CPU tile readback");
             if (replay != null) replay.verifyAfterReturn(context, server);
+            if (InstantParityCapture.ENABLED)
+                InstantTurnCapture.verifyConfirmed(context, server,
+                        new PortalOpening("minecraft:overworld", new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3));
             if (snapshotEnabled) PortalShowcaseCapture.still(context, timedReturn ? "timed-survival-live"
                     : creative ? "instant-creative-live" : "instant-survival-live");
             LoggerFactory.getLogger("client_side_portals_test").info(
@@ -402,6 +427,13 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         server.runCommand("fill 28 80 -12 50 80 12 minecraft:stone");
         server.runCommand("fill 32 81 -6 48 83 -6 minecraft:blue_concrete");
         server.runCommand("fill 32 84 -6 48 88 -6 minecraft:red_concrete");
+        if (InstantParityCapture.ENABLED) {
+            // +X points beside the reverse aperture. Fixed-width opposed
+            // landmarks isolate offcenter projection without masking that
+            // aperture or confusing its legitimate live image for a pop.
+            server.runCommand("fill 46 81 -9 46 88 4 minecraft:cyan_concrete");
+            server.runCommand("fill 46 81 5 46 88 12 minecraft:yellow_concrete");
+        }
         server.runCommand("fill 38 80 4 41 84 4 minecraft:obsidian");
         server.runCommand("fill 39 81 4 40 83 4 minecraft:air");
         server.runCommand("setblock 39 81 4 minecraft:fire");
@@ -409,6 +441,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         server.runCommand(NETHER + "fill 0 48 -3 11 48 9 minecraft:obsidian");
         server.runCommand(NETHER + "fill 3 48 4 6 52 4 minecraft:obsidian");
         server.runCommand(NETHER + "fill 4 49 4 5 51 4 minecraft:air");
+        if (InstantParityCapture.ENABLED) {
+            server.runCommand(NETHER + "fill 0 49 -3 11 54 -3 minecraft:cyan_concrete");
+            server.runCommand(NETHER + "fill 0 49 9 11 54 9 minecraft:cyan_concrete");
+        }
         server.runCommand(NETHER + "setblock 4 49 4 minecraft:fire");
         server.runCommand("tp @a 39.5 81 7.5 180 0");
         context.waitFor(client -> client.level != null

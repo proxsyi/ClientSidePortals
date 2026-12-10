@@ -204,6 +204,7 @@ def mutePortalFixture = tasks.register('mutePortalFixture') {
 def maximumPortalFixtureOnly = providers.gradleProperty('portalMaximumFixtureOnly').isPresent()
 def fixtureProcessors = providers.gradleProperty('portalFixtureProcessors')
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
+def instantParityFixtureOnly = providers.gradleProperty('portalInstantParityFixtureOnly').isPresent()
 def timedArrivalFixtureOnly = providers.gradleProperty('portalTimedArrivalFixture').isPresent()
 if (timedArrivalFixtureOnly && (turnbackFixtureOnly || irisRoute == 'end'))
     throw new GradleException('Run the timed arrival fixture separately from End and quick turn-back.')
@@ -256,6 +257,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalNestedHandoffFixtureOnly', nestedHandoffFixtureOnly)
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalTurnbackFixtureOnly', turnbackFixtureOnly)
+    inputs.property('portalInstantParityFixtureOnly', instantParityFixtureOnly)
     inputs.property('portalTimedArrivalFixture', timedArrivalFixtureOnly)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
     inputs.property('portalEndFixtureOnly', endFixtureOnly)
@@ -286,7 +288,7 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
-            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
+            || maximumPortalFixtureOnly || instantParityFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
         def route = pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
@@ -325,6 +327,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipEndRoot', 'true'
     if (pipSharpenFixture)
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
+    if (instantParityFixtureOnly)
+        systemProperty 'clientSidePortals.testInstantParity', 'true'
     if (timedArrivalFixtureOnly)
         systemProperty 'clientSidePortals.testTimedArrivalOnly', 'true'
     if (fixtureProcessors.isPresent()) {
