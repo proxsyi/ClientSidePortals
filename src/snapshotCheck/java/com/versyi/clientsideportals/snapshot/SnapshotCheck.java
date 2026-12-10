@@ -23,6 +23,48 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class SnapshotCheck {
+    private static void checkVerifiedCacheSurvivesRejectedReplacement(
+            PortalOpening viewer, PortalOpening destination, Codec<PalettedContainer<BlockState>> codec,
+            Strategy<BlockState> strategy, PalettedContainer<BlockState> states) throws Exception {
+        Path directory = Files.createTempDirectory("portal-cache-replacement-check");
+        var writer = NetherSnapshots.class.getDeclaredMethod(
+                "write", Path.class, PortalOpening.class, PortalOpening.class, NetherSnapshots.Capture.class);
+        writer.setAccessible(true);
+        try {
+            var valid = cacheCapture(destination, codec, states);
+            Path file = (Path) writer.invoke(null, directory, destination, viewer, valid);
+            byte[] previous = Files.readAllBytes(file);
+            var missingPortal = cacheCapture(destination, codec,
+                    new PalettedContainer<>(Blocks.AIR.defaultBlockState(), strategy));
+            try {
+                writer.invoke(null, directory, destination, viewer, missingPortal);
+                throw new AssertionError("Invalid replacement unexpectedly written");
+            } catch (java.lang.reflect.InvocationTargetException expected) {
+                if (!(expected.getCause() instanceof IOException)) throw expected;
+            }
+            require(java.util.Arrays.equals(previous, Files.readAllBytes(file)),
+                    "rejected replacement leaves verified cache intact");
+            try (var entries = Files.list(directory)) {
+                require(entries.toList().equals(java.util.List.of(file)), "rejected replacement cleans staged file");
+            }
+        } finally {
+            try (var entries = Files.list(directory)) {
+                for (Path path : entries.toList()) Files.deleteIfExists(path);
+            }
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    private static NetherSnapshots.Capture cacheCapture(PortalOpening destination,
+            Codec<PalettedContainer<BlockState>> codec, PalettedContainer<BlockState> states) {
+        return new NetherSnapshots.Capture(java.util.List.of(new ChunkPos(-1, -1)),
+                java.util.List.of(new NetherSnapshots.Section(-1, 3, -1, states, null)), java.util.List.of(),
+                new ListTag(), new ListTag(), new ListTag(), new ListTag(), 0, 16, codec,
+                SnapshotAtmosphere.read(new CompoundTag(), destination.dimension()),
+                SnapshotLighting.read(new CompoundTag(), destination.dimension(), false), false,
+                net.minecraft.world.level.CardinalLighting.Type.NETHER, SnapshotWeather.DRY);
+    }
+
     private static void checkVisualText() {
         var component = net.minecraft.network.chat.Component.literal("Read ").append(
                 net.minecraft.network.chat.Component.literal("this").withStyle(style ->
@@ -88,6 +130,7 @@ public final class SnapshotCheck {
         Bootstrap.bootStrap();
         checkVisualText();
         checkWeatherPayload();
+        DeferredSnapshotWritesCheck.verify();
         com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
@@ -103,6 +146,7 @@ public final class SnapshotCheck {
         }
 
         data.set(15, 4, 12, Blocks.GLOWSTONE.defaultBlockState());
+        checkVerifiedCacheSurvivesRejectedReplacement(viewer, dest, codec, strategy, data);
         CompoundTag section = new CompoundTag();
         section.putInt("x", -1);
         section.putInt("y", 3);

@@ -175,8 +175,11 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
         if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())
             systemProperty 'clientSidePortals.testNoApproachPreload', 'true'
-        if (providers.gradleProperty('portalResidencyFixture').isPresent())
+        if (providers.gradleProperty('portalResidencyFixture').isPresent()) {
             systemProperty 'clientSidePortals.testPortalResidency', 'true'
+            if (providers.gradleProperty('portalDeferredWriteFixture').isPresent())
+                systemProperty 'clientSidePortals.testDeferredPortalWrite', 'true'
+        }
     }
     if (providers.gradleProperty('portalApproachWarmFixture').isPresent())
         systemProperty 'clientSidePortals.testApproachWarmFixture', 'true'
