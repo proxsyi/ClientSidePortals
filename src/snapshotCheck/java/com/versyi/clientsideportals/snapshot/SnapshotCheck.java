@@ -299,6 +299,7 @@ public final class SnapshotCheck {
     public static void main(String[] args) throws Exception {
         checkPipClip();
         PipProjectiveCheck.verify();
+        com.versyi.clientsideportals.pip.PortalCrossingResourcesCheck.verify();
         checkPipFilmInputs();
         checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
