@@ -75,6 +75,8 @@ final class AutomaticPreviews {
         ClientTickEvents.END_CLIENT_TICK.register(AutomaticPreviews::tick);
     }
 
+    static boolean enabled() { return enabled; }
+
     static void enable(boolean on) {
         enabled = on;
         fresh = null;
@@ -161,12 +163,22 @@ final class AutomaticPreviews {
         private boolean leaves;
         private boolean ao;
 
-        static EarlyMeshes stage(Minecraft client, ClientLevel arrived, float yaw, PortalOpening source,
+        static EarlyMeshes stage(Minecraft client, ClientLevel departing, ClientLevel arrived, float yaw, PortalOpening source,
                                  NetherSnapshots.Capture data, NetherSnapshots.PreparedLight earlier) throws IOException {
             var result = new EarlyMeshes();
-            if (earlier == null || !NetherSnapshots.sameLightInputs(earlier.capture(), data, source, true)) return result;
             result.exact = SnapshotRegion.fromCapture(source, data);
-            result.guard = earlier.light();
+            boolean readyApproach = earlier != null && NetherSnapshots.sameGuardLightInputs(earlier.capture(), data, source);
+            if (readyApproach) {
+                result.guard = earlier.light();
+            } else {
+                var guard = result.exact.lightGuard(2);
+                int x = source.corner().getX() >> 4, z = source.corner().getZ() >> 4;
+                var columns = data.columns().stream()
+                        .filter(column -> Math.abs(column.x() - x) <= 2 && Math.abs(column.z() - z) <= 2).toList();
+                // The copied native field is a speculative meshing input only.
+                // It cannot be displayed unless the complete detached field agrees cell-for-cell.
+                result.guard = SnapshotBlockLight.captured(guard, CrossingLight.capture(departing, columns));
+            }
             result.models = client.getModelManager().getBlockStateModelSet();
             result.blend = client.options.biomeBlendRadius().get();
             result.leaves = client.options.cutoutLeaves().get();
@@ -191,7 +203,9 @@ final class AutomaticPreviews {
                     if (future == null) break;
                     result.jobs.put(section, future);
                 }
-                LOGGER.info("Staged {} early guarded return meshes around {}: {}", result.jobs.size(), anchor, result.jobs.keySet());
+                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                    LOGGER.info("Staged {} early guarded return meshes around {} ({}): {}", result.jobs.size(), anchor,
+                            readyApproach ? "approach preload" : "exact crossing inputs", result.jobs.keySet());
                 return result;
             } catch (RuntimeException failure) {
                 result.discard();
@@ -208,7 +222,8 @@ final class AutomaticPreviews {
                 closeJob(job.getValue());
                 iterator.remove();
             }
-            LOGGER.info("Verified {} early guarded return meshes against full lighting", jobs.size());
+            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                LOGGER.info("Verified {} early guarded return meshes against full lighting", jobs.size());
         }
 
         Map<SectionPos, CompletableFuture<PreviewMeshProbe.NativeMesh>> take(Minecraft client) {
@@ -259,15 +274,15 @@ final class AutomaticPreviews {
     }
 
     /** Prepare detached source terrain while the new dimension is still loading. */
-    static CompletableFuture<PreparedReturn> prepareReturn(Minecraft client, ClientLevel arrived, float yaw,
+    static CompletableFuture<PreparedReturn> prepareReturn(Minecraft client, ClientLevel departing, ClientLevel arrived, float yaw,
                                                                PortalOpening source, NetherSnapshots.Capture data,
                                                                CrossingLight lights, Map<Long, int[]> skySources,
                                                                CrossingLight.Layer block, NetherSnapshots.PreparedLight prewarmed) {
         if (!enabled) return CompletableFuture.completedFuture(null);
         EarlyMeshes early = new EarlyMeshes();
-        if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly") && lights == null) {
+        if (lights == null) {
             try {
-                early = EarlyMeshes.stage(client, arrived, yaw, source, data, prewarmed);
+                early = EarlyMeshes.stage(client, departing, arrived, yaw, source, data, prewarmed);
             } catch (IOException | RuntimeException failure) {
                 LOGGER.debug("Could not stage early guarded meshes; using full detached lighting", failure);
             }

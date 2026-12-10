@@ -90,7 +90,7 @@ public final class NetherSnapshots {
             if (bakedLight != null && Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 bakedLight.verifyNear(old, origin.get().corner());
             pending = new Pending(scope, next, origin.get(), snapshot,
-                    AutomaticPreviews.prepareReturn(minecraft, next, player.getYRot(), origin.get(), snapshot, bakedLight,
+                    AutomaticPreviews.prepareReturn(minecraft, old, next, player.getYRot(), origin.get(), snapshot, bakedLight,
                             bakedLight == null ? copySkySources(old, snapshot.columns()) : java.util.Map.of(),
                             bakedLight == null ? CrossingLight.copyBlock(old, snapshot.columns()) : null,
                             previousApproach != null && previousApproach.level() == old
@@ -118,21 +118,27 @@ public final class NetherSnapshots {
     }
 
     private static void stageApproach(Minecraft client) {
-        if (!Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) return;
+        if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")
+                && Boolean.getBoolean("clientSidePortals.testNoApproachPreload")) return;
         ClientLevel level = client.level;
         LocalPlayer player = client.player;
         var scope = PortalCacheScope.current(client);
-        if (level == null || player == null || scope == null || !level.dimension().equals(Level.OVERWORLD)) {
+        if (!AutomaticPreviews.enabled() || level == null || player == null || scope == null
+                || !level.dimension().equals(Level.OVERWORLD)) {
             approach = null;
             return;
         }
         long now = System.nanoTime();
-        boolean refresh = approach != null && approach.level() == level && approach.scope().equals(scope);
+        var opening = PortalOpening.nearPlayer(level, player.getBoundingBox(), 4);
+        if (opening.isEmpty()) {
+            approach = null;
+            return;
+        }
+        boolean refresh = approach != null && approach.level() == level && approach.scope().equals(scope)
+                && approach.opening().equals(opening.get());
         if (refresh && (approach.refreshed() || !approach.future().isDone()
                 || now - approach.startedAt() < 250_000_000L)) return;
-        var opening = PortalOpening.nearPlayer(level, player.getBoundingBox(), 4);
-        if (opening.isEmpty()) return;
-        var snapshot = capture(level, player.chunkPosition(), player.getEyePosition(), client.options.getEffectiveRenderDistance());
+        var snapshot = captureApproachGuard(level, opening.get(), player.getEyePosition());
         approach = new ApproachLight(scope, level, opening.get(),
                 java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                     try {
@@ -140,8 +146,9 @@ public final class NetherSnapshots {
                         var guarded = region.lightGuard(2);
                         long start = System.nanoTime();
                         var light = SnapshotBlockLight.rebuild(guarded);
-                        LOGGER.info("Protected approach light: {} columns prepared in {} ms",
-                                guarded.columns().size(), (System.nanoTime() - start) / 1_000_000);
+                        if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                            LOGGER.info("Protected approach light: {} columns prepared in {} ms",
+                                    guarded.columns().size(), (System.nanoTime() - start) / 1_000_000);
                         return new PreparedLight(snapshot, light);
                     } catch (IOException | RuntimeException e) {
                         return null;
@@ -149,77 +156,82 @@ public final class NetherSnapshots {
                 }, APPROACH_WORKER), now, refresh);
     }
 
-    private static final ExecutorService APPROACH_WORKER = java.util.concurrent.Executors.newSingleThreadExecutor(job -> {
-        var thread = new Thread(job, "Client Side Portals fixture approach");
-        thread.setDaemon(true);
-        return thread;
-    });
+    // Copy palettes only: this snapshot can prepare lighting, but must never supply visible blocks or biomes.
+    private static Capture captureApproachGuard(ClientLevel level, PortalOpening opening, net.minecraft.world.phys.Vec3 eye) {
+        int centerX = opening.corner().getX() >> 4, centerZ = opening.corner().getZ() >> 4;
+        var columns = new ArrayList<ChunkPos>(25);
+        var sections = new ArrayList<Section>();
+        for (int z = centerZ - 2; z <= centerZ + 2; z++) {
+            for (int x = centerX - 2; x <= centerX + 2; x++) {
+                var chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
+                if (chunk == null) continue;
+                columns.add(new ChunkPos(x, z));
+                var data = chunk.getSections();
+                for (int index = 0; index < data.length; index++) {
+                    if (data[index].hasOnlyAir()) continue;
+                    sections.add(new Section(x, level.getSectionYFromSectionIndex(index), z,
+                            data[index].getStates().copy(), null));
+                }
+            }
+        }
+        // The visible snapshot is taken later, on actual departure. These metadata values
+        // are only required by the detached region constructor; lighting reads palettes.
+        return new Capture(List.copyOf(columns), List.copyOf(sections), List.of(), new ListTag(),
+                new ListTag(), new ListTag(), new ListTag(), level.getMinSectionY(), level.getMaxSectionY(), null,
+                SnapshotAtmosphere.capture(level, eye), SnapshotLighting.capture(level, eye),
+                level.dimensionType().hasSkyLight(), level.dimensionType().cardinalLightType(),
+                SnapshotWeather.capture(level, eye, new java.util.HashSet<>(columns)));
+    }
+
+    private static final ExecutorService APPROACH_WORKER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1), job -> {
+                var thread = new Thread(job, "Client Side Portals approach lighting");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.DiscardOldestPolicy());
 
     private record LightSection(int x, int y, int z) {}
 
     // Exact packed equality: a different palette order is conservatively rejected.
-    static boolean sameLightInputs(Capture first, Capture second, PortalOpening opening) {
-        return sameLightInputs(first, second, opening, false);
-    }
-
-    static boolean sameLightInputs(Capture first, Capture second, PortalOpening opening, boolean guardOnly) {
+    static boolean sameGuardLightInputs(Capture first, Capture second, PortalOpening opening) {
         var origin = opening.corner();
         java.util.function.Predicate<ChunkPos> guard = column ->
                 Math.abs(column.x() - (origin.getX() >> 4)) <= 2
                         && Math.abs(column.z() - (origin.getZ() >> 4)) <= 2;
         if (first.minSectionY() != second.minSectionY() || first.maxSectionY() != second.maxSectionY()
                 || first.skyLight() != second.skyLight()) return false;
-        var firstColumns = new java.util.HashSet<>(first.columns());
-        var secondColumns = new java.util.HashSet<>(second.columns());
-        if (guardOnly) {
-            firstColumns.removeIf(guard.negate());
-            secondColumns.removeIf(guard.negate());
-        }
-        if (!firstColumns.equals(secondColumns)) {
-            var extras = new java.util.HashSet<>(secondColumns);
-            extras.removeAll(firstColumns);
-            var missing = new java.util.HashSet<>(firstColumns);
-            missing.removeAll(secondColumns);
-            LOGGER.info("Approach light declined: changed column set (+{}, -{}); inside 5x5 guard (+{}, -{})",
-                    extras.size(), missing.size(), extras.stream().filter(guard).count(),
-                    missing.stream().filter(guard).count());
-            if (!guardOnly) LOGGER.info("Approach local packed-state and coverage match: {}",
-                    sameLightInputs(first, second, opening, true));
-            return false;
-        }
-        var firstSections = guardOnly ? first.sections().stream().filter(s -> firstColumns.contains(new ChunkPos(s.x(), s.z()))).toList()
-                : first.sections();
-        var secondSections = guardOnly ? second.sections().stream().filter(s -> secondColumns.contains(new ChunkPos(s.x(), s.z()))).toList()
-                : second.sections();
-        if (firstSections.size() != secondSections.size()) {
-            LOGGER.info("Approach light declined: section counts {} vs {}", firstSections.size(), secondSections.size());
-            return false;
-        }
-        var earlier = new HashMap<LightSection, Section>();
-        firstSections.forEach(s -> earlier.put(new LightSection(s.x(), s.y(), s.z()), s));
+        var covered = new java.util.HashSet<>(first.columns());
+        covered.removeIf(guard.negate());
+        var current = new java.util.HashSet<>(second.columns());
+        current.removeIf(guard.negate());
+        if (!covered.equals(current)) return false;
+        var sections = new HashMap<LightSection, Section>();
+        first.sections().forEach(section -> {
+            if (covered.contains(new ChunkPos(section.x(), section.z())))
+                sections.put(new LightSection(section.x(), section.y(), section.z()), section);
+        });
         var strategy = net.minecraft.world.level.chunk.Strategy.createForBlockStates(
                 net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY);
-        for (var b : secondSections) {
-            var key = new LightSection(b.x(), b.y(), b.z());
-            var a = earlier.get(key);
-            if (a == null) {
-                LOGGER.info("Approach light declined: newly populated section {}", key);
-                return false;
-            }
-            var pa = a.states().pack(strategy);
-            var pb = b.states().pack(strategy);
-            if (pa.bitsPerEntry() != pb.bitsPerEntry() || !pa.paletteEntries().equals(pb.paletteEntries())
-                    || !java.util.Arrays.equals(pa.storage().map(java.util.stream.LongStream::toArray).orElse(null),
-                            pb.storage().map(java.util.stream.LongStream::toArray).orElse(null))) {
-                LOGGER.info("Approach light declined: changed states at {}", key);
-                return false;
-            }
+        for (var now : second.sections()) {
+            if (!covered.contains(new ChunkPos(now.x(), now.z()))) continue;
+            var then = sections.remove(new LightSection(now.x(), now.y(), now.z()));
+            if (then == null) return false;
+            var a = then.states().pack(strategy);
+            var b = now.states().pack(strategy);
+            if (a.bitsPerEntry() != b.bitsPerEntry() || !a.paletteEntries().equals(b.paletteEntries())
+                    || !java.util.Arrays.equals(a.storage().map(java.util.stream.LongStream::toArray).orElse(null),
+                            b.storage().map(java.util.stream.LongStream::toArray).orElse(null))) return false;
         }
-        return true;
+        return sections.isEmpty();
     }
 
     public static void tick(Minecraft minecraft) {
-        stageApproach(minecraft);
+        try {
+            stageApproach(minecraft);
+        } catch (RuntimeException failure) {
+            approach = null;
+            LOGGER.debug("Skipped speculative approach lighting", failure);
+        }
         Pending current = pending;
         if (current == null) return;
         LocalPlayer player = minecraft.player;

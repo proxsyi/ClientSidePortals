@@ -171,7 +171,11 @@ tasks.named('processGametestResources', ProcessResources) {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
-    if (turnbackFixtureOnly) systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
+    if (turnbackFixtureOnly) {
+        systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
+        if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())
+            systemProperty 'clientSidePortals.testNoApproachPreload', 'true'
+    }
     if (providers.gradleProperty('portalApproachWarmFixture').isPresent())
         systemProperty 'clientSidePortals.testApproachWarmFixture', 'true'
     if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
