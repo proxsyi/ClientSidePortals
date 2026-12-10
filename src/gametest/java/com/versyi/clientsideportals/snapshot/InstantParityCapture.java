@@ -90,7 +90,7 @@ public final class InstantParityCapture {
                 if (!directory.isBlank() && (index == 0 || finalLive)) {
                     try {
                         Files.createDirectories(Path.of(directory));
-                        image.writeToFile(Path.of(directory).resolve(label + (index == 0 ? "-held" : "-live") + ".png"));
+                        image.writeToFile(Path.of(directory).resolve(label + (index == 0 ? "-matching-pose-held" : "-matching-pose-live") + ".png"));
                     } catch (IOException error) {
                         throw new UncheckedIOException(error);
                     }
