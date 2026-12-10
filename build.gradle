@@ -87,12 +87,40 @@ publishing {
 }
 
 def nativeGeometry = providers.gradleProperty('portalNativeGeometry')
+def nativeOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def nativeArch = ['arm64': 'aarch64', 'aarch64': 'aarch64', 'amd64': 'x86_64', 'x86_64': 'x86_64'][System.getProperty('os.arch').toLowerCase(Locale.ROOT)]
+def nativePlatform = nativeOs.startsWith('mac') ? 'macos' : nativeOs.startsWith('win') ? 'windows'
+        : nativeOs.startsWith('linux') ? 'linux' : null
+def nativeLibrary = System.mapLibraryName('portal_core')
+def cargoOutput = layout.buildDirectory.dir('portal-cargo')
+def bundledNative = layout.buildDirectory.dir('portal-native')
+def buildPortalNative = tasks.register('buildPortalNative', Exec) {
+    if (!nativePlatform || !nativeArch)
+        throw new GradleException("Unsupported Rust build host: ${nativeOs}/${System.getProperty('os.arch')}")
+    def homeCargo = new File(System.getProperty('user.home'),
+            nativePlatform == 'windows' ? '.cargo/bin/cargo.exe' : '.cargo/bin/cargo')
+    executable = homeCargo.isFile() ? homeCargo.absolutePath : 'cargo'
+    args 'build', '--locked', '--offline', '--release', '--manifest-path', 'native/Cargo.toml',
+            '--target-dir', cargoOutput.get().asFile.absolutePath
+    inputs.files(fileTree('native') { include 'src/**', 'Cargo.toml', 'Cargo.lock' })
+    inputs.properties(platform: nativePlatform, arch: nativeArch)
+    outputs.file(cargoOutput.map { it.file("release/${nativeLibrary}") })
+}
+def bundlePortalNative = tasks.register('bundlePortalNative', Sync) {
+    dependsOn buildPortalNative
+    from(cargoOutput.map { it.file("release/${nativeLibrary}") }) {
+        into "native/portal-core/${nativePlatform}-${nativeArch}"
+    }
+    into bundledNative
+}
+tasks.named('processClientResources', ProcessResources) {
+    from(bundlePortalNative)
+}
 ['runClient', 'runClientGameTest'].each { taskName ->
     tasks.withType(JavaExec).matching { it.name == taskName }.configureEach {
-        if (nativeGeometry.isPresent()) {
-            jvmArgs '--enable-native-access=ALL-UNNAMED'
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        if (nativeGeometry.isPresent())
             systemProperty 'clientSidePortals.nativeGeometry', file(nativeGeometry.get()).absolutePath
-        }
     }
 }
 
@@ -146,18 +174,21 @@ loom.runs.named('clientGameTest') {
 
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
+def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFixtureOnly').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalTurnbackFixtureOnly', turnbackFixtureOnly)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
+    inputs.property('portalNativeFallbackFixtureOnly', nativeFallbackFixtureOnly)
     inputs.property('portalIrisRoute', irisRoute)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
     if (netherPropsFixtureOnly && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute))
         throw new GradleException('Run the Nether aperture prop fixture independently.')
-    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly) {
-        def route = netherPropsFixtureOnly ? 'NetherAperturePropsTest'
+    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly || nativeFallbackFixtureOnly) {
+        def route = nativeFallbackFixtureOnly ? 'NativeVisibilityFallbackTest'
+                : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
                 : weatherFixtureOnly ? 'DestinationWeatherTest'
                 : irisRoute == 'end' ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
         filesMatching('fabric.mod.json') {

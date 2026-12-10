@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
@@ -109,51 +110,40 @@ final class ApertureSectionCull {
     }
 
     static boolean inFrontOfExit(Vector4f exit, float x, float y, float z) {
-        return compileExit(exit).includes(x, y, z);
-    }
-
-    static ExitPlane compileExit(Vector4f exit) {
-        return new ExitPlane(new Plane(exit.x, exit.y, exit.z, exit.w).inflate(MODEL_MARGIN));
-    }
-
-    record ExitPlane(Plane plane) {
-        boolean includes(float x, float y, float z) {
-            return !plane.outside(x, y, z);
-        }
+        return compile(new Matrix4f(), Bounds.FULL, exit, true).intersects(x, y, z);
     }
 
     static Planes compile(Matrix4fc clip, Bounds aperture) {
+        return compile(clip, aperture, new Vector4f(0, 0, 0, 1));
+    }
+
+    static Planes compile(Matrix4fc clip, Bounds aperture, Vector4f exit) {
+        return compile(clip, aperture, exit, false);
+    }
+
+    private static Planes compile(Matrix4fc clip, Bounds aperture, Vector4f exit, boolean exitOnly) {
         var w = new Plane(clip.m03(), clip.m13(), clip.m23(), clip.m33());
         var x = new Plane(clip.m00(), clip.m10(), clip.m20(), clip.m30());
         var y = new Plane(clip.m01(), clip.m11(), clip.m21(), clip.m31());
-        var front = w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1).inflate(MODEL_MARGIN);
-        var left = x.scaledDifference(1, w, aperture.left).inflate(MODEL_MARGIN);
-        var right = w.scaledDifference(aperture.right, x, 1).inflate(MODEL_MARGIN);
-        var bottom = y.scaledDifference(1, w, aperture.bottom).inflate(MODEL_MARGIN);
-        var top = w.scaledDifference(aperture.top, y, 1).inflate(MODEL_MARGIN);
-        var nativePlanes = NativeScreenPlanes.available() ? NativeScreenPlanes.compile(
+        var empty = new Plane(0, 0, 0, 0);
+        var front = exitOnly ? empty : w.scaledDifference(1, new Plane(0, 0, 0, MIN_W), 1).inflate(MODEL_MARGIN);
+        var left = exitOnly ? empty : x.scaledDifference(1, w, aperture.left).inflate(MODEL_MARGIN);
+        var right = exitOnly ? empty : w.scaledDifference(aperture.right, x, 1).inflate(MODEL_MARGIN);
+        var bottom = exitOnly ? empty : y.scaledDifference(1, w, aperture.bottom).inflate(MODEL_MARGIN);
+        var top = exitOnly ? empty : w.scaledDifference(aperture.top, y, 1).inflate(MODEL_MARGIN);
+        var back = new Plane(exit.x, exit.y, exit.z, exit.w).inflate(MODEL_MARGIN);
+        return new Planes(NativeScreenPlanes.compile(
                 front.x, front.y, front.z, front.d, left.x, left.y, left.z, left.d,
                 right.x, right.y, right.z, right.d, bottom.x, bottom.y, bottom.z, bottom.d,
-                top.x, top.y, top.z, top.d) : null;
-        return new Planes(front, left, right, bottom, top, nativePlanes);
+                top.x, top.y, top.z, top.d, back.x, back.y, back.z, back.d));
     }
 
-    record Planes(Plane front, Plane left, Plane right, Plane bottom, Plane top, NativeScreenPlanes nativePlanes) {
+    record Planes(NativeScreenPlanes nativePlanes) {
         boolean intersects(float x, float y, float z) {
-            if (nativePlanes != null) {
-                var accepted = nativePlanes.intersects(x, y, z);
-                if (accepted != null) return accepted;
-            }
-            return javaIntersects(x, y, z);
-        }
-
-        boolean javaIntersects(float x, float y, float z) {
-            return !front.outside(x, y, z) && !left.outside(x, y, z) && !right.outside(x, y, z)
-                    && !bottom.outside(x, y, z) && !top.outside(x, y, z);
+            return nativePlanes == null || nativePlanes.intersects(x, y, z);
         }
     }
 
-    /** A plane's greatest dot product is attained at one AABB support corner. */
     private record Plane(double x, double y, double z, double d) {
         Plane scaledDifference(double scale, Plane other, double otherScale) {
             return new Plane(x * scale - other.x * otherScale, y * scale - other.y * otherScale,
@@ -162,16 +152,6 @@ final class ApertureSectionCull {
 
         Plane inflate(double margin) {
             return new Plane(x, y, z, d + margin * (Math.abs(x) + Math.abs(y) + Math.abs(z)));
-        }
-
-        boolean outside(float minX, float minY, float minZ) {
-            double a = x * (x >= 0 ? minX + 16.0 : minX);
-            double b = y * (y >= 0 ? minY + 16.0 : minY);
-            double c = z * (z >= 0 ? minZ + 16.0 : minZ);
-            double max = a + b + c + d;
-            // Keep boundary cells under float clipping roundoff; never discard a nonfinite one.
-            double tolerance = 1e-5 + (Math.abs(a) + Math.abs(b) + Math.abs(c) + Math.abs(d)) * 1e-6;
-            return max < -tolerance;
         }
     }
 

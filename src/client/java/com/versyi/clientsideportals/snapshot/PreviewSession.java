@@ -383,7 +383,7 @@ final class PreviewSession {
             @Override
             public com.mojang.blaze3d.pipeline.RenderTarget draw(Minecraft minecraft, Vec3 eye, float yaw,
                                                                float pitch, Matrix4f projection) {
-                if (closed || current.models != minecraft.getModelManager().getBlockStateModelSet()
+                if (!NativeScreenPlanes.available() || closed || current.models != minecraft.getModelManager().getBlockStateModelSet()
                         || current.snapshotForDisplay == null
                         || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
                 current.target(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
@@ -549,6 +549,7 @@ final class PreviewSession {
     static long worldFrameCount() { return worldFrames; }
 
     private static void draw(LevelRenderContext context) {
+        if (!NativeScreenPlanes.available()) return;
         worldFrames++;
         Active session = active;
         // A respawn or settings edit can occur before the next cleanup tick.
@@ -892,14 +893,7 @@ final class PreviewSession {
 
     private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
                              Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
-                             ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes,
-                             ApertureSectionCull.ExitPlane exitPlane) {
-        Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
-                  Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
-                  ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes) {
-            this(clip, bounds, chunkX, chunkZ, distance, exit, visiblePlanes, firstWarmPlanes, warmPlanes,
-                    ApertureSectionCull.compileExit(exit));
-        }
+                             ApertureSectionCull.Planes firstWarmPlanes, ApertureSectionCull.Planes warmPlanes) {
         boolean sameView(Matrix4f otherClip, ApertureSectionCull.Bounds otherBounds, int x, int z, int radius,
                          Vector4f otherExit) {
             return chunkX == x && chunkZ == z && distance == radius && bounds.equals(otherBounds)
@@ -919,7 +913,7 @@ final class PreviewSession {
             float x = (section.x() - anchor.x()) * 16f;
             float y = (section.y() - anchor.y()) * 16f;
             float z = (section.z() - anchor.z()) * 16f;
-            return exitPlane.includes(x, y, z) && planes.intersects(x, y, z);
+            return planes.intersects(x, y, z);
         }
     }
 
@@ -1155,9 +1149,9 @@ final class PreviewSession {
             if (changed) {
                 float warmMargin = movingNearby ? OVERWORLD_MOVING_WARM_MARGIN : OVERWORLD_WARM_MARGIN;
                 view = new Selection(clip, bounds, x, z, dist, new Vector4f(exit),
-                        ApertureSectionCull.compile(clip, bounds),
-                        ApertureSectionCull.compile(clip, bounds.expand(FIRST_WARM_MARGIN)),
-                        ApertureSectionCull.compile(clip, bounds.expand(warmMargin)));
+                        ApertureSectionCull.compile(clip, bounds, exit),
+                        ApertureSectionCull.compile(clip, bounds.expand(FIRST_WARM_MARGIN), exit),
+                        ApertureSectionCull.compile(clip, bounds.expand(warmMargin), exit));
                 // Per-frame exact culling does not restart the background cursor. Rescan
                 // on a material movement/turn, not on ordinary bobbing every frame.
                 if (scanView == null || scanEye.distanceToSqr(eye) > (viewer == null
@@ -1278,15 +1272,15 @@ final class PreviewSession {
             // chooses cached sections to build using the normal tick/mesh budget.
             return new Selection(clip, bounds, anchor.x() + SectionPos.posToSectionCoord(eye.x),
                     anchor.z() + SectionPos.posToSectionCoord(eye.z), client.options.getEffectiveRenderDistance(),
-                    exit, ApertureSectionCull.compile(clip, bounds),
-                    ApertureSectionCull.compile(clip, bounds.expand(FIRST_WARM_MARGIN)),
-                    ApertureSectionCull.compile(clip, bounds.expand(OVERWORLD_MOVING_WARM_MARGIN)));
+                    exit, ApertureSectionCull.compile(clip, bounds, exit),
+                    ApertureSectionCull.compile(clip, bounds.expand(FIRST_WARM_MARGIN), exit),
+                    ApertureSectionCull.compile(clip, bounds.expand(OVERWORLD_MOVING_WARM_MARGIN), exit));
         }
 
         private boolean hasLandingForeground(Matrix4f clip, ApertureSectionCull.Bounds bounds, Vec3 eye,
                                              int distance, Vector4f exit) {
             if (plan == null) return true;
-            var planes = ApertureSectionCull.compile(clip, bounds);
+            var planes = ApertureSectionCull.compile(clip, bounds, exit);
             var landingView = new Selection(clip, bounds,
                     anchor.x() + SectionPos.posToSectionCoord(eye.x),
                     anchor.z() + SectionPos.posToSectionCoord(eye.z), distance, exit, planes, planes, planes);

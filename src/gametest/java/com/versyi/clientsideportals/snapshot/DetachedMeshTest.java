@@ -237,7 +237,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             assertVisiblePortalBudget(context, singleplayer.getServer(), fixture.tag());
             assertBroadDistanceBudget(context, singleplayer.getServer(), fixture.tag());
             long inGameChecks = context.computeOnClient(client -> NativeScreenPlanes.callCount()) - nativeChecksBeforeGame;
-            if (!System.getProperty("clientSidePortals.nativeGeometry", "").isBlank()) {
+            {
                 if (inGameChecks < 100) throw new AssertionError("Native culling was requested but did not run in gameplay");
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Rust culling evaluated {} actual gameplay sections", inGameChecks);
@@ -361,8 +361,6 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 float y = (random.nextInt(12) - 6) * 16f;
                 float z = (random.nextInt(30) - 15) * 16f;
                 boolean mayIntersect = planes.intersects(x, y, z);
-                if (mayIntersect != planes.javaIntersects(x, y, z))
-                    throw new AssertionError("Native and Java culling disagreed");
                 if (!mayIntersect && cornerIntersection(clip, bounds, x, y, z))
                     throw new AssertionError("Compiled plane culled an otherwise visible section");
                 if (!mayIntersect) rejected++;

@@ -5,7 +5,7 @@ Keep local agent configuration and private project notes outside the published r
 - Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3, Loom 1.19.7, Gradle Wrapper 9.8.2.
 - Java 25; use the bundled IntelliJ JetBrains Runtime 25 for enhanced class redefinition on macOS. Use an OS/architecture-appropriate JBR on other machines.
 - Local run mods: Sodium 0.9.4, Hotwire 0.9.7.3 beta, Hotwire MCP 1.0.0, Mod Menu 21.0.2, and its dependency Text Placeholder API 3.2.0+26.3. See `dev-mods.lock.json` for artifact provenance. They are not release dependencies.
-- Rust/Cargo 1.94.0 available locally. `native/` has a dependency-free geometry core and standalone tests. An explicit local development option can run the section broad phase in Rust; Java remains the default fallback.
+- Rust/Cargo 1.94.0 available locally. `native/` has a dependency-free geometry core and standalone tests. Gradle builds and bundles the Rust visibility library for the current host by default.
 - The per-project `run/` folder is isolated from personal gameplay. Use a disposable save. Keep `run/`, `.mcp.json`, and credentials out of Git. Player preferences belong only in the local run directory; do not copy saves, server lists, account data, pack assets, or other mods from a gameplay profile.
 
 Example on macOS with IntelliJ installed, from the repository root:
@@ -26,18 +26,13 @@ Read the project’s development rules, inspect the working tree, and reuse the 
 
 First meaningful check: launch an isolated world, confirm the scaffold appears in the client log, and verify a benign code change reloads in place. The baseline is not proof of portal behavior.
 
-Verified locally: Gradle builds, the Sodium client gametests, and the Rust unit suite pass. The loopback Hotwire MCP responded and a Java build reloaded without a client restart. The optional Rust section broad phase was exercised in an actual Sodium game test and compared against Java.
+Verified locally: Gradle builds, the Sodium client gametests, and the Rust unit suite pass. The loopback Hotwire MCP responded and a Java build reloaded without a client restart. The client game test checks the Rust section broad phase against an independent eight-corner oracle.
 
-## Optional native geometry check
+## Native visibility
 
-Build the platform's local library from this checkout, then pass its absolute path to the development launch. The macOS example is:
+Java prepares the camera and aperture planes from Minecraft inputs; Rust checks the actual terrain sections against those planes and the exit plane in one call. Builds include the Rust library for the host OS and CPU. A host build is not a universal artifact; use per-platform builds until a multi-platform binary bundle is verified. Unsupported packages, invalid overrides, and ABI mismatches leave portals vanilla and log a diagnostic once, rather than duplicating visibility math in Java.
 
-```bash
-cargo build --manifest-path native/Cargo.toml --release
-./gradlew --console=plain runClientGameTest   "-PportalNativeGeometry=$PWD/native/target/release/libportal_core.dylib"
-```
-
-The supplied path is loaded locally with Java 25 native access, and the adapter checks its ABI before use. Omit the flag for the default Java path. A missing or incompatible library falls back to Java in the dev client; a game test explicitly requesting native geometry must demonstrate native calls. The binary is not included in the mod JAR. No game world or network data supplies a native-library path.
+Normally no override is needed. To test a separately built local library, pass its absolute path with `-PportalNativeGeometry=/absolute/path/to/library`. Gradle enables Java 25 native access in its client runs. This is local client code only; no server resource or world data supplies the library.
 
 ## Nether snapshot checks
 

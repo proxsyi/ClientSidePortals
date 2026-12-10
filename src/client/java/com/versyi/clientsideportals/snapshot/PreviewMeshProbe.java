@@ -53,7 +53,7 @@ public final class PreviewMeshProbe {
     }
 
     public static void register() {
-        if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
+        if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !NativeScreenPlanes.available()) return;
         PreviewTarget.register();
         PortalWeather.register();
         PortalComposite.register();
