@@ -164,6 +164,8 @@ tasks.named('processGametestResources', ProcessResources) {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
+        systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
     if (irisRoute)
         systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
     if (arrivalReplayIsolation)
