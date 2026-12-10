@@ -523,10 +523,16 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         long coverSince = System.nanoTime();
         if (coveredControl) {
             context.runOnClient(client -> PreviewTiming.startOrRead());
-            context.waitFor(client -> {
-                var coverage = nearbyTurnCoverage(client.level, LARGE);
-                return coverage != null && coverage.needed() > 1 && coverage.missing() == 0;
-            }, 180);
+            try {
+                context.waitFor(client -> {
+                    var coverage = nearbyTurnCoverage(client.level, LARGE);
+                    return coverage != null && coverage.needed() > 1 && coverage.missing() == 0;
+                }, 180);
+            } catch (AssertionError failure) {
+                throw new AssertionError(context.computeOnClient(client -> "Unequal predicted view not fully ready"
+                        + "; coverage=" + nearbyTurnCoverage(client.level, LARGE)
+                        + "; state=" + warmAudit(client)), failure);
+            }
             if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
                 throw new AssertionError("Fully covered prediction rendered before the native camera turn");
         }
@@ -673,8 +679,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         if (session == null || session instanceof String || trialField(session.getClass(), session, "level") != level
                 || !portal.equals(trialField(session.getClass(), session, "viewer"))
                 || !Boolean.TRUE.equals(trialField(session.getClass(), session, "nearbyStandingTurn"))
-                || !(trialField(session.getClass(), session, "resident") instanceof java.util.Map<?,?> resident)
-                || !(trialField(session.getClass(), session, "pendingNative") instanceof java.util.Map<?,?> pending))
+                || !(rawTrialField(session.getClass(), session, "resident") instanceof java.util.Map<?,?> resident)
+                || !(rawTrialField(session.getClass(), session, "pendingNative") instanceof java.util.Map<?,?> pending))
             return null;
         var selected = trialCoverage(session, "turnView");
         if (selected.isEmpty()) return null;
@@ -720,12 +726,16 @@ public final class UnequalFrameTest implements FabricClientGameTest {
     }
 
     private static Object trialField(Class<?> type, Object target, String name) {
-        // A failure-only test observation; no production accessor or changes to the scheduled work.
+        var value = rawTrialField(type, target, name);
+        return value instanceof java.util.Map<?, ?> map ? map.size() : value;
+    }
+
+    private static Object rawTrialField(Class<?> type, Object target, String name) {
+        // Keep raw collection identity only inside test predicates; logs report counts.
         try {
             var field = type.getDeclaredField(name);
             field.setAccessible(true);
-            var value = field.get(target);
-            return value instanceof java.util.Map<?, ?> map ? map.size() : value;
+            return field.get(target);
         } catch (ReflectiveOperationException unavailable) {
             return "unavailable: " + name;
         }
