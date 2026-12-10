@@ -6,7 +6,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.slf4j.LoggerFactory;
 
-/** Pinned experiment: let the host pack resolve before drawing a native End aperture. */
+/** Draw native horizontal portals after the host resolves, only on the verified renderer ABI. */
 public final class IrisEndResolve {
     private static final Probe PROBE = Probe.find();
     private static Pending pending;
@@ -43,7 +43,8 @@ public final class IrisEndResolve {
         }
 
         static Probe find() {
-            if (!Boolean.getBoolean("clientSidePortals.probeIrisEndPostResolve")) return null;
+            if (!Boolean.parseBoolean(System.getProperty("clientSidePortals.probeIrisEndPostResolve", "true")))
+                return null;
             var loader = FabricLoader.getInstance();
             if (!loader.isDevelopmentEnvironment() || !pinned(loader, "iris", "1.11.7+mc26.3")
                     || !pinned(loader, "sodium", "0.9.2+mc26.3")) return null;
