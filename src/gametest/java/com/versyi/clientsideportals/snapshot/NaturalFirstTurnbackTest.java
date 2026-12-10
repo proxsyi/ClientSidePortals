@@ -124,10 +124,22 @@ public final class NaturalFirstTurnbackTest implements FabricClientGameTest {
     }
 
     private static void verifyUnknown(ClientGameTestContext context) {
+        // Prove base Minecraft has a compiled physical portal section at the
+        // setup pose. The first run armed immediately on its setup teleport,
+        // when even the freshly built native mesh could still be absent.
+        context.waitFor(c -> c.levelRenderer.isSectionCompiledAndVisible(OW.corner(), 0L), 120);
+        long beforeAway = context.computeOnClient(c -> {
+            c.player.setYRot(0);
+            c.player.setOldRot();
+            return render;
+        });
+        context.waitFor(c -> render > beforeAway && Math.abs(Mth.wrapDegrees(c.gameRenderer.mainCamera().yRot())) < .5f, 30);
         var probe = context.computeOnClient(c -> {
             if (PreviewSession.confirmedInstance(c.level, OW) != null)
                 throw new AssertionError("Fresh unknown stock control unexpectedly contained a confirmed return");
             active = new Witness(c, true);
+            c.player.setYRot(180);
+            c.player.setOldRot();
             return active;
         });
         try {
