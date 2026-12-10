@@ -82,6 +82,10 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            if ("nether".equals(System.getProperty("clientSidePortals.irisDiagnostic"))) {
+                IrisShadowStockProbe.verifyNetherPresentation(context, LARGE);
+                return;
+            }
             if ("shadow".equals(System.getProperty("clientSidePortals.irisDiagnostic"))) {
                 IrisShadowStockProbe.verify(context, LARGE);
                 return;
