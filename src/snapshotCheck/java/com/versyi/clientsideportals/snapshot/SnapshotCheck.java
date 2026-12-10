@@ -55,10 +55,40 @@ public final class SnapshotCheck {
                 "text snapshot keeps valid labels and rejects oversized transforms, labels and foreign columns");
     }
 
+    private static void checkWeatherPayload() {
+        var origin = new BlockPos(-1, 81, -1);
+        int light = net.minecraft.util.LightCoordsUtil.pack(0, 15);
+        var wet = new SnapshotWeather(0.8f, -1, 81, -1, java.util.List.of(
+                new SnapshotWeather.Column(-1, -1, 81, false, light),
+                new SnapshotWeather.Column(-2, -1, 92, true, light)));
+        var known = java.util.Set.of(ChunkPos.pack(-1, -1));
+        var weather = wet.toTag();
+        String overworld = "minecraft:overworld";
+        require(SnapshotWeather.read(weather, overworld, origin, -64, 320, known).equals(wet),
+                "optional rain/snow preserves captured type, height, light and intensity");
+        require(!SnapshotWeather.read(new CompoundTag(), overworld, origin, -64, 320, known).wet()
+                && !SnapshotWeather.read(weather, "minecraft:the_nether", origin, -64, 320, known).wet()
+                && !SnapshotWeather.read(weather, "minecraft:the_end", origin, -64, 320, known).wet()
+                && !SnapshotWeather.read(weather, overworld, origin, -64, 320, java.util.Set.of()).wet(),
+                "absent, foreign-dimension and unobserved columns are dry");
+        var bad = weather.copy();
+        bad.putFloat("strength", Float.NaN);
+        require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "nonfinite weather is dry");
+        bad = weather.copy();
+        bad.putIntArray("cells", new int[]{-1, -1, 91, 1, light, -1, -1, 91, 2, light});
+        require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "duplicate weather columns are dry");
+        bad.putIntArray("cells", new int[]{-1, -1, 321, 1, light});
+        require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "invalid weather height is dry");
+        bad.putIntArray("cells", new int[]{-1, -1, 81, 1, -1});
+        require(!SnapshotWeather.read(bad, overworld, origin, -64, 320, known).wet(), "invalid weather light is dry");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkVisualText();
+        checkWeatherPayload();
+        com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
         Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);

@@ -245,6 +245,14 @@ final class NativePreviewProps {
                     light, overlay, color, mapping));
         }
 
+        <S> void submitLitAtlasModel(Model<? super S> model, S state, PoseStack pose,
+                                     TextureAtlas atlas, UvMapping sprite, int light) {
+            if (quads >= MAX_QUADS) return;
+            var texture = new RenderTexture(atlas.getTextureView(), atlas.getSampler());
+            addModel(model, state, pose, new BoatMaterial(texture, light), light,
+                    net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, -1, sprite);
+        }
+
         private <S> void addModel(Model<? super S> model, S state, PoseStack pose, BoatMaterial material,
                                   int light, int overlay, int color, UvMapping mapping) {
             var sampler = new BoatVertices((MAX_QUADS - quads) * 4);
@@ -346,6 +354,13 @@ final class NativePreviewProps {
         }
         void drawBoats(CommandEncoder encoder, RenderTarget target, Matrix4f clip, Vector4f plane,
                        boolean netherLighting, GpuTextureView lightmap) {
+            drawLitModels(encoder, target, clip, plane, netherLighting, lightmap, Vec3.ZERO,
+                    null, 8192);
+        }
+
+        void drawLitModels(CommandEncoder encoder, RenderTarget target, Matrix4f clip, Vector4f plane,
+                           boolean netherLighting, GpuTextureView lightmap, Vec3 eye,
+                           SnapshotAtmosphere atmosphere, float fogRenderEnd) {
             if (boats.isEmpty()) return;
             var heap = encoder.transientMemory();
             int alignment = RenderSystem.getDevice().getDeviceInfo().limits().minUniformOffsetAlignment();
@@ -384,12 +399,21 @@ final class NativePreviewProps {
                     }
                     slice = mapped.slice();
                 }
-                try (var mapped = heap.allocateGpuMapped(96, alignment, GpuBuffer.USAGE_UNIFORM)) {
+                try (var mapped = heap.allocateGpuMapped(144, alignment, GpuBuffer.USAGE_UNIFORM)) {
                     clip.get(0, mapped.data());
                     plane.get(64, mapped.data());
                     int light = entry.getKey().packedLight();
                     mapped.data().putInt(80, LightCoordsUtil.block(light) << 4)
-                            .putInt(84, LightCoordsUtil.sky(light) << 4).putInt(88, 0).putInt(92, 0);
+                            .putInt(84, LightCoordsUtil.sky(light) << 4).putInt(88, atmosphere == null ? 0 : 1).putInt(92, 0);
+                    mapped.data().putFloat(96, (float) eye.x).putFloat(100, (float) eye.y)
+                            .putFloat(104, (float) eye.z).putFloat(108, 0);
+                    var color = atmosphere == null ? new Vector4f() : atmosphere.clearColor();
+                    color.get(112, mapped.data());
+                    float start = atmosphere == null ? 0 : atmosphere.fogStart();
+                    float end = atmosphere == null ? 1 : atmosphere.fogEnd();
+                    float fogRenderStart = fogRenderEnd - Math.clamp(fogRenderEnd / 10f, 4, 64);
+                    mapped.data().putFloat(128, start).putFloat(132, end)
+                            .putFloat(136, fogRenderStart).putFloat(140, fogRenderEnd);
                     view = mapped.slice();
                 }
                 draws.add(new BoatDraw(texture.view(), texture.sampler(), slice, view, count));

@@ -55,6 +55,7 @@ public final class PreviewMeshProbe {
     public static void register() {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment()) return;
         PreviewTarget.register();
+        PortalWeather.register();
         PortalComposite.register();
         PortalPixelSwirl.register();
         PortalSeam.register();

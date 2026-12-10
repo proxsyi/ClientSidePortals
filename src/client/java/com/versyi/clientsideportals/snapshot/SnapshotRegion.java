@@ -47,11 +47,12 @@ final class SnapshotRegion {
     private final SnapshotLighting lighting;
     private final boolean skyLight;
     private final CardinalLighting.Type cardinalLight;
+    private final SnapshotWeather weather;
 
     private SnapshotRegion(PortalOpening destination, String dimension, BlockPos anchor, int minY, int maxY, Set<Long> columns,
                            Map<SectionKey, PalettedContainer<BlockState>> blocks, Map<SectionKey, SnapshotBiomes> biomes, SnapshotDecor decor,
                            SnapshotAtmosphere atmosphere, SnapshotLighting lighting, boolean skyLight,
-                           CardinalLighting.Type cardinalLight) {
+                           CardinalLighting.Type cardinalLight, SnapshotWeather weather) {
         this.destination = destination;
         this.destinationDimension = dimension;
         this.destinationAnchor = anchor;
@@ -65,6 +66,7 @@ final class SnapshotRegion {
         this.lighting = java.util.Objects.requireNonNull(lighting);
         this.skyLight = skyLight;
         this.cardinalLight = java.util.Objects.requireNonNull(cardinalLight);
+        this.weather = weather;
     }
 
     static SnapshotRegion read(Path file, PortalOpening expectedViewer,
@@ -108,7 +110,7 @@ final class SnapshotRegion {
         var result = new SnapshotRegion(destination, destination.dimension(), destination.corner(), data.minSectionY(),
                 data.maxSectionY(), columns, states, biomes,
                 SnapshotDecor.read(visual, data.minSectionY(), data.maxSectionY(), columns),
-                data.atmosphere(), data.lighting(), data.skyLight(), data.cardinalLight());
+                data.atmosphere(), data.lighting(), data.skyLight(), data.cardinalLight(), data.weather());
         result.validateDestinationOpening();
         return result;
     }
@@ -215,8 +217,12 @@ final class SnapshotRegion {
         }
         return new SnapshotRegion(destination, dimension, anchor, min, max, columns, states, biomes,
                 SnapshotDecor.read(root, min, max, columns), atmosphere,
-                SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension, skyLight), skyLight, cardinal);
+                SnapshotLighting.read(root.getCompoundOrEmpty("lighting"), dimension, skyLight), skyLight, cardinal,
+                SnapshotWeather.read(root.getCompoundOrEmpty("weather"), dimension, anchor,
+                        min * 16, max * 16, columns));
     }
+
+    SnapshotWeather weather() { return weather; }
 
     boolean hasSkyLight() { return skyLight; }
 

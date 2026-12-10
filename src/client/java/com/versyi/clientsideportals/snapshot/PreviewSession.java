@@ -338,11 +338,13 @@ final class PreviewSession {
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
             var clock = current.observeOverworld(client, eye, System.nanoTime());
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
-            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null,
-                    current.terrainAtmosphere(client, eye, clock));
+            var drawAtmosphere = current.terrainAtmosphere(client, eye, clock);
+            current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, drawAtmosphere);
             current.drawProps(client, encoder, eye, clip, plane, current.propsForRender());
-            PreviewChests.draw(client, encoder, current.target.target(), current.chests, sectionOrigin(current.anchor),
-                    eye, clip, plane);
+            PreviewChests.draw(client, encoder, current.target, current.chests, sectionOrigin(current.anchor),
+                    eye, clip, plane, current.snapshotLight,
+                    current.snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                    drawAtmosphere);
             if (!validate) UnreadySections.draw(encoder, current.target.target(), current.anchor,
                     current.visibleMissingSections(), clip, plane, null);
             encoder.submit();
@@ -838,6 +840,7 @@ final class PreviewSession {
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
+        boolean lastTargetHadWeather;
         ApertureTraversal.Sample lastTraversal;
         Vec3 lastNetherCamera;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
@@ -1529,7 +1532,9 @@ final class PreviewSession {
             // Snapshot coverage controls when terrain is shown, never the destination fog.
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
-            if (!movingProjectile && !lastTargetHadProjectile && !propsFrameDue && !propsChanged
+            boolean showWeather = snapshotForDisplay != null && snapshotForDisplay.weather().wet() && SnapshotWeather.enabled();
+            if (!movingProjectile && !lastTargetHadProjectile && showWeather == lastTargetHadWeather
+                    && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
                     && Objects.equals(drawAtmosphere, lastDrawnAtmosphere)
                     && Objects.equals(drawLighting, lastDrawnLighting)
@@ -1559,7 +1564,9 @@ final class PreviewSession {
             drawProps(client, encoder, eye, clip, plane, props);
             lastTargetProps = props;
             lastPropsDrawNanos = now;
-            PreviewChests.draw(client, encoder, target.target(), chests, sectionOrigin(anchor), eye, clip, plane);
+            PreviewChests.draw(client, encoder, target, chests, sectionOrigin(anchor), eye, clip, plane, snapshotLight,
+                    snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
+                    drawAtmosphere);
             if (destination != null && unequal()) {
                 // A size mismatch still exposes the cross-section of the other frame.
                 double edgeOffset = (plane.x + plane.z) * 0.173;
@@ -1574,6 +1581,10 @@ final class PreviewSession {
                     snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
+            lastTargetHadWeather = showWeather;
+            if (showWeather)
+                PortalWeather.draw(client, encoder, target, snapshotForDisplay.weather(), drawAtmosphere,
+                        sectionOrigin(anchor), eye, clip, plane, window, now);
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }

@@ -3,5 +3,7 @@
   "client_side_portals.arrival.finishing": "Finishing terrain…",
   "client_side_portals.settings.title": "Client Side Portals",
   "client_side_portals.settings.snapshot_arrival": "Snapshot arrival",
-  "client_side_portals.settings.snapshot_arrival.tooltip": "On local Nether crossings, render the saved destination around your moving camera while live terrain finishes loading. Turning this off uses vanilla arrival loading."
+  "client_side_portals.settings.snapshot_arrival.tooltip": "On local Nether crossings, render the saved destination around your moving camera while live terrain finishes loading. Turning this off uses vanilla arrival loading.",
+  "client_side_portals.settings.destination_precipitation": "Destination precipitation",
+  "client_side_portals.settings.destination_precipitation.tooltip": "Show last observed Overworld rain or snow through portals. If a snapshot lacks weather data, cross the portal to capture it again."
 }

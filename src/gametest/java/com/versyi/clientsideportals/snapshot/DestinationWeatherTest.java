@@ -1,0 +1,188 @@
+package com.versyi.clientsideportals.snapshot;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
+import org.joml.Vector4f;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.HashSet;
+import java.util.concurrent.CompletableFuture;
+
+@SuppressWarnings("UnstableApiUsage")
+public final class DestinationWeatherTest implements FabricClientGameTest {
+    private static final Vec3 ORIGIN = new Vec3(0, 80, 0);
+    private static final Vec3 EYE = new Vec3(0.5, 2.62, 0.5);
+    private static final int W = 192;
+    private static final int H = 108;
+    private static final Vector4f OPEN = new Vector4f(0, 0, 0, 1);
+    private static final Vector4f REJECT = new Vector4f(0, 0, 0, -1);
+    private static final List<Vector3fc> APERTURE = List.of(new Vector3f(-0.6f, -0.6f, 0.5f),
+            new Vector3f(0.6f, -0.6f, 0.5f), new Vector3f(0.6f, 0.6f, 0.5f),
+            new Vector3f(-0.6f, 0.6f, 0.5f));
+
+    @Override
+    public void runTest(ClientGameTestContext context) {
+        if (!SnapshotWeather.developmentOverride()) return;
+        try (var game = context.worldBuilder().create()) {
+            var server = game.getServer();
+            var connection = game.getConnection();
+            connection.waitForChunksRender();
+            server.runCommand("forceload add -16 -16 16 16");
+            context.waitTicks(32);
+            server.runCommand("gamerule minecraft:advance_time false");
+            server.runCommand("time set noon");
+            server.runCommand("weather clear");
+            server.runCommand("fill -14 80 -14 14 80 14 minecraft:stone");
+            server.runCommand("fill -3 93 3 -1 93 5 minecraft:stone");
+            server.runCommand("fillbiome -14 64 -14 -1 111 14 minecraft:plains");
+            server.runCommand("fillbiome 0 64 -14 14 111 14 minecraft:snowy_plains");
+            server.runCommand("tp @a 0.5 81 0.5 0 0");
+            context.waitFor(client -> client.player.getY() >= 81 && client.level.getRainLevel(1) == 0
+                    && client.levelRenderer.hasRenderedAllSections(), 120);
+            var dryObservation = context.computeOnClient(DestinationWeatherTest::capture);
+            if (dryObservation.wet()) throw new AssertionError("Clear Overworld captured weather");
+
+            server.runCommand("weather rain");
+            context.waitFor(client -> client.level.getRainLevel(1) > 0.9f, 180);
+            var observed = context.computeOnClient(DestinationWeatherTest::capture);
+            var rain = observed.columns().stream().filter(c -> !c.snow()).toList();
+            var snow = observed.columns().stream().filter(SnapshotWeather.Column::snow).toList();
+            if (rain.isEmpty() || snow.isEmpty() || rain.stream().noneMatch(c -> c.x() == -2 && c.z() == 4
+                    && c.topOfOccluder() == 94))
+                throw new AssertionError("Live Overworld did not capture mixed precipitation and roof occlusion");
+
+            int oldRadius = context.computeOnClient(client -> client.options.weatherRadius().get());
+            try {
+                context.runOnClient(client -> client.options.weatherRadius().set(10));
+                saveNative(context, "native-mixed");
+                int[] dry = render(context, dryObservation, OPEN, 0, "preview-dry");
+                int[] absent = render(context, SnapshotWeather.DRY, OPEN, 0);
+                int[] wet = render(context, observed, OPEN, 0, "preview-mixed");
+                int[] moving = render(context, observed, OPEN, 350_000_000L, "preview-mixed-later");
+                int[] clipped = render(context, observed, REJECT, 0);
+                int[] occluded = render(context, observed, OPEN, 0, true);
+                int[] rainOnly = render(context, subset(observed, rain), OPEN, 0, "preview-rain");
+                int[] snowOnly = render(context, subset(observed, snow), OPEN, 0, "preview-snow");
+                if (!java.util.Arrays.equals(dry, absent) || !java.util.Arrays.equals(dry, clipped)
+                        || !java.util.Arrays.equals(dry, occluded))
+                    throw new AssertionError("A dry/unknown, exit-clipped, or depth-occluded sample changed destination daylight");
+                int rainPixels = changedInside(dry, rainOnly), snowPixels = changedInside(dry, snowOnly);
+                int movingPixels = changedInside(wet, moving);
+                if (rainPixels < 25 || snowPixels < 25 || movingPixels < 25)
+                    throw new AssertionError("Native precipitation did not draw/animate: rain " + rainPixels
+                            + ", snow " + snowPixels + ", moving " + movingPixels);
+                LoggerFactory.getLogger("client_side_portals_test").info(
+                        "Destination weather passed: {} rain and {} snow pixels, {} animated; dry, daylight and exit clip unchanged",
+                        rainPixels, snowPixels, movingPixels);
+            } finally {
+                context.runOnClient(client -> client.options.weatherRadius().set(oldRadius));
+            }
+        }
+    }
+
+    private static SnapshotWeather capture(Minecraft client) {
+        var known = new HashSet<ChunkPos>();
+        for (int z = -1; z <= 0; z++) for (int x = -1; x <= 0; x++)
+            if (client.level.hasChunk(x, z)) known.add(new ChunkPos(x, z));
+        return SnapshotWeather.capture(client.level, ORIGIN.add(EYE), known);
+    }
+
+    private static SnapshotWeather subset(SnapshotWeather observed, List<SnapshotWeather.Column> selected) {
+        return new SnapshotWeather(observed.strength(), observed.centerX(), observed.eyeY(), observed.centerZ(), selected);
+    }
+
+    private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase) {
+        return render(context, weather, plane, phase, false, null);
+    }
+
+    private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase,
+                                boolean occluder) {
+        return render(context, weather, plane, phase, occluder, null);
+    }
+
+    private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase,
+                                String still) {
+        return render(context, weather, plane, phase, false, still);
+    }
+
+    private static int[] render(ClientGameTestContext context, SnapshotWeather weather, Vector4f plane, long phase,
+                                boolean occluder, String still) {
+        var result = new CompletableFuture<int[]>();
+        context.runOnClient(client -> {
+            var projection = new Matrix4f().perspective((float) Math.toRadians(62), (float) W / H, 128, 0.1f, true)
+                    .lookAt((float) EYE.x, (float) EYE.y, (float) EYE.z,
+                            (float) EYE.x, (float) EYE.y, (float) EYE.z + 1, 0f, 1f, 0f);
+            // Hold the same destination lighting/daylight across ALL controls, including the weather-off samples.
+            var sky = SnapshotAtmosphere.legacy("minecraft:overworld");
+            var lighting = SnapshotLighting.capture(client.level, ORIGIN.add(EYE));
+            var preview = new PreviewTarget(W, H, lighting);
+            var host = new PreviewTarget(W, H);
+            var encoder = RenderSystem.getDevice().createCommandEncoder();
+            preview.drawUploaded(client, encoder, List.of(), projection, OPEN, EYE, null, sky);
+            if (occluder) encoder.clearDepthTexture(preview.target().getDepthTexture(), 1.0);
+            PortalWeather.draw(client, encoder, preview, weather, sky, ORIGIN, EYE, projection, plane, null, phase);
+            encoder.clearColorAndDepthTextures(host.target().getColorTexture(), new Vector4f(0.12f, 0.17f, 0.23f, 1),
+                    host.target().getDepthTexture(), RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
+            PortalComposite.drawTiles(encoder, preview.target(), host.target(), new Matrix4f(), List.of(APERTURE), 0);
+            encoder.submit();
+            Screenshot.takeScreenshot(host.target(), image -> {
+                try (image) {
+                    if (still != null) save(image, still);
+                    int[] pixels = new int[W * H];
+                    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) pixels[y * W + x] = image.getPixel(x, y);
+                    result.complete(pixels);
+                } finally {
+                    host.close();
+                    preview.close();
+                }
+            });
+        });
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
+    }
+
+    private static void saveNative(ClientGameTestContext context, String name) {
+        var result = new CompletableFuture<Void>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            try (image) {
+                save(image, name);
+                result.complete(null);
+            }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+    }
+
+    private static void save(com.mojang.blaze3d.platform.NativeImage image, String name) {
+        try {
+            var directory = Path.of("portal-weather-stills");
+            Files.createDirectories(directory);
+            image.writeToFile(directory.resolve(name + ".png"));
+        } catch (IOException ex) {
+            throw new java.io.UncheckedIOException(ex);
+        }
+    }
+
+    private static int changedInside(int[] before, int[] after) {
+        int changed = 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            int index = y * W + x;
+            if (before[index] == after[index]) continue;
+            if (x < W / 5 - 1 || x > W * 4 / 5 + 1 || y < H / 5 - 1 || y > H * 4 / 5 + 1)
+                throw new AssertionError("Detached precipitation leaked past the portal aperture");
+            changed++;
+        }
+        return changed;
+    }
+}
