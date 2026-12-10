@@ -4,6 +4,8 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.core.BlockPos;
@@ -13,7 +15,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
@@ -81,20 +82,29 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                         && lighting.getLightValue(litFloor) == 9;
             }, 180);
             game.getConnection().waitForChunksRender();
-            var live = new CompletableFuture<int[]>();
-            var detached = new CompletableFuture<int[]>();
+            var live = new CompletableFuture<FrameSamples>();
+            var detached = new CompletableFuture<FrameSamples>();
             var projected = new ArrayList<int[]>();
             context.runOnClient(client -> { if (!client.gui.hud.isHidden()) client.gui.hud.toggle(); });
             context.waitTicks(20);
+            // A screenshot scheduled from the test thread can see the previous
+            // completed native frame while detached drawing samples this tick's atlas.
+            // Evaluate the pair inside one post-world render callback: no animation
+            // tick or atlas publish can happen between the two command submissions.
+            var trace = new java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<LevelRenderContext>>();
+            LevelRenderEvents.END_MAIN.register(render -> {
+                var pending = trace.getAndSet(null);
+                if (pending != null) pending.accept(render);
+            });
             try {
-                context.runOnClient(client -> {
-                    var camera = client.gameRenderer.mainCamera();
-                    var eye = camera.position();
+                context.runOnClient(client -> trace.set(render -> {
+                    var camera = render.levelState().cameraRenderState;
+                    var eye = camera.pos;
                     // This scene occupies the single section rooted at (0,64,0).
                     var localEye = eye.subtract(0, 64, 0);
-                    var clip = camera.getViewRotationProjectionMatrix(new Matrix4f()).translate(
+                    var clip = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix).translate(
                             (float) -localEye.x, (float) -localEye.y, (float) -localEye.z);
-                    var host = client.gameRenderer.mainRenderTarget();
+                    var host = render.gameRenderer().mainRenderTarget();
                     int w = host.width, h = host.height;
                     for (var probe : PROBES) {
                         var p = clip.transform(new Vector4f(probe.x, probe.y - 64, probe.z, 1));
@@ -133,12 +143,19 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                     } catch (java.io.IOException failure) {
                         throw new java.io.UncheckedIOException(failure);
                     }
-                });
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Paired native/detached Nether readbacks submitted in one world frame {}, tick {}, eye {}",
+                            PreviewSession.worldFrameCount(), render.levelState().gameTime, eye);
+                }));
                 context.waitFor(client -> live.isDone() && detached.isDone(), 120);
             } finally {
+                trace.set(null);
                 context.runOnClient(client -> { if (client.gui.hud.isHidden()) client.gui.hud.toggle(); });
             }
-            verify(live.join(), detached.join());
+            var nativeSamples = live.join();
+            var detachedSamples = detached.join();
+            logMagmaTexels(nativeSamples.magma(), detachedSamples.magma());
+            verify(nativeSamples.averages(), detachedSamples.averages());
         }
     }
 
@@ -159,9 +176,31 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             log.info("Matched Nether probe {} at {}: native light block/sky={}/{}, rebuilt={}/{}",
                     probe.name, pos, liveBlock, liveSky, blockLight.getLightValue(pos), skyLight.getLightValue(pos));
         }
+        var magma = new BlockPos(7, 67, 10);
+        var nativeLayers = client.level.getLightEngine().getLayerListener(LightLayer.BLOCK);
+        var detachedLayers = rebuilt.engine().getLayerListener(LightLayer.BLOCK);
+        var faces = new ArrayList<String>();
+        for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            var pos = magma.offset(x, y, z);
+            var nativeState = client.level.getBlockState(pos);
+            var detachedState = region.blockState(pos).orElseThrow();
+            int nativeLightLevel = nativeLayers.getLightValue(pos), detachedLightLevel = detachedLayers.getLightValue(pos);
+            if (nativeState != detachedState || nativeLightLevel != detachedLightLevel)
+                faces.add(pos + ":" + nativeState + "/" + detachedState + ":" + nativeLightLevel + "/" + detachedLightLevel);
+        }
+        log.info("Magma AO input: option={}, cardinal={}, emission live/cache={}/{}, 3x3x3 differing light/state={}",
+                client.options.ambientOcclusion().get(), region.cardinalLightType(),
+                client.level.getBlockState(magma).getLightEmission(), region.blockState(magma).orElseThrow().getLightEmission(),
+                faces);
+
     }
 
-    private static int[] samples(com.mojang.blaze3d.platform.NativeImage image, List<int[]> centers) {
+    private static final int DETAIL_RADIUS = 5;
+    private static final int DETAIL_WIDTH = DETAIL_RADIUS * 2 + 1;
+
+    private record FrameSamples(int[] averages, int[] magma) {}
+
+    private static FrameSamples samples(com.mojang.blaze3d.platform.NativeImage image, List<int[]> centers) {
         var values = new int[centers.size() * 3];
         for (int i = 0; i < centers.size(); i++) {
             var xy = centers.get(i);
@@ -176,7 +215,42 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             values[i * 3 + 1] = green / 25;
             values[i * 3 + 2] = blue / 25;
         }
-        return values;
+        int[] magma = new int[DETAIL_WIDTH * DETAIL_WIDTH];
+        var center = centers.get(1);
+        int i = 0;
+        for (int y = -DETAIL_RADIUS; y <= DETAIL_RADIUS; y++) for (int x = -DETAIL_RADIUS; x <= DETAIL_RADIUS; x++)
+            magma[i++] = image.getPixel(center[0] + x, center[1] + y);
+        return new FrameSamples(values, magma);
+    }
+
+    private static void logMagmaTexels(int[] nativePixels, int[] detachedPixels) {
+        // Offsets are observation only: never shift an ROI to manufacture a parity pass.
+        int same = -1, best = Integer.MAX_VALUE, bestX = 0, bestY = 0;
+        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            int error = 0;
+            for (int y = 2; y < DETAIL_WIDTH - 2; y++) for (int x = 2; x < DETAIL_WIDTH - 2; x++) {
+                int a = nativePixels[y * DETAIL_WIDTH + x];
+                int b = detachedPixels[(y + dy) * DETAIL_WIDTH + x + dx];
+                for (int c = 0; c <= 16; c += 8) error += Math.abs((a >> c & 255) - (b >> c & 255));
+            }
+            if (dx == 0 && dy == 0) same = error;
+            if (error < best) { best = error; bestX = dx; bestY = dy; }
+        }
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        int center = nativePixels.length / 2;
+        log.info("Same-frame magma texels: native center {}, detached center {}; 7x7 L1 same={}, best={} at offset ({},{})",
+                Integer.toHexString(nativePixels[center]), Integer.toHexString(detachedPixels[center]), same, best, bestX, bestY);
+        log.info("Magma red matrix native={}, detached={}", rows(nativePixels), rows(detachedPixels));
+    }
+
+    private static List<String> rows(int[] pixels) {
+        var output = new ArrayList<String>();
+        for (int y = 0; y < DETAIL_WIDTH; y++) {
+            var row = new java.util.StringJoiner(",");
+            for (int x = 0; x < DETAIL_WIDTH; x++) row.add(Integer.toString(pixels[y * DETAIL_WIDTH + x] >>> 16 & 255));
+            output.add(row.toString());
+        }
+        return List.copyOf(output);
     }
 
     private static void verify(int[] nativeFrame, int[] detachedFrame) {

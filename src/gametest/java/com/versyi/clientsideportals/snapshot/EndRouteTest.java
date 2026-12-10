@@ -33,6 +33,31 @@ public final class EndRouteTest implements FabricClientGameTest {
     private static final String HOLD_ARRIVAL = "clientSidePortals.testHoldCreativeArrivalScene";
     private static final String END_EXECUTE = "execute in minecraft:the_end run ";
 
+    private static net.minecraft.client.multiplayer.ClientLevel isolatedSmokeLevel;
+    private static long acceptedSmoke, preventedSmoke;
+
+    /** Exact native EndPortalBlock smoke only; never disable ordinary particle rendering. */
+    public static boolean recordEndSmoke(Level level) {
+        if (level == isolatedSmokeLevel) {
+            preventedSmoke++;
+            return false;
+        }
+        acceptedSmoke++;
+        return true;
+    }
+
+    private static void isolateEndSmoke(ClientGameTestContext context) {
+        long previous = context.computeOnClient(client -> {
+            isolatedSmokeLevel = client.level;
+            return preventedSmoke;
+        });
+        // Raw Puff/Smoke lifetime is bounded by floor(8 / 0.2) = 40 client ticks.
+        // Let already submitted smoke expire rather than clearing unrelated particles.
+        context.waitTicks(45);
+        if (context.computeOnClient(client -> preventedSmoke) <= previous)
+            throw new AssertionError("End fixture never observed a source portal smoke emission during isolation");
+    }
+
     @Override
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
@@ -170,6 +195,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             int[] vanilla = sampleCenter(context);
             PortalShowcaseCapture.still(context, "end-stock-original");
             long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            long smokeBeforePreview = context.computeOnClient(client -> acceptedSmoke);
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, entrance)
                     && PreviewSession.endFrameCount() > frames + 3, 200);
@@ -190,9 +216,18 @@ public final class EndRouteTest implements FabricClientGameTest {
             }
 
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
-            requireCenterMarker(context, server, "", 4.5, 80.76, 4.5, 82, 15, 0, 0);
-            requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, 0, 2);
-            requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, -55, 2);
+            context.waitFor(client -> acceptedSmoke > smokeBeforePreview, 80);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Actual End preview with native portal smoke: {} changed pixels, {} permitted smoke emissions",
+                    changed, context.computeOnClient(client -> acceptedSmoke - smokeBeforePreview));
+            try {
+                isolateEndSmoke(context);
+                requireCenterMarker(context, server, "", 4.5, 80.76, 4.5, 82, 15, 0, 0);
+                requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, 0, 2);
+                requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, -55, 2);
+            } finally {
+                context.runOnClient(client -> isolatedSmokeLevel = null);
+            }
             PortalShowcaseCapture.still(context, "end-entrance-fixed-offcenter-landmark");
             var predictedEnd = endRoute.facing(180, 15, false);
             crossWithOptionalHold(context, () -> server.runCommand("tp @a 4.5 80 4.5 180 15"),
@@ -274,8 +309,13 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
             // The eight tiles have a central bedrock hole. An actual tile near its center
             // still shows the center landmark at the observed absolute spawn facing.
-            requireCenterMarker(context, server, "execute in minecraft:the_end run ",
-                    103.5, 90.76, 1.50, 92, 50, 0, 1);
+            try {
+                isolateEndSmoke(context);
+                requireCenterMarker(context, server, "execute in minecraft:the_end run ",
+                        103.5, 90.76, 1.50, 92, 50, 0, 1);
+            } finally {
+                context.runOnClient(client -> isolatedSmokeLevel = null);
+            }
             var predictedReturn = returnRoute.facing(115, 42, false);
             crossWithOptionalHold(context, () -> server.runCommand(END_EXECUTE + "tp @a 102.5 90 1.5 115 42"),
                     Level.OVERWORLD, 1, heldArrival, true);
@@ -436,7 +476,108 @@ public final class EndRouteTest implements FabricClientGameTest {
         PortalShowcaseCapture.still(context, "aim-check-" + channel + "-" + (int) bearing);
         PortalShowcaseCapture.still(context, "aim-check-target-" + channel + "-" + (int) bearing,
                 client -> PreviewSession.activeTarget().target());
-        assertMarker(sampleCenter(context), channel, "fixed physical aperture texel at " + x + "," + z + " bearing " + bearing);
+        var hostPixels = sampleCenter(context);
+        if (Boolean.getBoolean("clientSidePortals.testEndTexelTrace"))
+            traceFixedTexel(context, x, plane, z, channel, hostPixels);
+        verifyProjectedTexel(context, x, plane, z, channel, bearing);
+    }
+
+    private record FixedTexelPixels(int footprint, int matching, int leaked, int centerArgb) {}
+
+    /** Compare only pixels belonging to the selected physical patch, not a fixed screen square. */
+    private static void verifyProjectedTexel(ClientGameTestContext context, double x, double plane, double z,
+                                             int channel, float bearing) {
+        var future = new CompletableFuture<FixedTexelPixels>();
+        context.runOnClient(client -> {
+            var main = client.gameRenderer.mainRenderTarget();
+            var frame = new com.versyi.clientsideportals.pip.PortalPixelPolicy.Framebuffer(main.width, main.height);
+            var camera = client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
+            var view = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
+            var surface = EndPortalPatch.at(client.level, BlockPos.containing(x, plane, z)).orElseThrow();
+            var aperture = EndViewTransform.Aperture.of(surface);
+            var opening = PipScreenMask.projectTiles(view, surface.tiles().stream()
+                    .map(tile -> aperture.quad(tile, camera.pos)).toList(), frame, null, PipProjectiveWindow.ROOT);
+            // This region stays within the same stock tile. The side probe is still
+            // at 0.34 of its tile. Avoid bare clip boundaries and separate neighboring texels.
+            double halfWidth = .24;
+            float x0 = (float) (x - halfWidth - camera.pos.x), x1 = (float) (x + halfWidth - camera.pos.x);
+            float zz0 = (float) (z - halfWidth - camera.pos.z), zz1 = (float) (z + halfWidth - camera.pos.z);
+            float yy = (float) (plane - camera.pos.y);
+            var patch = PipScreenMask.project(view, List.of(new Vector3f(x0, yy, zz0), new Vector3f(x1, yy, zz0),
+                    new Vector3f(x1, yy, zz1), new Vector3f(x0, yy, zz1)), frame, null);
+            Screenshot.takeScreenshot(main, image -> {
+                try (image) {
+                    int inside = 0, matching = 0, leaked = 0;
+                    int cx = image.getWidth() / 2, cy = image.getHeight() / 2;
+                    for (int py = cy - 11; py <= cy + 11; py++) for (int px = cx - 17; px <= cx + 17; px++) {
+                        boolean expected = matchesMarker(image.getPixel(px, py), channel);
+                        if (patch.containsPixel(px, py)) {
+                            inside++;
+                            if (expected) matching++;
+                        }
+                        // A one-pixel guard avoids the native triangle edge fill convention;
+                        // all remaining detachment-colored pixels must be in a real End tile.
+                        if (expected && !opening.containsPixel(px, py) && !opening.containsPixel(px - 1, py)
+                                && !opening.containsPixel(px + 1, py) && !opening.containsPixel(px, py - 1)
+                                && !opening.containsPixel(px, py + 1)) leaked++;
+                    }
+                    future.complete(new FixedTexelPixels(inside, matching, leaked, image.getPixel(cx, cy)));
+                } catch (RuntimeException failure) { future.completeExceptionally(failure); }
+            });
+        });
+        context.waitFor(client -> future.isDone(), 100);
+        var actual = future.join();
+        String where = "fixed projected physical texel at " + x + "," + z + " bearing " + bearing;
+        LoggerFactory.getLogger("client_side_portals_test").info("{} channel {}: {}", where, channel, actual);
+        // Unlike the fixed-square 105/225 test, this threshold is against known selected
+        // aperture pixels only. Require both a meaningful footprint and strong majority.
+        if (actual.footprint < 18 || actual.matching * 100 < actual.footprint * 80
+                || !matchesMarker(actual.centerArgb, channel) || actual.leaked != 0)
+            throw new AssertionError(where + " failed exact interior/leak guard: " + actual);
+    }
+
+    private record TexelTrace(Vec3 camera, float yaw, float pitch, Vec3 planeHit, Object obstruction,
+                              double u, double v, boolean hudHidden, int targetWidth, int targetHeight,
+                              int coverage, long frame) {}
+
+    private static void traceFixedTexel(ClientGameTestContext context, double x, double plane, double z,
+                                        int channel, int[] hostPixels) {
+        var trace = context.computeOnClient(client -> {
+            var camera = client.gameRenderer.mainCamera();
+            Vec3 eye = camera.position();
+            var ray = Vec3.directionFromRotation(camera.xRot(), camera.yRot());
+            var hit = eye.add(ray.scale((plane - eye.y) / ray.y));
+            var surface = EndPortalPatch.at(client.level, BlockPos.containing(x, plane, z)).orElseThrow();
+            var mapping = EndViewTransform.Aperture.of(surface);
+            var obstruction = client.level.clip(new net.minecraft.world.level.ClipContext(eye,
+                    hit.add(ray.scale(0.15)), net.minecraft.world.level.ClipContext.Block.OUTLINE,
+                    net.minecraft.world.level.ClipContext.Fluid.NONE, client.player)).getBlockPos();
+            var target = PreviewSession.activeTarget().target();
+            return new TexelTrace(eye, camera.yRot(), camera.xRot(), hit, obstruction,
+                    (hit.x - mapping.minX()) / mapping.columns(),
+                    (hit.z - mapping.minZ()) / mapping.rows(),
+                    client.gui.hud.isHidden(), target.width, target.height, PreviewSession.remainingEndCoverage(),
+                    PreviewSession.worldFrameCount());
+        });
+        var future = new CompletableFuture<int[]>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(PreviewSession.activeTarget().target(), image -> {
+            try (image) {
+                int xPixel = Math.clamp((int) Math.floor(image.getWidth() * trace.u), 7, image.getWidth() - 8);
+                int yPixel = Math.clamp((int) Math.floor(image.getHeight() * trace.v), 7, image.getHeight() - 8);
+                int[] region = new int[225];
+                int index = 0;
+                for (int y = yPixel - 7; y <= yPixel + 7; y++) for (int xx = xPixel - 7; xx <= xPixel + 7; xx++)
+                    region[index++] = image.getPixel(xx, y);
+                future.complete(region);
+            } catch (RuntimeException failure) { future.completeExceptionally(failure); }
+        }));
+        context.waitFor(client -> future.isDone(), 100);
+        var pixels = future.join();
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "End texel trace wanted ({},{},{}) channel {}; {}; host {}/{}, ARGB {}; target at anchored UV {}/{}, ARGB {}",
+                x, plane, z, channel, trace, countMarker(hostPixels, channel), hostPixels.length,
+                Integer.toHexString(hostPixels[hostPixels.length / 2]), countMarker(pixels, channel), pixels.length,
+                Integer.toHexString(pixels[pixels.length / 2]));
     }
 
     private static void compareLiveLanding(ClientGameTestContext context, net.minecraft.resources.ResourceKey<Level> dim,
@@ -462,19 +603,26 @@ public final class EndRouteTest implements FabricClientGameTest {
     }
 
     private static void assertMarker(int[] pixels, int channel, String where) {
-        long matching = 0;
-        for (int pixel : pixels) {
-            // NativeImage samples are ARGB. Cyan requires both green and blue
-            // above red; lime never passes the blue test used for side landmarks.
-            int r = pixel >>> 16 & 255, g = pixel >>> 8 & 255, b = pixel & 255;
-            if (switch (channel) {
-                case 0 -> r > g + 16 && r > b + 16;
-                case 1 -> Math.min(g, b) > r + 12;
-                default -> b > r + 16 && b > g + 16;
-            }) matching++;
-        }
+        long matching = countMarker(pixels, channel);
         if (matching < 105) throw new AssertionError(where + ": expected marker " + channel + ", got " + matching
                 + " / " + pixels.length + " (center ARGB " + Integer.toHexString(pixels[pixels.length / 2]) + ")");
+    }
+
+    private static long countMarker(int[] pixels, int channel) {
+        long matching = 0;
+        for (int pixel : pixels) if (matchesMarker(pixel, channel)) matching++;
+        return matching;
+    }
+
+    private static boolean matchesMarker(int pixel, int channel) {
+        // NativeImage samples are ARGB. Cyan requires both green and blue
+        // above red; lime never passes the blue test used for side landmarks.
+        int r = pixel >>> 16 & 255, g = pixel >>> 8 & 255, b = pixel & 255;
+        return switch (channel) {
+            case 0 -> r > g + 16 && r > b + 16;
+            case 1 -> Math.min(g, b) > r + 12;
+            default -> b > r + 16 && b > g + 16;
+        };
     }
 
     private static void assertArrivalAim(EndPortalPatch portal, SnapshotRegion.EndArrival arrival) {

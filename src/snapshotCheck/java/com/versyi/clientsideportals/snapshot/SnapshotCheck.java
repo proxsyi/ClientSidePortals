@@ -267,6 +267,21 @@ public final class SnapshotCheck {
                 && state.clockFor(Level.OVERWORLD, true) == null, "different stock destination identity clears observations");
     }
 
+    private static void checkNearStandingTurn() {
+        var opening = new PortalOpening("minecraft:overworld", new BlockPos(0, 81, 2), Direction.Axis.X, 8, 6);
+        var east = new PortalOpening("minecraft:overworld", new BlockPos(0, 81, 2), Direction.Axis.Z, 8, 6);
+        require(new net.minecraft.world.phys.Vec3(0, 0, 1).equals(
+                NetherViewTransform.nearStandingTurn(opening, new net.minecraft.world.phys.Vec3(4, 82.62, -1))),
+                "warm a level forward bearing from the lower half of an unequal opening");
+        require(new net.minecraft.world.phys.Vec3(-1, 0, 0).equals(
+                NetherViewTransform.nearStandingTurn(east, new net.minecraft.world.phys.Vec3(3, 82.62, 6))),
+                "near-standing turn handles both axes and sides");
+        require(NetherViewTransform.nearStandingTurn(opening, new net.minecraft.world.phys.Vec3(4, 82.62, 2.6)) == null
+                        && NetherViewTransform.nearStandingTurn(opening, new net.minecraft.world.phys.Vec3(10, 82.62, -1)) == null
+                        && NetherViewTransform.nearStandingTurn(opening, new net.minecraft.world.phys.Vec3(4, 82.62, -8)) == null,
+                "ambiguous, off-footprint and far cases cannot claim urgent standing warmup");
+    }
+
     private static void checkPortalTextCamera() {
         var x = new PortalOpening("minecraft:overworld", BlockPos.ZERO,
                 net.minecraft.core.Direction.Axis.X, 2, 3);
@@ -380,10 +395,12 @@ public final class SnapshotCheck {
         checkVisualText();
         checkChestPosePayload();
         checkPortalTextCamera();
+        checkNearStandingTurn();
         checkWeatherPayload();
         checkPassiveDestinationClimate();
         DeferredSnapshotWritesCheck.verify();
         com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
+        com.versyi.clientsideportals.pip.PortalGraphFeatureCheck.verify();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
         Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);

@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntitySpawnReason;
@@ -29,6 +30,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.CompletableFuture;
 
 @SuppressWarnings("UnstableApiUsage")
@@ -92,6 +97,12 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             verifyThrownProjectiles(context, server);
             verifyPropsThroughPortal(context, server);
             recordRootsWhileWalking(context, server);
+            if (!Boolean.getBoolean("clientSidePortals.testUnequalWarmFixture")
+                    || Boolean.getBoolean("clientSidePortals.testUnequalNaturalTurns")) {
+                verifyResidentTurn(context, server);
+                verifyNativeWalkTurn(context, server);
+                if (Boolean.getBoolean("clientSidePortals.testUnequalStalePromotion")) return;
+            }
             verifyWarmBeforeTurn(context, server);
             verifyMovingNearFrame(context, server);
             recordMatchedNetherViews(context, server, game.getConnection()::waitForChunksRender);
@@ -328,6 +339,159 @@ public final class UnequalFrameTest implements FabricClientGameTest {
                 "A fresh native item and placed boat drew through the existing preview without a crossing; removing the item cleared it");
     }
 
+    private static void verifyResidentTurn(ClientGameTestContext context, TestServerContext server) {
+        // Ordinary camera first sees the already-loaded, already-published real route.
+        server.runCommand("tp @a 4.0 81 -1.0 0 0");
+        long frames = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.waitFor(client -> PreviewSession.frameCount() > frames && client.player.onGround(), 180);
+        Object scene = context.computeOnClient(client -> trialField(PreviewSession.class, null, "active"));
+        Object texture = context.computeOnClient(client -> PreviewSession.activeTarget());
+        if (scene == null || texture == null) throw new AssertionError("Resident unequal control had no prior publication");
+        server.runCommand("rotate @a[limit=1] 180 0");
+        context.waitFor(client -> Math.abs(net.minecraft.util.Mth.wrapDegrees(client.player.getYRot() - 180)) < .01f, 20);
+        context.waitTicks(4);
+        long off = context.computeOnClient(client -> PreviewSession.frameCount());
+        context.waitTicks(7);
+        if (context.computeOnClient(client -> PreviewSession.frameCount()) != off
+                || context.computeOnClient(client -> trialField(PreviewSession.class, null, "active")) != scene
+                || context.computeOnClient(client -> PreviewSession.activeTarget()) != texture)
+            throw new AssertionError("Resident unequal preview rendered or retired while the exact portal stayed loaded offscreen");
+        var first = turnInPlace(context, server);
+        if (!first.samePosition || first.exactDraw != 1 || first.fallback != 0 || first.incomplete != 0
+                || context.computeOnClient(client -> trialField(PreviewSession.class, null, "active")) != scene
+                || context.computeOnClient(client -> PreviewSession.activeTarget()) != texture)
+            throw new AssertionError("Previously resident unequal route lost its exact first on-screen scene: " + first);
+        LoggerFactory.getLogger("client_side_portals_test").info("Resident unequal portal retained exact scene/texture: {}", first);
+    }
+
+    private static void verifyNativeWalkTurn(ClientGameTestContext context, TestServerContext server) {
+        context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
+        server.runCommand("fill 3 80 -15 5 80 -2 minecraft:stone");
+        server.runCommand("fill 3 81 -15 5 84 -2 minecraft:air");
+        server.runCommand("tp @a 4.0 81 -14.0 180 0");
+        context.waitFor(client -> client.player.onGround() && Math.abs(client.player.getZ() + 14) < .03
+                && Math.abs(net.minecraft.util.Mth.wrapDegrees(client.player.getYRot() - 180)) < .01f
+                && PortalOpening.at(client.level, LARGE.corner()).filter(LARGE::equals).isPresent(), 100);
+        long base = context.computeOnClient(client -> PreviewSession.frameCount());
+        long start = System.nanoTime();
+        long candidateBase = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+        context.runOnClient(client -> PreviewTiming.startOrRead());
+        var handoff = new java.util.concurrent.atomic.AtomicReference<String>();
+        var firstWarm = new java.util.concurrent.atomic.AtomicReference<String>();
+        var distantOwner = new java.util.concurrent.atomic.AtomicReference<Object>();
+        var armed = new java.util.concurrent.atomic.AtomicBoolean(true);
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (!armed.get() || client.player == null) return;
+            Object owner = distantOwner.get();
+            if (owner != null && handoff.get() == null
+                    && trialField(PreviewSession.class, null, "active") == owner) {
+                handoff.compareAndSet(null, String.format(java.util.Locale.ROOT,
+                        "z=%.3f, %.0fms, resident=%d", client.player.getZ(),
+                        (System.nanoTime() - start) / 1_000_000d, PreviewSession.meshedSectionCount()));
+            }
+            if (firstWarm.get() != null) return;
+            int residents = Math.max(PreviewSession.meshedSectionCount(), PreviewSession.distantMeshedSectionCount());
+            if (residents <= 0) return;
+            distantOwner.set(trialField(PreviewSession.class, null, "distant"));
+            firstWarm.compareAndSet(null, String.format(java.util.Locale.ROOT,
+                    "z=%.3f, world %.0fms, resident=%d, standing=%s", client.player.getZ(),
+                    (System.nanoTime() - start) / 1_000_000d, residents,
+                    nearbyTurnCoverage(client.level, LARGE)));
+        });
+        context.runOnClient(client -> AutomaticPreviews.enable(true));
+        var input = context.getInput();
+        Object replacedDistant = null;
+        boolean staleControl = Boolean.getBoolean("clientSidePortals.testUnequalStalePromotion");
+        input.holdKey(options -> options.keyDown);
+        try {
+            if (staleControl) {
+                context.waitFor(client -> firstWarm.get() != null
+                        && PreviewSession.distantMeshedSectionCount() > 0, 90);
+                replacedDistant = context.computeOnClient(client -> trialField(PreviewSession.class, null, "distant"));
+                var path = context.computeOnClient(client -> NetherSnapshots.fileFor(
+                        PortalCacheScope.current(client).directory(), LARGE));
+                rejectReplacedDistantFile(path);
+            }
+            // A player facing away approaches backwards through ordinary key input.
+            // Nothing after arming moves the player, force-prepares, or changes the link.
+            context.waitFor(client -> client.player.getZ() >= -1.4, 150);
+        } finally {
+            input.releaseKey(options -> options.keyDown);
+        }
+        context.waitFor(client -> Math.abs(client.player.getDeltaMovement().z) < .014, 20);
+        var prediction = context.computeOnClient(client -> nearbyTurnCoverage(client.level, LARGE));
+        if (firstWarm.get() == null || context.computeOnClient(client -> PreviewSession.frameCount()) != base)
+            throw new AssertionError("No autonomous warmup during physical approach or preview drew offscreen");
+        TurnFrame first;
+        try {
+            first = turnInPlace(context, server);
+        } finally {
+            armed.set(false);
+        }
+        var metrics = context.computeOnClient(client -> PreviewTiming.startOrRead());
+        long candidateChecks = context.computeOnClient(client -> PreviewSession.candidateCheckCount()) - candidateBase;
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Physical unequal approach (no teleport after arm, host aperture already loaded): "
+                        + "warm began {}; handoff {}; turn after {}ms readiness {}; first {}; candidates {}; {}",
+                firstWarm.get(), handoff.get(), (System.nanoTime() - start) / 1_000_000,
+                prediction, first, candidateChecks, metrics);
+        if (staleControl) {
+            final Object stale = replacedDistant;
+            if (stale == null || first.exactDraw != 0 || !first.samePosition
+                    || context.computeOnClient(client -> trialField(PreviewSession.class, null, "active") == stale
+                            || trialField(PreviewSession.class, null, "distant") == stale))
+                throw new AssertionError("Changed near cache promoted/rendered the old scoped scene: " + first);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Distant warm scene was retired before first visible native frame after same-size/mtime cache inode replacement");
+        } else {
+            boolean ownerTransferred = distantOwner.get() != null && context.computeOnClient(client ->
+                    trialField(PreviewSession.class, null, "active") == distantOwner.get());
+            if (!first.samePosition || first.exactDraw != 1 || first.fallback != 0 || first.incomplete != 0 || !ownerTransferred)
+                throw new AssertionError("Physical approach did not transfer ready ownership on the first frame: " + first
+                        + "; same owner=" + ownerTransferred);
+            LoggerFactory.getLogger("client_side_portals_test").info("Physical approach retained the original distant mesh owner");
+        }
+    }
+
+    private static void rejectReplacedDistantFile(Path file) {
+        try {
+            var old = CachedPortalRoute.CacheStamp.read(file);
+            var replacement = Files.createTempFile(file.getParent(), "unequal-stale-", ".tmp");
+            try {
+                Files.copy(file, replacement, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                try (var channel = java.nio.channels.FileChannel.open(replacement, java.nio.file.StandardOpenOption.WRITE)) {
+                    if (channel.write(java.nio.ByteBuffer.wrap(new byte[]{0, 1, 2, 3})) != 4)
+                        throw new IOException("Failed to invalidate the copied cache header");
+                }
+                Files.setLastModifiedTime(replacement, old.modified());
+                Files.move(replacement, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                var actual = CachedPortalRoute.CacheStamp.read(file);
+                if (old.identity() == null || actual.identity() == null || old.identity().equals(actual.identity())
+                        || old.size() != actual.size() || !old.modified().equals(actual.modified()))
+                    throw new AssertionError("Fixture did not preserve mtime and file size but replace exact inode");
+            } finally {
+                Files.deleteIfExists(replacement);
+            }
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
+    private static TurnFrame turnInPlace(ClientGameTestContext context, TestServerContext server) {
+        var probe = new WarmTurnTrace();
+        net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents.END_MAIN.register(probe::afterDraw);
+        context.runOnClient(client -> probe.arm(client.player.position()));
+        server.runCommand("rotate @a[limit=1] 0 0");
+        try {
+            context.waitFor(client -> probe.samples.stream().anyMatch(TurnFrame::projectedPortal), 20);
+            return context.computeOnClient(client -> probe.samples.stream().filter(TurnFrame::projectedPortal)
+                    .findFirst().orElseThrow());
+        } finally {
+            context.runOnClient(client -> probe.armed = false);
+        }
+    }
+
     private static void verifyWarmBeforeTurn(ClientGameTestContext context, TestServerContext server) {
         context.runOnClient(client -> {
             AutomaticPreviews.enable(false);
@@ -335,18 +499,236 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         });
         server.runCommand("tp @a 4.0 82 -1.0 180 0");
         context.waitTicks(8);
+        boolean diagnostics = Boolean.getBoolean("clientSidePortals.testUnequalWarmFixture");
+        long started = System.nanoTime();
+        if (diagnostics) LoggerFactory.getLogger("client_side_portals_test").info("Unequal warm setup: {}",
+                context.computeOnClient(UnequalFrameTest::warmAudit));
         long frames = context.computeOnClient(client -> PreviewSession.frameCount());
         context.runOnClient(client -> AutomaticPreviews.enable(true));
-        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, LARGE)
-                && PreviewSession.meshedSectionCount() > 1, 180);
+        try {
+            context.waitFor(client -> PreviewSession.isPreparedFor(client.level, LARGE)
+                    && PreviewSession.meshedSectionCount() > 1, 180);
+        } catch (AssertionError timeout) {
+            throw new AssertionError("Unequal warm stalled after " + (System.nanoTime() - started) / 1_000_000
+                    + " ms, baseline frames=" + frames + ": " + context.computeOnClient(UnequalFrameTest::warmAudit), timeout);
+        }
+        if (diagnostics) LoggerFactory.getLogger("client_side_portals_test").info("Unequal warm resolved in {}ms: {}",
+                (System.nanoTime() - started) / 1_000_000, context.computeOnClient(UnequalFrameTest::warmAudit));
         if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
             throw new AssertionError("Portal drew outside its view while warming nearby cached sections");
         PortalShowcaseCapture.still(context, "preload-facing-away");
-        server.runCommand("tp @a 4.0 82 -1.0 0 0");
-        context.waitFor(client -> PreviewSession.frameCount() > frames, 20);
+        boolean coveredControl = !Boolean.getBoolean("clientSidePortals.testUnequalWarmFixture")
+                || Boolean.getBoolean("clientSidePortals.testUnequalCoveredTurn");
+        long candidates = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+        long coverSince = System.nanoTime();
+        if (coveredControl) {
+            context.runOnClient(client -> PreviewTiming.startOrRead());
+            context.waitFor(client -> {
+                var coverage = nearbyTurnCoverage(client.level, LARGE);
+                return coverage != null && coverage.needed() > 1 && coverage.missing() == 0;
+            }, 180);
+            if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
+                throw new AssertionError("Fully covered prediction rendered before the native camera turn");
+        }
+        var turn = new WarmTurnTrace();
+        var predicted = context.computeOnClient(client -> nearbyTurnCoverage(client.level, LARGE));
+        net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents.END_MAIN.register(turn::afterDraw);
+        var expected = context.computeOnClient(client -> {
+            var player = client.player;
+            if (!PreviewSession.isPreparedFor(client.level, LARGE) || PreviewSession.meshedSectionCount() < 2
+                    || Math.abs(net.minecraft.util.Mth.wrapDegrees(player.getYRot() - 180)) > .01f)
+                throw new AssertionError("Unequal turn did not start from the real warmed back-facing pose: " + warmAudit(client));
+            turn.arm(player.position());
+            return player.position();
+        });
+        // Rotate at the exact authoritative current pose, not at the original injected Y=82
+        // after gravity has already landed the player. Keep the original wall-clock tick budget.
+        try {
+            server.runCommand("tp @a " + expected.x + " " + expected.y + " " + expected.z + " 0 0");
+            context.waitFor(client -> PreviewSession.frameCount() > frames, 20);
+        } catch (AssertionError failure) {
+            throw new AssertionError(context.computeOnClient(client -> "Unequal warm turn missing within original 20 ticks"
+                    + "; predicted at turn=" + predicted + "; trace=" + turn.samples + "; final=" + warmAudit(client)), failure);
+        } finally {
+            context.runOnClient(client -> turn.armed = false);
+        }
+        if (coveredControl) {
+            var front = context.computeOnClient(client -> turn.samples.stream().filter(TurnFrame::projectedPortal)
+                    .findFirst().orElseThrow());
+            String timing = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            long candidateDelta = context.computeOnClient(client -> PreviewSession.candidateCheckCount()) - candidates;
+            if (!front.samePosition || front.fallback != 0 || front.incomplete != 0 || front.exactDraw != 1)
+                throw new AssertionError("Complete prediction missed its first exact native front frame " + front);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Fully covered unequal turn: {} ms for covered-to-live window, {} candidate checks; {}; first={}",
+                    (System.nanoTime() - coverSince) / 1_000_000, candidateDelta, timing, front);
+        }
+        if (diagnostics) {
+            String evidence = context.computeOnClient(client -> List.copyOf(turn.samples).toString());
+            LoggerFactory.getLogger("client_side_portals_test").info("Unequal post-turn native frame trace {}; predicted at turn={}",
+                    evidence, predicted);
+        }
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Nearby hidden Nether preview preloaded multiple sections, drew nothing until the turn");
         PortalShowcaseCapture.clip(context, "preloaded-portal", 20, 1);
+    }
+
+    private record TurnFrame(long relativeFrame, float packetYaw, float renderedYaw, boolean samePosition,
+                             boolean projectedPortal, int resident, Object pending, Object residentBytes, Object exactReady,
+                             Object missingCells,
+                             long fallback, long incomplete, long exactDraw, String coverageOverlap) {}
+
+    private static final class WarmTurnTrace {
+        final ArrayList<TurnFrame> samples = new ArrayList<>();
+        boolean armed;
+        Vec3 expected;
+        long first, fallback, incomplete, draws;
+        Set<SectionPos> predicted = Set.of();
+        boolean compared;
+
+        void arm(Vec3 position) {
+            expected = position;
+            first = PreviewSession.worldFrameCount();
+            fallback = PreviewSession.firstVisibleFallbackFrames();
+            incomplete = PreviewSession.liveCoverageGapFrameCount();
+            draws = PreviewSession.frameCount();
+            predicted = trialCoverage(trialField(PreviewSession.class, null, "active"), "turnView");
+            armed = true;
+        }
+
+        void afterDraw(net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext context) {
+            if (!armed) return;
+            var client = net.minecraft.client.Minecraft.getInstance();
+            var camera = context.levelState().cameraRenderState;
+            if (client.player == null || camera == null || !camera.initialized || client.gui.screen() != null) return;
+            boolean front = Math.abs(net.minecraft.util.Mth.wrapDegrees(camera.yRot)) < .01f;
+            boolean hasFootprint = false;
+            if (front) {
+                var projection = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
+                var faces = PreviewSession.maskFaces(LARGE, camera.pos, camera.pos.z - 2.5, -1);
+                var target = context.gameRenderer().mainRenderTarget();
+                var frame = new com.versyi.clientsideportals.pip.PortalPixelPolicy.Framebuffer(target.width, target.height);
+                var aperture = PipScreenMask.projectTiles(projection, faces, frame, null, PipProjectiveWindow.ROOT);
+                hasFootprint = aperture != null && aperture.coverage().onScreen();
+            }
+            if ((!front && samples.size() >= 3) || (front && samples.size() >= 15)) return;
+            var active = trialField(PreviewSession.class, null, "active");
+            Object pending = active == null ? 0 : trialField(active.getClass(), active, "pendingNative");
+            Object exact = active == null ? false : trialField(active.getClass(), active, "lastNativeComplete");
+            Object missing = active == null ? "none" : trialMissing(active);
+            String overlap = null;
+            if (front && hasFootprint && !compared) {
+                var actual = trialCoverage(active, "view");
+                if (!actual.isEmpty()) {
+                    long common = actual.stream().filter(predicted::contains).count();
+                    overlap = "predicted=" + predicted.size() + ", actual=" + actual.size() + ", shared=" + common
+                            + ", predictionOnly=" + (predicted.size() - common) + ", actualOnly=" + (actual.size() - common);
+                    compared = true;
+                }
+            }
+            var evidence = new TurnFrame(PreviewSession.worldFrameCount() - first, client.player.getYRot(), camera.yRot,
+                    expected.distanceToSqr(client.player.position()) < .001, hasFootprint,
+                    PreviewSession.meshedSectionCount(), pending,
+                    active == null ? 0 : trialField(active.getClass(), active, "residentBytes"), exact, missing,
+                    PreviewSession.firstVisibleFallbackFrames() - fallback,
+                    PreviewSession.liveCoverageGapFrameCount() - incomplete, PreviewSession.frameCount() - draws, overlap);
+            // Keep the first several completed renders facing the portal exactly,
+            // plus enough pre-ack state to tell delayed packet from early render work.
+            if (front && samples.stream().filter(TurnFrame::projectedPortal).count() < 12
+                    || !front && samples.size() < 3) samples.add(evidence);
+        }
+    }
+
+    private static String warmAudit(net.minecraft.client.Minecraft client) {
+        var viewer = client.player;
+        var scope = PortalCacheScope.current(client);
+        var nearby = PortalOpening.nearPlayer(client.level, viewer.getBoundingBox(), 5);
+        String cache;
+        try {
+            var path = scope == null ? null : NetherSnapshots.fileFor(scope.directory(), LARGE);
+            var stamp = path == null ? null : CachedPortalRoute.CacheStamp.read(path);
+            cache = stamp == null ? "unscoped" : stamp.size() + " bytes; modified=" + stamp.modified();
+        } catch (IOException absent) {
+            cache = absent.getClass().getSimpleName();
+        }
+        return "dim=" + client.level.dimension().identifier() + " eye=" + viewer.getEyePosition()
+                + " pitch/yaw=" + viewer.getXRot() + "/" + viewer.getYRot() + " screen=" + client.gui.screen()
+                + " opening=" + PortalOpening.at(client.level, LARGE.corner()) + " nearby=" + nearby
+                + " scoped=" + (scope != null) + " cache=" + cache + " enabled=" + AutomaticPreviews.enabled()
+                + " workerBusy=" + trialField(AutomaticPreviews.class, null, "busy")
+                + " wanted=" + trialField(AutomaticPreviews.class, null, "wanted")
+                + " retry/tick=" + trialField(AutomaticPreviews.class, null, "retryTick")
+                + "/" + trialField(AutomaticPreviews.class, null, "tick")
+                + " active=" + PreviewSession.isActiveFor(client.level, LARGE)
+                + " ready=" + PreviewSession.isPreparedFor(client.level, LARGE)
+                + " meshes=" + PreviewSession.meshedSectionCount() + "/" + PreviewSession.distantMeshedSectionCount()
+                + " nativePlan=" + nativeTrialState() + " worldFrames=" + PreviewSession.worldFrameCount()
+                + " portalFrames=" + PreviewSession.frameCount();
+    }
+
+    private record TurnCoverage(int needed, int missing, int pending) {}
+
+    private static TurnCoverage nearbyTurnCoverage(net.minecraft.client.multiplayer.ClientLevel level, PortalOpening portal) {
+        var session = trialField(PreviewSession.class, null, "active");
+        if (session == null || session instanceof String || trialField(session.getClass(), session, "level") != level
+                || !portal.equals(trialField(session.getClass(), session, "viewer"))
+                || !Boolean.TRUE.equals(trialField(session.getClass(), session, "nearbyStandingTurn"))
+                || !(trialField(session.getClass(), session, "resident") instanceof java.util.Map<?,?> resident)
+                || !(trialField(session.getClass(), session, "pendingNative") instanceof java.util.Map<?,?> pending))
+            return null;
+        var selected = trialCoverage(session, "turnView");
+        if (selected.isEmpty()) return null;
+        int missing = 0;
+        for (var cell : selected) if (!resident.containsKey(cell)) missing++;
+        return new TurnCoverage(selected.size(), missing, pending.size());
+    }
+
+    private static Set<SectionPos> trialCoverage(Object active, String selectionName) {
+        if (active == null) return Set.of();
+        var selection = trialField(active.getClass(), active, selectionName);
+        var plan = trialField(active.getClass(), active, "plan");
+        var anchor = trialField(active.getClass(), active, "anchor");
+        if (selection == null || plan == null || !(anchor instanceof SectionPos origin)) return Set.of();
+        if (!(trialField(plan.getClass(), plan, "candidates") instanceof List<?> candidates)) return Set.of();
+        try {
+            var includes = selection.getClass().getDeclaredMethod("includes", SectionPos.class, SectionPos.class, boolean.class);
+            includes.setAccessible(true);
+            Set<SectionPos> selected = new HashSet<>();
+            for (var key : candidates) if (key instanceof SectionPos section
+                    && Boolean.TRUE.equals(includes.invoke(selection, origin, section, false))) selected.add(section);
+            return Set.copyOf(selected);
+        } catch (ReflectiveOperationException unavailable) {
+            return Set.of();
+        }
+    }
+
+    private static Object trialMissing(Object active) {
+        try {
+            var method = active.getClass().getDeclaredMethod("visibleMissingSections");
+            method.setAccessible(true);
+            return ((List<?>) method.invoke(active)).size();
+        } catch (ReflectiveOperationException unavailable) {
+            return "unavailable";
+        }
+    }
+
+    private static String nativeTrialState() {
+        var active = trialField(PreviewSession.class, null, "active");
+        if (active == null || active instanceof String) return "none";
+        return "pending=" + trialField(active.getClass(), active, "pendingNative")
+                + "; inspected=" + trialField(active.getClass(), active, "finishedNativePlan");
+    }
+
+    private static Object trialField(Class<?> type, Object target, String name) {
+        // A failure-only test observation; no production accessor or changes to the scheduled work.
+        try {
+            var field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            var value = field.get(target);
+            return value instanceof java.util.Map<?, ?> map ? map.size() : value;
+        } catch (ReflectiveOperationException unavailable) {
+            return "unavailable: " + name;
+        }
     }
 
     private static void verifyMovingNearFrame(ClientGameTestContext context, TestServerContext server) {
