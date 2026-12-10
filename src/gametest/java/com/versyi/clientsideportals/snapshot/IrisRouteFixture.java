@@ -1,10 +1,27 @@
 package com.versyi.clientsideportals.snapshot;
 
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import org.slf4j.LoggerFactory;
 
 /** Reject a vanilla fallback or accidental pack substitution before capturing a pinned Iris route. */
 final class IrisRouteFixture {
     private IrisRouteFixture() {}
+
+    static void reload(ClientGameTestContext context, java.util.Properties newOptions) {
+        context.runOnClient(client -> {
+            try {
+                var iris = Class.forName("net.irisshaders.iris.Iris");
+                if (newOptions != null)
+                    iris.getMethod("queueShaderPackOptionsFromProperties", java.util.Properties.class).invoke(null, newOptions);
+                iris.getMethod("reload").invoke(null);
+                verify();
+            } catch (ReflectiveOperationException | LinkageError failure) {
+                throw new AssertionError("Could not reload the isolated Iris client", failure);
+            }
+        });
+        context.waitFor(client -> client.gui.screen() == null, 240);
+        context.waitTicks(24);
+    }
 
     static void verify() {
         String expected = System.getProperty("clientSidePortals.expectedIrisPack");
