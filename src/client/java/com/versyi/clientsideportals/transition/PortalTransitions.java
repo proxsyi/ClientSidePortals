@@ -23,7 +23,6 @@ import net.minecraft.resources.Identifier;
 /** Developer-only destination view; never changes the server teleport or collision state. */
 public final class PortalTransitions {
     private static final long TIMED_PEEL_NS = 220_000_000L;
-    private static final boolean RETIME_PINNED_IRIS = com.versyi.clientsideportals.compat.IrisArrivalMixinGate.arrivalEnabled();
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final long LOADING_TEXT_NS = 1_000_000_000L;
@@ -423,9 +422,8 @@ public final class PortalTransitions {
     }
 
     private static void drawSnapshot(Crossing state, GuiGraphicsExtractor graphics, int alpha, long now) {
-        ArrivalOverlay.draw(state.frame, graphics, alpha);
-        if (state.instant) return;
-        if (RETIME_PINNED_IRIS && state.firstPresentedTimedFrame == 0) {
+        if (!ArrivalOverlay.draw(state.frame, graphics, alpha) || state.instant) return;
+        if (state.firstPresentedTimedFrame == 0) {
             state.firstPresentedTimedFrame = now;
             if (Boolean.getBoolean("clientSidePortals.testHoldLevelReadiness")) {
                 org.slf4j.LoggerFactory.getLogger("client_side_portals").info(
@@ -436,7 +434,7 @@ public final class PortalTransitions {
         // Start on the first visible destination snapshot, not while Iris / the
         // renderer still has no usable frame. The retained frame stays continuous
         // across loading → HUD; neither screen restart nor input renews the film.
-        int remaining = timedPeelRemaining(RETIME_PINNED_IRIS ? state.firstPresentedTimedFrame : state.committed, now);
+        int remaining = timedPeelRemaining(state.firstPresentedTimedFrame, now);
         if (remaining > 0) {
             ArrivalOverlay.drawTimedPixels(state.frame, graphics, remaining);
             if (state.ready == 0) survivalPixelFadeFrames++;
