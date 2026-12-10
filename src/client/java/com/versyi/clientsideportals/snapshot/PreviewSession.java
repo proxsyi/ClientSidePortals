@@ -977,7 +977,6 @@ final class PreviewSession {
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
-        boolean lastTargetHadWeather;
         ApertureTraversal.Sample lastTraversal;
         Vec3 lastNetherCamera;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
@@ -989,6 +988,9 @@ final class PreviewSession {
         int lastTerrainRenderDistance = -1;
         SnapshotLighting lighting;
         LocalOverworldEnvironment overworldEnvironment;
+        PassiveOverworldSky passiveOverworldSky;
+        SnapshotWeather renderedWeather = SnapshotWeather.DRY;
+        SnapshotWeather lastTargetWeather = SnapshotWeather.DRY;
         SnapshotAtmosphere lastDrawnAtmosphere;
         SnapshotLighting lastDrawnLighting;
         LocalOverworldEnvironment.Reading renderedOverworld;
@@ -1034,6 +1036,8 @@ final class PreviewSession {
             lighting = region.lighting();
             overworldEnvironment = region.destinationDimension().equals("minecraft:overworld")
                     ? new LocalOverworldEnvironment(region) : null;
+            passiveOverworldSky = overworldEnvironment == null ? null : new PassiveOverworldSky();
+            renderedWeather = region.weather();
             if (overworldEnvironment != null) {
                 var center = destination != null ? NetherViewTransform.center(destination)
                         : endArrival.position().add(0, 1.6, 0);
@@ -1484,19 +1488,34 @@ final class PreviewSession {
                 }
                 return clockAtmosphere;
             }
+            if (passiveOverworldSky != null && client.getSingleplayerServer() == null)
+                return passiveOverworldSky.sample(client, atmosphere, passiveRain(client));
             if (netherFog == null) return atmosphere;
             return netherFog.at(localEye.add(sectionOrigin(anchor)), client.options.getEffectiveRenderDistance());
         }
 
-        boolean showsWeather() {
-            return snapshotForDisplay != null && snapshotForDisplay.weather().wet() && SnapshotWeather.enabled();
+        private Float passiveRain(Minecraft client) {
+            if (passiveOverworldSky == null || client.getSingleplayerServer() != null) return null;
+            var observations = PassiveDestinationUpdates.current(client);
+            return observations == null ? null : observations.rain();
+        }
+
+        private SnapshotWeather weatherFor(Minecraft client) {
+            if (snapshotForDisplay == null || !SnapshotWeather.enabled()) return SnapshotWeather.DRY;
+            var saved = snapshotForDisplay.weather();
+            var rain = passiveRain(client);
+            if (rain == null || saved.columns().isEmpty()) return saved;
+            if (renderedWeather.strength() != rain)
+                renderedWeather = new SnapshotWeather(rain, saved.centerX(), saved.eyeY(), saved.centerZ(), saved.columns());
+            return renderedWeather;
         }
 
         int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                         SnapshotAtmosphere atmosphere, Vec3 eye, Matrix4f clip, Vector4f plane,
                         PortalRasterWindow window, long now) {
-            if (!showsWeather()) return 0;
-            return PortalWeather.draw(client, encoder, target, snapshotForDisplay.weather(), atmosphere,
+            var weather = weatherFor(client);
+            if (!weather.wet()) return 0;
+            return PortalWeather.draw(client, encoder, target, weather, atmosphere,
                     sectionOrigin(anchor), eye, clip, plane, window, now);
         }
 
@@ -1518,8 +1537,8 @@ final class PreviewSession {
             // Snapshot coverage controls when terrain is shown, never the destination fog.
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
-            boolean showWeather = showsWeather();
-            if (!movingProjectile && !lastTargetHadProjectile && showWeather == lastTargetHadWeather
+            var weather = weatherFor(client);
+            if (!movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
                     && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
                     && Objects.equals(drawAtmosphere, lastDrawnAtmosphere)
@@ -1567,8 +1586,8 @@ final class PreviewSession {
                     snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
-            lastTargetHadWeather = showWeather;
-            if (showWeather)
+            lastTargetWeather = weather;
+            if (weather.wet())
                 drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, window, now);
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);

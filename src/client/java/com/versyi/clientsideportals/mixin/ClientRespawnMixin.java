@@ -4,6 +4,7 @@ import com.versyi.clientsideportals.snapshot.EndSnapshotCapture;
 import com.versyi.clientsideportals.snapshot.NetherSnapshots;
 import com.versyi.clientsideportals.snapshot.PreviewMeshProbe;
 import com.versyi.clientsideportals.snapshot.PortalCacheScope;
+import com.versyi.clientsideportals.snapshot.PassiveDestinationUpdates;
 import com.versyi.clientsideportals.transition.PortalTransitions;
 import com.versyi.clientsideportals.config.PortalSettings;
 import com.versyi.clientsideportals.transition.LocalPortalCommit;
@@ -19,6 +20,9 @@ import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -28,8 +32,27 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ClientRespawnMixin {
     @Inject(method = "handleLogin", at = @At("TAIL"))
     private void clientSidePortals$registerCacheScope(ClientboundLoginPacket packet, CallbackInfo ci) {
-        PortalCacheScope.onLogin(Minecraft.getInstance(), (ClientPacketListener) (Object) this,
-                packet.commonPlayerSpawnInfo().seed());
+        var listener = (ClientPacketListener) (Object) this;
+        var spawn = packet.commonPlayerSpawnInfo();
+        PortalCacheScope.onLogin(Minecraft.getInstance(), listener, spawn.seed());
+        PassiveDestinationUpdates.login(listener, spawn.dimension().equals(Level.OVERWORLD), spawn.seed());
+    }
+
+    @Inject(method = "handleSetTime", at = @At("TAIL"))
+    private void clientSidePortals$observeClock(ClientboundSetTimePacket packet, CallbackInfo ci) {
+        PassiveDestinationUpdates.clock((ClientPacketListener) (Object) this, packet);
+    }
+
+    @Inject(method = "handleGameEvent", at = @At("TAIL"))
+    private void clientSidePortals$observeWeather(ClientboundGameEventPacket packet, CallbackInfo ci) {
+        PassiveDestinationUpdates.weather((ClientPacketListener) (Object) this, packet);
+    }
+
+    @Inject(method = "handleRespawn", at = @At("TAIL"))
+    private void clientSidePortals$trackDestination(ClientboundRespawnPacket packet, CallbackInfo ci) {
+        var spawn = packet.commonPlayerSpawnInfo();
+        PassiveDestinationUpdates.visit((ClientPacketListener) (Object) this,
+                spawn.dimension().equals(Level.OVERWORLD), spawn.seed());
     }
 
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))
