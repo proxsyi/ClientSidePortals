@@ -9,7 +9,10 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.WeakHashMap;
 
 /** Optional measurement in a disposable Sodium fixture. Never changes terrain commands. */
 @SuppressWarnings("UnstableApiUsage")
@@ -18,6 +21,8 @@ public final class HostDrawMeasurement {
     private static final int SAMPLE_FRAMES = 80;
     private static HostDrawMeasurement active;
     private static Object solid;
+    private static final WeakHashMap<Object, List<Section>> solidBatches = new WeakHashMap<>();
+    private record Section(int x, int y, int z) {}
     private static boolean registered;
     private final PortalOpening portal;
     private final long started = System.nanoTime();
@@ -28,6 +33,7 @@ public final class HostDrawMeasurement {
     private long pendingCommands, pendingCandidates, pendingNs;
     private int frames, observedExactFrames;
     private boolean readyForCommands;
+    private long renderCalls;
 
     private HostDrawMeasurement(PortalOpening portal, Minecraft client) {
         this.portal = portal;
@@ -62,14 +68,6 @@ public final class HostDrawMeasurement {
                 });
                 registered = true;
             }
-            if (solid == null) {
-                try {
-                    solid = Class.forName("net.caffeinemc.mods.sodium.client.render.chunk.terrain.DefaultTerrainRenderPasses")
-                            .getField("SOLID").get(null);
-                } catch (ReflectiveOperationException e) {
-                    throw new IllegalStateException("Cannot resolve pinned Sodium opaque pass", e);
-                }
-            }
             AutomaticPreviews.enable(false);
             PreviewSession.stop();
         });
@@ -84,7 +82,9 @@ public final class HostDrawMeasurement {
             context.waitFor(client -> active.frames >= SAMPLE_FRAMES, 300);
             context.runOnClient(client -> {
                 if (active.observedExactFrames == 0 || active.sectionCommands == 0)
-                    throw new AssertionError("Pinned Sodium hook saw no source SOLID command work paired with an exact aperture");
+                    throw new AssertionError("No paired source SOLID submission: frames=" + active.frames
+                            + ", firstExactNs=" + active.firstExactNs + ", observed batch draws=" + active.renderCalls
+                            + ", tracked SOLID batches=" + solidBatches.size());
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Host draw audit: {}; baseline moving window {}; instrumented moving window {}",
                         active.report(), baseline, pacing);
@@ -95,13 +95,40 @@ public final class HostDrawMeasurement {
         }
     }
 
-    public static void observe(Object pass, int x, int y, int z) {
+    public static void beginBatch(Object batch, Object pass) {
+        // Record actual post-facing-cull membership at command creation;
+        // render draws the batch again even when Sodium reuses it unchanged.
+        if (solid == null) {
+            try {
+                solid = pass.getClass().getClassLoader()
+                        .loadClass("net.caffeinemc.mods.sodium.client.render.chunk.terrain.DefaultTerrainRenderPasses")
+                        .getField("SOLID").get(null);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Cannot resolve pinned Sodium opaque pass", e);
+            }
+        }
+        if (pass == solid) solidBatches.computeIfAbsent(batch, ignored -> new ArrayList<>()).clear();
+        else solidBatches.remove(batch);
+    }
+
+    public static void track(Object batch, int x, int y, int z) {
+        var sections = solidBatches.get(batch);
+        if (sections != null) sections.add(new Section(x, y, z));
+    }
+
+    public static void draw(Object batch) {
         HostDrawMeasurement m = active;
-        if (m == null || pass != solid || !m.readyForCommands) return;
+        if (m == null) return;
+        m.renderCalls++;
+        if (!m.readyForCommands) return;
+        var sections = solidBatches.get(batch);
+        if (sections == null || sections.isEmpty()) return;
         long start = System.nanoTime();
         var eye = Minecraft.getInstance().gameRenderer.mainCamera().position();
-        m.pendingCommands++;
-        if (m.contains(eye, x, y, z)) m.pendingCandidates++;
+        for (Section section : sections) {
+            m.pendingCommands++;
+            if (m.contains(eye, section.x(), section.y(), section.z())) m.pendingCandidates++;
+        }
         m.pendingNs += System.nanoTime() - start;
     }
 
@@ -155,7 +182,7 @@ public final class HostDrawMeasurement {
 
     private String report() {
         return String.format(Locale.ROOT,
-                "fresh preview activation (warm saved snapshot) to exact %.2f ms at %dx%d; %d paired exact frames with rebuilt SOLID section submissions; "
+                "fresh preview activation (warm saved snapshot) to exact %.2f ms at %dx%d; %d paired exact frames with cached-or-rebuilt SOLID section submissions; "
                         + "%d / %d fixture-bound candidates; instrumented average %.3f µs per section",
                 firstExactNs / 1_000_000.0, fullWidth, fullHeight, observedExactFrames,
                 candidates, sectionCommands, classificationNs / (Math.max(1, sectionCommands) * 1_000.0));

@@ -4,6 +4,6 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "com.versyi.clientsideportals.snapshot.mixin.MeasurementMixins",
 
-  "client": ["HeldLevelReadiness", "HeldSectionVisibility", "HeldPortalCoverage", "SodiumHostOpaqueCommands"],
+  "client": ["HeldLevelReadiness", "HeldSectionVisibility", "HeldPortalCoverage", "SodiumHostOpaqueCommands", "SodiumHostBatchDraw"],
   "injectors": {"defaultRequire": 1}
 }
