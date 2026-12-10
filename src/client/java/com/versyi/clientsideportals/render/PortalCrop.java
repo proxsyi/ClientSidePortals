@@ -1,0 +1,117 @@
+package com.versyi.clientsideportals.render;
+
+import org.joml.Matrix4d;
+import org.joml.Matrix4dc;
+
+/** Pure crop coordinates; never authorizes a draw, a route or a target allocation. */
+public final class PortalCrop {
+    private PortalCrop() {}
+
+    public enum Status { CLOSED, FULL_VIEW, CROPPED }
+    public enum VOrigin { TOP, BOTTOM }
+
+    public record Extent(int width, int height) {
+        public Extent {
+            if (width < 1 || height < 1) throw new IllegalArgumentException("Expected nonempty extent");
+        }
+        public long bytes() { return Math.multiplyExact(8L, (long) width * height); }
+    }
+
+    /** Origin is upper-left, bounds enclose pixel cells, extent is local to this scene. */
+    public record Rect(int x, int y, Extent extent) {}
+
+    public record Uv(double u, double v) {}
+
+    /** Bounds in a local source raster, not a projected ancestor/root bounding box. */
+    public record Bounds(double left, double top, double right, double bottom) {
+        boolean finite() { return Double.isFinite(left) && Double.isFinite(top)
+                && Double.isFinite(right) && Double.isFinite(bottom); }
+    }
+
+    /**
+     * Evidence comes from the renderer adapting the existing native path, not the crop math:
+     * exact conservative bounds, sampling footprint, and a projection which preserves depth.
+     * If any is unknown, caller keeps the unchanged full-view path.
+     */
+    public record Evidence(boolean exactBounds, boolean knownSamplerFootprint, boolean supportedProjection) {
+        boolean usable() { return exactBounds && knownSamplerFootprint && supportedProjection; }
+    }
+
+    public record Decision(Status status, Plan plan) {}
+
+    /** The crop does not change the aperture mask, depth buffer, depth test or parent clip. */
+    public static final class Plan {
+        private final Extent reference;
+        private final Rect source;
+        private final Extent raster;
+
+        private Plan(Extent reference, Rect source, Extent raster) {
+            this.reference = reference;
+            this.source = source;
+            this.raster = raster;
+        }
+
+        public Extent reference() { return reference; }
+        public Rect source() { return source; }
+        public Extent raster() { return raster; }
+
+        /**
+         * Left-multiply just x/y in clip space. w/z are untouched, including perspective
+         * interpolation and native z/w. Do not use this matrix when drawing the parent aperture.
+         */
+        public Matrix4d projection(Matrix4dc sourceProjection) {
+            double sx = (double) reference.width / source.extent.width;
+            double sy = (double) reference.height / source.extent.height;
+            double tx = (reference.width - 2.0 * source.x) / source.extent.width - 1.0;
+            double ty = 1.0 - (reference.height - 2.0 * source.y) / source.extent.height;
+            return new Matrix4d().m00(sx).m11(sy).m30(tx).m31(ty).mul(sourceProjection);
+        }
+
+        /** Map the existing source reference pixels sampled by the parent, at pixel centers. */
+        public Uv samplePixel(double x, double y, VOrigin origin) {
+            double u = (x - source.x) / source.extent.width;
+            double v = (y - source.y) / source.extent.height;
+            return new Uv(u, origin == VOrigin.BOTTOM ? 1.0 - v : v);
+        }
+
+        /**
+         * Affine remap after the existing stable/projective source UV transform. This may
+         * alternatively remap stable per-vertex UV before perspective interpolation.
+         */
+        public Uv sampleStable(double u, double v, VOrigin origin) {
+            return samplePixel(u * reference.width, (origin == VOrigin.BOTTOM ? 1.0 - v : v) * reference.height, origin);
+        }
+    }
+
+    /**
+     * guardPixels covers proven sampler footprints and raster rounding. Exact no-area is
+     * CLOSED, while malformed/unknown evidence is FULL_VIEW, never "hide the portal".
+     * Density scaling is forbidden at depths 1 and 2; beyond that the existing caller
+     * may supply a previously selected cap per dimension (no rounding up past the crop).
+     */
+    public static Decision plan(Extent reference, Bounds bounds, Evidence evidence, int guardPixels,
+                                int depth, Extent depthCap) {
+        if (depth < 1 || guardPixels < 0 || guardPixels > 64) throw new IllegalArgumentException("Invalid crop policy");
+        var full = new Plan(reference, new Rect(0, 0, reference), reference);
+        if (!evidence.usable() || bounds == null || !bounds.finite()
+                || bounds.right < bounds.left || bounds.bottom < bounds.top)
+            return new Decision(Status.FULL_VIEW, full);
+        double left = Math.clamp(bounds.left, 0, reference.width);
+        double top = Math.clamp(bounds.top, 0, reference.height);
+        double right = Math.clamp(bounds.right, 0, reference.width);
+        double bottom = Math.clamp(bounds.bottom, 0, reference.height);
+        if (left >= right || top >= bottom) return new Decision(Status.CLOSED, null);
+        int x0 = (int) Math.max(0, Math.floor(left) - guardPixels);
+        int y0 = (int) Math.max(0, Math.floor(top) - guardPixels);
+        int x1 = (int) Math.min(reference.width, Math.ceil(right) + guardPixels);
+        int y1 = (int) Math.min(reference.height, Math.ceil(bottom) + guardPixels);
+        var covered = new Extent(x1 - x0, y1 - y0);
+        // Current full-view policy remains untouched for an unprofitable crop.
+        if (covered.equals(reference)) return new Decision(Status.FULL_VIEW, full);
+        double density = depth <= 2 || depthCap == null ? 1.0
+                : Math.min(1d, Math.min((double) depthCap.width / covered.width, (double) depthCap.height / covered.height));
+        var raster = new Extent(Math.max(1, (int) Math.floor(covered.width * density + 1e-9)),
+                Math.max(1, (int) Math.floor(covered.height * density + 1e-9)));
+        return new Decision(Status.CROPPED, new Plan(reference, new Rect(x0, y0, covered), raster));
+    }
+}

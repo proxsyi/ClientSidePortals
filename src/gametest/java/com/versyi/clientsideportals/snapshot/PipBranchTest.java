@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.PortalCrop;
+
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -222,6 +224,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             int minimum = height <= 480 ? 5 : 20;
             if (Arrays.stream(colors(context, left, right, deep)).anyMatch(n -> n < minimum))
                 throw new AssertionError("PIP recorded coverage without valid branch pixels");
+            context.runOnClient(client -> logFixtureFootprints(requested));
         }
         context.waitTicks(30);
         requireExtent(context, chosen);
@@ -241,6 +244,33 @@ public final class PipBranchTest implements FabricClientGameTest {
                     mode, width, height, chosen.drawable(), Runtime.getRuntime().availableProcessors(), rootDraw,
                     PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead());
         });
+    }
+
+    private static void logFixtureFootprints(Extent root) {
+        // This fixture is all screen-sampled parallel Nether windows. The root mask
+        // can map to their full-view texture here, but is NOT a safe general End/
+        // projective ancestor source extent. Match existing per-window densities.
+        var log = LoggerFactory.getLogger("client_side_portals_test");
+        long current = 0, candidate = 0;
+        for (var link : new PortalOpening[]{LEFT, RIGHT, DEEP}) {
+            var item = proof(link);
+            if (item == null) throw new AssertionError("Benchmark lost a visible branch");
+            var bounds = item.mask().coverage();
+            var extent = new PortalCrop.Extent(item.target().width, item.target().height);
+            double sx = extent.width() / (double) root.width();
+            double sy = extent.height() / (double) root.height();
+            var source = new PortalCrop.Bounds(bounds.left() * sx, bounds.top() * sy,
+                    bounds.right() * sx, bounds.bottom() * sy);
+            var preview = PortalCrop.plan(extent, source, new PortalCrop.Evidence(true, true, true), 2, 2, null);
+            if (preview.plan() == null) throw new AssertionError("Visible branch has no source footprint");
+            current += extent.bytes();
+            candidate += preview.plan().raster().bytes();
+            log.info("PIP crop estimate depth={} rootMask={} oldSource={} candidateSource={} oldBytes={} candidateBytes={}",
+                    item.depth(), bounds, extent, preview.plan().source(), extent.bytes(), preview.plan().raster().bytes());
+        }
+        long rootBytes = new PortalCrop.Extent(root.width(), root.height()).bytes();
+        log.info("PIP crop estimate same branches/pre-existing density, current attachments={} candidate={} estimated savings={} bytes (not allocated)",
+                rootBytes + current, rootBytes + candidate, current - candidate);
     }
 
     private static double millis(long nanos) { return Math.round(nanos / 1_000.0) / 1_000.0; }

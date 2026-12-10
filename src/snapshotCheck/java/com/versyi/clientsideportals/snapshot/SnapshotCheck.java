@@ -305,6 +305,7 @@ public final class SnapshotCheck {
         Bootstrap.bootStrap();
         PipApertureIndexCheck.verify();
         com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
+        com.versyi.clientsideportals.render.PortalCropCheck.verify();
         checkMaximumOpening();
         checkVisualText();
         checkChestPosePayload();
