@@ -40,6 +40,11 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
         ArrivalBlendCheck.verify();
+        if (RESIDENCY) context.runOnClient(c -> {
+            // Advertise the real QA distance in the initial local login packet.
+            c.options.renderDistance().set(8);
+            c.options.simulationDistance().set(8);
+        });
         if (RESIDENCY) LevelRenderEvents.END_MAIN.register(render -> {
             var witness = TURN.get();
             var camera = render.levelState().cameraRenderState;
@@ -91,9 +96,6 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 // Match the loaded column count seen in the player's eight-chunk configuration.
                 // This wait is outside the portal, before staging or crossing; it never pads look-back.
                 context.waitFor(c -> c.player != null && loadedFixtureColumns(c) >= 260, 360);
-                // The test harness starts its client with a five-chunk advertised cap;
-                // only lift it after proving the real eight-chunk columns arrived.
-                context.runOnClient(c -> c.options.setServerRenderDistance(8));
             }
             long entered = context.computeOnClient(client -> NetherSnapshots.usedEntrySnapshots());
             server.runCommand("tp @a 39.5 81 4.5 180 0");
@@ -363,10 +365,6 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,
                                                               TestSingleplayerContext game, boolean checkReplay) {
         if (RESIDENCY) {
-            context.runOnClient(c -> {
-                c.options.renderDistance().set(8);
-                c.options.simulationDistance().set(8);
-            });
             // Vanilla's view distance has clipped corners, so Fabric's nominal
             // full-square render wait never finishes at 8. Independently assert
             // the required 260 actual columns above at the source portal.
