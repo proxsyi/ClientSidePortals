@@ -24,7 +24,7 @@ import java.util.concurrent.Executors;
 /** Finds a visible loaded portal in the local world and lazily prepares its confirmed cache. */
 final class AutomaticPreviews {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
-    private static final double DISTANCE = 32; // Start exact preparation before the 20-block draw range.
+    static final double DISTANCE = 32; // Start exact preparation before the 20-block draw range.
     private static final double NEARBY_WARMUP = 5;
     private static final RayHit OCCLUDED = new RayHit(null, null);
     private static final float[][] SAMPLES = {
@@ -47,6 +47,7 @@ final class AutomaticPreviews {
                 thread.setDaemon(true);
                 return thread;
             }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    private static final DistantPortalWarmup DISTANT_WARMUP = new DistantPortalWarmup();
     private static FreshCapture fresh;
     private static ReadyCapture ready;
     private static boolean enabled = true;
@@ -82,11 +83,12 @@ final class AutomaticPreviews {
             wantedLevel = null;
             fresh = null;
             ready = null;
+            DISTANT_WARMUP.clear();
             return;
         }
         if (ready != null && (ready.request().level() != level || !ready.request().scope().equals(scope))) ready = null;
         if (fresh != null && (fresh.level() != level || !fresh.scope().equals(scope))) fresh = null;
-        var next = sight(client, level);
+        var next = sight(client, level, scope);
         if (wantedLevel != level || !java.util.Objects.equals(wanted, next)) {
             wantedLevel = level;
             wanted = next;
@@ -122,7 +124,8 @@ final class AutomaticPreviews {
                 return;
             }
             if (prepared == null) return;
-            if (!next.equals(sight(client, level))) return;
+            if (!next.equals(sight(client, level, scope))) return;
+            if (next.opening() instanceof PortalOpening opening) DISTANT_WARMUP.confirm(scope, opening);
             try {
                 prepared.start(client, level, () -> enabled && generation == started && client.level == level);
             } catch (RuntimeException e) {
@@ -156,8 +159,9 @@ final class AutomaticPreviews {
                 return;
             }
             if (PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
+            DISTANT_WARMUP.confirm(scope, viewer);
             var confirmed = new ReadyCapture(request, prepared);
-            var look = sight(client, arrived);
+            var look = sight(client, arrived, scope);
             if (look != null && viewer.equals(look.opening())) startFresh(client, confirmed);
             else ready = confirmed; // Looking away during preparation need not discard the freshly captured terrain.
         }));
@@ -176,7 +180,7 @@ final class AutomaticPreviews {
     private record ReadyCapture(FreshCapture request, CachedPortalRoute.Activation prepared) {}
     private record FreshCapture(PortalCacheScope scope, ClientLevel level, PortalOpening viewer, long revision) {}
 
-    private static CachedPortalRoute.Sighting<?> sight(Minecraft client, ClientLevel level) {
+    private static CachedPortalRoute.Sighting<?> sight(Minecraft client, ClientLevel level, PortalCacheScope scope) {
         var camera = client.gameRenderer.mainCamera();
         if (camera == null) return null;
         Vec3 eye = camera.position();
@@ -200,9 +204,13 @@ final class AutomaticPreviews {
         }
         // Read and warm a close loaded Nether opening before a turn exposes it.
         // Prefer the actual view above; no fog/geometry is drawn on this fallback.
-        return PortalOpening.nearPlayer(level, client.player.getBoundingBox(), NEARBY_WARMUP)
-                .flatMap(opening -> CachedPortalRoute.VANILLA.getFirst().sight(level, opening.corner(), eye))
-                .orElse(null);
+        var nearby = PortalOpening.nearPlayer(level, client.player.getBoundingBox(), NEARBY_WARMUP)
+                .flatMap(opening -> CachedPortalRoute.NETHER.sight(level, opening.corner(), eye));
+        if (nearby.isPresent()) return nearby.get();
+        // Keep a bounded list of links already confirmed in this session. An
+        // unloaded or changed source never becomes a speculative route, and a
+        // directly seen portal always has priority over an offscreen one.
+        return DISTANT_WARMUP.sighting(scope, level, eye);
     }
 
     private record RayHit(CachedPortalRoute<?> route, BlockPos pos) {}
