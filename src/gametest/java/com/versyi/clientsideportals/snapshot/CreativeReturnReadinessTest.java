@@ -77,6 +77,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
                 // The QA report shows the return to the Overworld. Wait for the
                 // ordinary cooldown in the real Nether before the measured turn.
+                server.runCommand(NETHER + "tp @a 4.5 49 7.5 0 0");
+                context.waitFor(c -> c.player != null && c.player.getZ() > 7.4, 30);
                 context.waitTicks(320);
                 server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
                 var overworldOpening = new PortalOpening("minecraft:overworld",
