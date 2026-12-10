@@ -110,7 +110,12 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                 throw new AssertionError(context.computeOnClient(client -> "Nether PIP source never published: "
                         + PreviewSession.pipBranchProofs() + "; " + PreviewSession.pipStageSummary()), missing);
             }
-            if (watch.before.join() < 20 || watch.source.size() != 2) {
+            boolean exactViews = context.computeOnClient(client -> {
+                var proof = PreviewSession.pipBranchProofs();
+                return proof.stream().anyMatch(view -> view.depth() == 2 && CHILD.equals(view.opening()))
+                        && proof.stream().anyMatch(view -> view.depth() == 3 && DEEP.equals(view.opening()));
+            });
+            if (watch.before.join() < 20 || watch.source.size() != 2 || !exactViews) {
                 var report = diagnoseScreens(context);
                 throw new AssertionError("Source Nether pane lacks its deepest lime pixels: " + watch.before.join() + "; " + report);
             }
@@ -169,7 +174,7 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
         var requests = context.computeOnClient(client -> {
             var captures = new java.util.ArrayList<CompletableFuture<String>>();
             for (var proof : PreviewSession.pipBranchProofs())
-                captures.add(diagnose("depth" + proof.depth(), proof.target(), String.valueOf(proof.mask().coverage())));
+                captures.add(diagnose("depth" + proof.depth(), proof.target(), proof.opening() + " " + proof.mask().coverage()));
             var root = PreviewSession.activeTarget();
             if (root != null) captures.add(diagnose("root-offscreen", root.target(), ""));
             captures.add(diagnose("host", client.gameRenderer.mainRenderTarget(), ""));
