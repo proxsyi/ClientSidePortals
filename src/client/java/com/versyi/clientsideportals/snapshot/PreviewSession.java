@@ -2616,19 +2616,48 @@ final class PreviewSession {
         void predictTurn(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection) {
             if (plan == null || viewer == null) return;
             Vec3 fromCenter = sourceEye.subtract(NetherViewTransform.center(viewer));
-            if (fromCenter.lengthSqr() > 32 * 32
-                    || turnView != null && turnEye != null && sourceEye.distanceToSqr(turnEye) < 0.04) return;
+            if (fromCenter.lengthSqr() > 32 * 32) {
+                turnView = null;
+                nearbyStandingTurn = false;
+                return;
+            }
+            var straight = unequal() ? NetherViewTransform.nearStandingTurn(viewer, sourceEye) : null;
+            Vec3 futureEye = null;
+            if (unequal() && client.player != null && fromCenter.lengthSqr() <= MAX_DISTANCE * MAX_DISTANCE
+                    && client.options.getCameraType().isFirstPerson()) {
+                // Ahead of an actual axial approach, cover the likely wider standing
+                // view at the same horizontal/vertical position, not an upward center aim.
+                // Only known prepared geometry ever reaches this scheduler.
+                boolean normalZ = viewer.axis() == Direction.Axis.X;
+                double offset = normalZ ? fromCenter.z : fromCenter.x;
+                Vec3 motion = client.player.getDeltaMovement();
+                double normalMotion = normalZ ? motion.z : motion.x;
+                double sideMotion = normalZ ? motion.x : motion.z;
+                if (Math.abs(offset) > 2 && normalMotion * Math.signum(offset) < -.025
+                        && Math.abs(sideMotion) <= Math.abs(normalMotion) * .25) {
+                    double advance = Math.copySign(2, offset) - offset;
+                    var predictedEye = normalZ ? sourceEye.add(0, 0, advance) : sourceEye.add(advance, 0, 0);
+                    var predictedLook = NetherViewTransform.nearStandingTurn(viewer, predictedEye);
+                    if (predictedLook != null) {
+                        futureEye = predictedEye;
+                        straight = predictedLook;
+                    }
+                }
+            }
+            Vec3 forecastEye = futureEye == null ? sourceEye : futureEye;
+            if (turnView != null && turnEye != null && forecastEye.distanceToSqr(turnEye) < 0.04
+                    && nearbyStandingTurn == (straight != null)) return;
             // A distant aperture projects a small cone that is not useful for
             // the wide frustum we need when arriving near it. Predict a pose on
             // the same side and bearing, then apply the existing strict queue
             // and visibility budgets. Only real camera data ever reaches draw.
             double signed = viewer.axis() == Direction.Axis.X ? fromCenter.z : fromCenter.x;
-            var straight = unequal() ? NetherViewTransform.nearStandingTurn(viewer, sourceEye) : null;
             nearbyStandingTurn = straight != null;
             if (nearbyStandingTurn) {
                 // Center-aim tilts/crops a wide close portal even when a standing turn
                 // looks straight through it. Predict that exact, near level frustum.
-                turnView = predictFacingOpening(client, sourceEye, projection, fromCenter, straight);
+                turnView = predictFacingOpening(client, forecastEye, projection,
+                        forecastEye.subtract(NetherViewTransform.center(viewer)), straight);
             } else if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
                 var approaching = fromCenter.scale(6 / Math.abs(signed));
                 turnView = predictFacingOpening(client,
@@ -2636,7 +2665,7 @@ final class PreviewSession {
             } else {
                 turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
             }
-            turnEye = sourceEye;
+            turnEye = forecastEye;
         }
 
         void predictOpposite(Minecraft client, Vec3 eye, org.joml.Matrix4fc projection, double signed) {
