@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Block;
@@ -46,6 +47,11 @@ public final class PreviewMeshProbe {
     public static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client,
                                                                                       NetherLanding landing) {
         return PreviewSession.retainArrival(client, landing);
+    }
+
+    public static com.versyi.clientsideportals.transition.SnapshotArrival retainEndArrival(Minecraft client,
+            ClientLevel destination, BlockPos sourceTile, NetherLanding landing) {
+        return PreviewSession.retainEndArrival(client, destination, sourceTile, landing);
     }
 
     public static com.mojang.blaze3d.pipeline.RenderTarget preparedNetherFrame(Minecraft client, NetherLanding landing) {

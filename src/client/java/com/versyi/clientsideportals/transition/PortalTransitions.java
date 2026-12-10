@@ -19,6 +19,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.Level;
 
 /** Developer-only destination view; never changes the server teleport or collision state. */
 public final class PortalTransitions {
@@ -54,6 +55,9 @@ public final class PortalTransitions {
     private static long movingTransformedSnapshotFrames;
     private static long snapshotFrames;
     private static long earlySnapshotInputs;
+    private static long endSnapshotCommits;
+    private static long endSnapshotFrames;
+    private static long endSnapshotBlends;
     private static long nearbyChunkArrivals;
     private static long nearbyBlockArrivals;
     private static long nearbyEntityArrivals;
@@ -87,6 +91,7 @@ public final class PortalTransitions {
                     state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, projection);
                     if (state.frame != null) {
                         snapshotFrames++;
+                        if (state.endRoute) endSnapshotFrames++;
                         if (state.lastSnapshotEye != null && state.lastSnapshotEye.distanceToSqr(camera.pos) > 1e-6) {
                             movingSnapshotFrames++;
                             if (!projection.equals(camera.projectionMatrix, 1e-6f))
@@ -114,6 +119,12 @@ public final class PortalTransitions {
             if (state.instant || state.snapshot != null) {
                 if (!readyToReveal(state, client, camera, withinTerrain, cameraReady, now)) return;
             } else if (!cameraReady) return;
+            // The End path must never authenticate a camera from a visible
+            // frame; only the first actual position packet may approve it.
+            if (state.endRoute && !state.confirmed) {
+                replace(null);
+                return;
+            }
             confirmPosition(state, client);
             state.ready = now;
         });
@@ -138,14 +149,40 @@ public final class PortalTransitions {
     /** Retain a validated destination view before the source ClientLevel is detached. */
     public static boolean commitSnapshot(Minecraft client, ClientLevel destination, NetherLanding expected,
                                          boolean instant) {
+        return commitSnapshot(client, destination, expected, instant, false, LevelLoadingScreen.Reason.NETHER_PORTAL,
+                () -> PreviewMeshProbe.retainArrival(client, expected));
+    }
+
+    /** A stock End crossing is instant; use the same held renderer, without the timed Nether peel. */
+    public static boolean commitEndSnapshot(Minecraft client, ClientLevel destination, LocalPortalCommit commit) {
+        if (commit == null || commit.kind() != LocalPortalCommit.Kind.END || !commit.instant()
+                || client.level == null || destination == null) return false;
+        // Vanilla uses a Nether loading-screen label if either level is the
+        // Nether, even when the witnessed portal block is an End portal.
+        var reason = client.level.dimension().equals(Level.NETHER) || destination.dimension().equals(Level.NETHER)
+                ? LevelLoadingScreen.Reason.NETHER_PORTAL : LevelLoadingScreen.Reason.END_PORTAL;
+        return commitSnapshot(client, destination, commit.landing(), true, true, reason,
+                () -> PreviewMeshProbe.retainEndArrival(client, destination, commit.entryTile(), commit.landing()));
+    }
+
+    private static boolean commitSnapshot(Minecraft client, ClientLevel destination, NetherLanding expected,
+            boolean instant, boolean endRoute, LevelLoadingScreen.Reason reason,
+            java.util.function.Supplier<SnapshotArrival> prepare) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !PortalSettings.snapshotArrival()
                 || destination == null || expected == null || !client.hasSingleplayerServer()) return false;
         long committed = System.nanoTime();
-        SnapshotArrival snapshot = PreviewMeshProbe.retainArrival(client, expected);
+        SnapshotArrival snapshot;
+        try {
+            snapshot = prepare.get();
+        } catch (RuntimeException failure) {
+            LoggerFactory.getLogger("client_side_portals").debug("Could not retain observed portal arrival", failure);
+            return false;
+        }
         if (snapshot == null) return false;
-        var state = new Crossing(destination, committed, expected, instant);
+        var state = new Crossing(destination, committed, expected, instant, endRoute, reason);
         state.snapshot = snapshot;
         replace(state);
+        if (endRoute) endSnapshotCommits++;
         if (instant) {
             instantCommits++;
             instantPreviewCommits++;
@@ -263,7 +300,7 @@ public final class PortalTransitions {
 
     public static void commit(ClientLevel destination, RenderTarget lastPreview, NetherLanding expected) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || destination == null) return;
-        Crossing state = new Crossing(destination, System.nanoTime(), expected, false);
+        Crossing state = new Crossing(destination, System.nanoTime(), expected, false, false, LevelLoadingScreen.Reason.NETHER_PORTAL);
         replace(state);
         if (lastPreview == null) return;
         try {
@@ -330,7 +367,7 @@ public final class PortalTransitions {
     private static Crossing loadingState(Minecraft client, LevelLoadingScreen.Reason reason) {
         Crossing state = crossing;
         return state != null && state.destination == client.level
-                && reason == LevelLoadingScreen.Reason.NETHER_PORTAL && state.ready == 0
+                && reason == state.reason && state.ready == 0
                 && System.nanoTime() - state.committed <= TIMEOUT_NS ? state : null;
     }
 
@@ -346,7 +383,9 @@ public final class PortalTransitions {
         // player starts to move. Rechecking at reveal would abandon valid walking
         // arrivals and abruptly replace the snapshot instead of fading it.
         if (state.confirmed || state.rejectPreview) return;
-        if (state.expected != null && !state.expected.matches(client.player)) {
+        boolean agrees = state.expected == null || (state.endRoute
+                ? matchesExactEndPosition(state.expected, client.player) : state.expected.matches(client.player));
+        if (!agrees) {
             state.pixels = null;
             state.rejectPreview = true;
             rejectedArrivals++;
@@ -358,6 +397,12 @@ public final class PortalTransitions {
             state.confirmed = true;
             state.firstAuthoritative = System.nanoTime();
         }
+    }
+
+    private static boolean matchesExactEndPosition(NetherLanding expected, net.minecraft.world.entity.Entity player) {
+        return expected.position().distanceToSqr(player.position()) <= 0.04
+                && Math.abs(net.minecraft.util.Mth.wrapDegrees(expected.yaw() - player.getYRot())) <= 1
+                && Math.abs(expected.pitch() - player.getXRot()) <= 1;
     }
 
     private static void reveal(Minecraft client, GuiGraphicsExtractor graphics) {
@@ -405,8 +450,10 @@ public final class PortalTransitions {
                 return;
             }
             drawSnapshot(state, graphics, alpha, now);
-            if (state.instant) instantPreviewBlends++;
-            else if (alpha < 255) survivalTerrainBlendFrames++;
+            if (state.instant) {
+                instantPreviewBlends++;
+                if (alpha < 255 && state.endRoute) endSnapshotBlends++;
+            } else if (alpha < 255) survivalTerrainBlendFrames++;
             return;
         }
         long elapsed = now - state.ready;
@@ -500,6 +547,9 @@ public final class PortalTransitions {
     public static long nearbyChunkArrivalCount() { return nearbyChunkArrivals; }
     public static long earlySnapshotInputCount() { return earlySnapshotInputs; }
     public static long snapshotFrameCount() { return snapshotFrames; }
+    public static long endSnapshotCommitCount() { return endSnapshotCommits; }
+    public static long endSnapshotFrameCount() { return endSnapshotFrames; }
+    public static long endSnapshotBlendCount() { return endSnapshotBlends; }
     public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
     public static long movingTransformedSnapshotFrameCount() { return movingTransformedSnapshotFrames; }
 
@@ -508,6 +558,8 @@ public final class PortalTransitions {
         final long committed;
         final NetherLanding expected;
         final boolean instant;
+        final boolean endRoute;
+        final LevelLoadingScreen.Reason reason;
         long firstHudFrame;
         long firstAuthoritative;
         long firstInteractive;
@@ -528,12 +580,15 @@ public final class PortalTransitions {
         boolean confirmed;
         boolean rejectPreview;
 
-        Crossing(ClientLevel destination, long now, NetherLanding expected, boolean instant) {
+        Crossing(ClientLevel destination, long now, NetherLanding expected, boolean instant,
+                 boolean endRoute, LevelLoadingScreen.Reason reason) {
             this.destination = destination;
             this.committed = now;
             this.lastNearbyArrival = now;
             this.expected = expected;
             this.instant = instant;
+            this.endRoute = endRoute;
+            this.reason = reason;
         }
     }
 }
