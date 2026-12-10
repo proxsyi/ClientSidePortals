@@ -64,6 +64,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     client.options.fovEffectScale().set(0d);
                     client.options.bobView().set(false);
                     client.options.framerateLimit().set(60);
+                    if (ArrivalAtmosphereTrace.ENABLED) {
+                        client.options.weatherRadius().set(10);
+                        client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
+                    }
                 });
                 instantCheck(() -> runFixture(context, true, true, false));
                 instantCheck(() -> runFixture(context, false, true, false));
@@ -117,7 +121,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 server.runCommand("gamerule minecraft:players_nether_portal_default_delay " + (timedReturn ? 20 : 0));
                 server.runCommand("gamemode survival @a");
             } else server.runCommand("gamemode creative @a");
-            if (InstantParityCapture.ENABLED)
+            if (InstantParityCapture.ENABLED && !ArrivalAtmosphereTrace.ENABLED)
                 instantCheck(() -> InstantTurnCapture.verifyUnknown(context, server,
                         new PortalOpening("minecraft:overworld", new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3)));
             if (Boolean.getBoolean("clientSidePortals.testApproachWarmFixture")) {
@@ -342,7 +346,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     || context.computeOnClient(c -> PortalTransitions.sampledFrameCount()) != sampled)
                 throw new AssertionError("Snapshot arrival used the legacy animation or CPU tile readback");
             if (replay != null) replay.verifyAfterReturn(context, server);
-            if (InstantParityCapture.ENABLED) {
+            if (InstantParityCapture.ENABLED && !ArrivalAtmosphereTrace.ENABLED) {
                 var opening = new PortalOpening("minecraft:overworld", new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3);
                 instantCheck(() -> InstantTurnCapture.verifyConfirmed(context, server, opening, false));
                 instantCheck(() -> InstantTurnCapture.verifyConfirmed(context, server, opening, true));
@@ -475,7 +479,16 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             server.runCommand(NETHER + "fill 0 49 9 11 54 9 minecraft:cyan_concrete");
         }
         server.runCommand(NETHER + "setblock 4 49 4 minecraft:fire");
+        if (ArrivalAtmosphereTrace.ENABLED) {
+            server.runCommand("gamerule minecraft:advance_time false");
+            server.runCommand("gamerule minecraft:advance_weather false");
+            server.runCommand("time set " + ArrivalAtmosphereTrace.CLOCK);
+            server.runCommand("weather " + (ArrivalAtmosphereTrace.WET ? "rain" : "clear"));
+            server.runCommand("fillbiome 22 64 -12 53 111 12 minecraft:plains");
+        }
         server.runCommand("tp @a 39.5 81 7.5 180 0");
+        if (ArrivalAtmosphereTrace.ENABLED)
+            context.waitFor(ArrivalAtmosphereTrace::entryControlsReady, 180);
         context.waitFor(client -> client.level != null
                 && client.level.getBlockState(new BlockPos(39, 81, 4)).is(Blocks.NETHER_PORTAL), 120);
     }

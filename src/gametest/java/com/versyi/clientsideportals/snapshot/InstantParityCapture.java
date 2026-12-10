@@ -31,7 +31,7 @@ public final class InstantParityCapture {
 
     private record Sample(long serial, Vec3 eye, float yaw, float pitch, boolean world,
                           boolean live, boolean held, int leftCyan, int rightCyan,
-                          int leftGold, int rightGold) {}
+                          int leftGold, int rightGold, ArrivalAtmosphereTrace.Frame atmosphere) {}
 
     private InstantParityCapture(String label, long completedBefore) {
         this.label = label;
@@ -41,6 +41,7 @@ public final class InstantParityCapture {
     static InstantParityCapture start(Minecraft client, String label, long completedBefore) {
         InstantParityCapture capture = new InstantParityCapture(label, completedBefore);
         if (!ACTIVE.compareAndSet(null, capture)) throw new AssertionError("Render witness already armed");
+        ArrivalAtmosphereTrace.arm();
         client.player.setDeltaMovement(Vec3.ZERO);
         client.player.setYRot(-90);
         client.player.setXRot(0);
@@ -69,6 +70,7 @@ public final class InstantParityCapture {
         // once armed, a loading screen or moved camera is counted as a bad frame.
         if (frames == 0 && (!held || !world || Math.abs(Mth.wrapDegrees(yaw + 90)) > .1f
                 || Math.abs(pitch) > .1f)) return;
+        var atmosphere = ArrivalAtmosphereTrace.inputs(client);
         int index = frames++;
         if (live) liveFrames++;
         boolean finalLive = live && liveFrames == LIVE_FRAMES;
@@ -96,7 +98,7 @@ public final class InstantParityCapture {
                     }
                 }
                 samples[index] = new Sample(id, eye, yaw, pitch, world, live, held,
-                        counts[0], counts[1], counts[2], counts[3]);
+                        counts[0], counts[1], counts[2], counts[3], ArrivalAtmosphereTrace.pixels(atmosphere, image));
             }
         });
     }
@@ -105,7 +107,7 @@ public final class InstantParityCapture {
         context.waitFor(c -> frames >= 2, 30);
     }
 
-    void disarm() { ACTIVE.compareAndSet(this, null); }
+    void disarm() { ACTIVE.compareAndSet(this, null); ArrivalAtmosphereTrace.disarm(); }
 
     void verify(ClientGameTestContext context) {
         try {
@@ -141,11 +143,59 @@ public final class InstantParityCapture {
                     throw new AssertionError(label + " lost pose or destination in consecutive frame " + i + ": " + frame + "; anchor=" + anchor);
                 }
             }
+            if (ArrivalAtmosphereTrace.ENABLED) verifyAtmosphere();
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "{}: {} consecutive final renders retained the same paired offcenter destination landmarks ({} live)",
                     label, frames, liveFrames);
         } finally {
-            ACTIVE.compareAndSet(this, null);
+            disarm();
         }
+    }
+
+    private void verifyAtmosphere() {
+        var start = samples[0].atmosphere.input();
+        // This is a diagnostic: require exact controlled conditions and real
+        // renders, not an arbitrary sky RGB tolerance. An observed jump must
+        // remain in the data and cannot be normalized into a pass.
+        if (start.alpha() != 255 || start.detached() == null)
+            throw new AssertionError("No observed held destination atmosphere at fixed pose: " + start);
+        boolean sawPartial = false, sawWeather = false;
+        int priorAlpha = 255;
+        int[] heldDelta = new int[9], blendDelta = new int[9], liveDelta = new int[9];
+        var prior = samples[0].atmosphere.rgb();
+        int firstBlend = -1, firstLive = -1;
+        for (int i = 0; i < frames; i++) {
+            var sample = samples[i];
+            var input = sample.atmosphere.input();
+            if (input.clock() != start.clock() || input.clock() % 24000 != ArrivalAtmosphereTrace.CLOCK % 24000
+                    || !ArrivalAtmosphereTrace.rainMatches(input.rain()) || input.thunder() != 0f)
+                throw new AssertionError("Clock/rain controls moved at frame " + sample.serial + ": " + input);
+            if (input.alpha() > priorAlpha || sample.live && input.alpha() != 0
+                    || input.alpha() > 0 && input.detached() == null)
+                throw new AssertionError("Missing or invalid submitted blend at frame " + sample.serial + ": " + input);
+            priorAlpha = input.alpha();
+            if (input.alpha() > 0 && input.alpha() < 255) {
+                sawPartial = true;
+                if (firstBlend == -1) firstBlend = i;
+            }
+            if (sample.live && firstLive == -1) firstLive = i;
+            var delta = input.alpha() == 255 ? heldDelta : input.alpha() > 0 || i == firstLive ? blendDelta : liveDelta;
+            for (int r = 0; r < delta.length; r++)
+                delta[r] = Math.max(delta[r], maxChannelDifference(prior[r], sample.atmosphere.rgb()[r]));
+            prior = sample.atmosphere.rgb();
+            if (input.weatherPasses() > start.weatherPasses()) sawWeather = true;
+        }
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "{} atmosphere {}: first blend {}, first live {}, max per-channel consecutive deltas held {}, blend (incl. first live) {}, live {}",
+                label, ArrivalAtmosphereTrace.WET ? "wet" : "dry", firstBlend, firstLive,
+                java.util.Arrays.toString(heldDelta), java.util.Arrays.toString(blendDelta), java.util.Arrays.toString(liveDelta));
+        if (!sawPartial || sawWeather != ArrivalAtmosphereTrace.WET)
+            throw new AssertionError("No real fade or wrong detached precipitation control, partial=" + sawPartial
+                    + " weatherPasses=" + sawWeather);
+    }
+
+    private static int maxChannelDifference(int a, int b) {
+        return Math.max(Math.abs((a >>> 16) - (b >>> 16)),
+                Math.max(Math.abs((a >>> 8 & 255) - (b >>> 8 & 255)), Math.abs((a & 255) - (b & 255))));
     }
 }

@@ -205,6 +205,13 @@ def maximumPortalFixtureOnly = providers.gradleProperty('portalMaximumFixtureOnl
 def fixtureProcessors = providers.gradleProperty('portalFixtureProcessors')
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
 def instantParityFixtureOnly = providers.gradleProperty('portalInstantParityFixtureOnly').isPresent()
+def instantAtmosphere = providers.gradleProperty('portalInstantAtmosphere').getOrElse('')
+if (instantAtmosphere && (!instantParityFixtureOnly || !(instantAtmosphere in ['dry', 'wet'])))
+    throw new GradleException('Choose dry or wet with the dedicated instant parity fixture.')
+def instantAtmosphereClock = providers.gradleProperty('portalInstantAtmosphereClock').getOrElse('23000')
+if (instantAtmosphere && !(instantAtmosphereClock ==~ /[0-9]{1,5}/))
+    throw new GradleException('Choose a nonnegative integer clock for the instant atmosphere fixture.')
+
 def timedArrivalFixtureOnly = providers.gradleProperty('portalTimedArrivalFixture').isPresent()
 if (timedArrivalFixtureOnly && (turnbackFixtureOnly || irisRoute == 'end'))
     throw new GradleException('Run the timed arrival fixture separately from End and quick turn-back.')
@@ -329,6 +336,10 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
     if (instantParityFixtureOnly)
         systemProperty 'clientSidePortals.testInstantParity', 'true'
+    if (instantAtmosphere) {
+        systemProperty 'clientSidePortals.testInstantAtmosphere', instantAtmosphere
+        systemProperty 'clientSidePortals.testInstantAtmosphereClock', instantAtmosphereClock
+    }
     if (timedArrivalFixtureOnly)
         systemProperty 'clientSidePortals.testTimedArrivalOnly', 'true'
     if (fixtureProcessors.isPresent()) {
