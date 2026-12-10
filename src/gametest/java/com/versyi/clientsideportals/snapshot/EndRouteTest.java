@@ -125,6 +125,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     "Automatic End preview changed {} of {} pixel samples in the horizontal aperture", changed, vanilla.length);
             PortalShowcaseCapture.still(context, "end-preview");
             if (System.getProperty("clientSidePortals.expectedIrisPack") != null) {
+                PortalShowcaseCapture.still(context, "end-iris-detached-target", client -> PreviewSession.activeTarget().target());
                 PortalShowcaseCapture.clip(context, "end-iris-preview-observation", 12, 1);
             }
             if (changed < 90) throw new AssertionError("End preview did not change the in-world portal pixels: " + changed);
