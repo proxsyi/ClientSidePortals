@@ -77,7 +77,8 @@ public final class NetherSnapshots {
         try {
             long start = System.nanoTime();
             Capture snapshot = capture(old, player.chunkPosition(), player.getEyePosition(), minecraft.options.getEffectiveRenderDistance());
-            pending = new Pending(scope, next, origin.get(), snapshot, 80);
+            pending = new Pending(scope, next, origin.get(), snapshot,
+                    AutomaticPreviews.prepareReturn(origin.get(), snapshot), 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
         } catch (RuntimeException ex) {
@@ -98,7 +99,7 @@ public final class NetherSnapshots {
         if (target.isEmpty()) return;
         pending = null;
         PortalOpening viewer = target.get();
-        AutomaticPreviews.publishCapture(current.scope, current.next, viewer, current.origin, current.capture);
+        AutomaticPreviews.publishCapture(current.scope, current.next, viewer, current.prepared);
         Path directory = current.scope.directory();
         DISK.execute(() -> {
             try {
@@ -344,13 +345,16 @@ public final class NetherSnapshots {
         final ClientLevel next;
         final PortalOpening origin;
         final Capture capture;
+        final java.util.concurrent.CompletableFuture<AutomaticPreviews.PreparedReturn> prepared;
         int remaining;
 
-        Pending(PortalCacheScope scope, ClientLevel next, PortalOpening origin, Capture capture, int remaining) {
+        Pending(PortalCacheScope scope, ClientLevel next, PortalOpening origin, Capture capture,
+                java.util.concurrent.CompletableFuture<AutomaticPreviews.PreparedReturn> prepared, int remaining) {
             this.scope = scope;
             this.next = next;
             this.origin = origin;
             this.capture = capture;
+            this.prepared = prepared;
             this.remaining = remaining;
         }
     }

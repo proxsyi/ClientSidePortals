@@ -546,7 +546,10 @@ final class PreviewSession {
             crossing = new ApertureTraversal.Sample(crossing.entrySide(), 0);
         }
         session.lastTraversal = crossing;
-        if (crossing.entrySide() == 0 || crossing.reveal() >= 1) return;
+        if (crossing.entrySide() == 0 || crossing.reveal() >= 1) {
+            session.predictTurn(client, position, camera.projectionMatrix);
+            return;
+        }
         var direction = Vec3.directionFromRotation(camera.xRot, camera.yRot);
         if (signed * crossing.entrySide() < 0) {
             double towardEntry = (normalZ ? direction.z : direction.x) * crossing.entrySide();

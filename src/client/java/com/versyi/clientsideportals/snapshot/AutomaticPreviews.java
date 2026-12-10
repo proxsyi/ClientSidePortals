@@ -46,10 +46,13 @@ final class AutomaticPreviews {
                 Thread thread = new Thread(job, "Client Side Portals fresh capture");
                 thread.setDaemon(true);
                 return thread;
-            }, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+            }, (job, executor) -> {
+                        var discarded = executor.getQueue().poll();
+                        if (discarded instanceof CapturePreparation preparation) preparation.result.cancel(false);
+                        if (!executor.isShutdown()) executor.execute(job);
+                    });
     private static final DistantPortalWarmup DISTANT_WARMUP = new DistantPortalWarmup();
     private static FreshCapture fresh;
-    private static ReadyCapture ready;
     private static boolean enabled = true;
     private static boolean busy;
     private static Observed wanted;
@@ -67,7 +70,6 @@ final class AutomaticPreviews {
     static void enable(boolean on) {
         enabled = on;
         fresh = null;
-        ready = null;
         wanted = null;
         wantedLevel = null;
         generation++;
@@ -83,11 +85,9 @@ final class AutomaticPreviews {
             wanted = null;
             wantedLevel = null;
             fresh = null;
-            ready = null;
             DISTANT_WARMUP.clear();
             return;
         }
-        if (ready != null && (ready.request().level() != level || !ready.request().scope().equals(scope))) ready = null;
         if (fresh != null && (fresh.level() != level || !fresh.scope().equals(scope))) fresh = null;
         var next = sight(client, level, scope);
         if (wantedLevel != level || !java.util.Objects.equals(wanted, next)) {
@@ -103,12 +103,6 @@ final class AutomaticPreviews {
         } else {
             // A remembered aperture stays offscreen until a normal sight ray
             // hits it. The near fallback must not activate this buffered route.
-            return;
-        }
-        if (ready != null && next != null && ready.request().viewer().equals(next.route.opening())) {
-            var captured = ready;
-            ready = null;
-            startFresh(client, captured, next.kind == Discovery.DISTANT);
             return;
         }
         if (next == null || busy || tick < retryTick || next.route.active(level)
@@ -147,23 +141,38 @@ final class AutomaticPreviews {
         }));
     }
 
-    /** Use the exact scene just left once the destination opening has been confirmed. */
+    record PreparedReturn(SnapshotRegion region, SnapshotBlockLight light) {}
+
+    private record CapturePreparation(PortalOpening source, NetherSnapshots.Capture data,
+                                      CompletableFuture<PreparedReturn> result) implements Runnable {
+        @Override public void run() {
+            try {
+                var region = SnapshotRegion.fromCapture(source, data);
+                result.complete(new PreparedReturn(region, SnapshotBlockLight.rebuild(region)));
+            } catch (IOException | RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        }
+    }
+
+    /** Prepare detached source terrain while the new dimension is still loading. */
+    static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data) {
+        if (!enabled) return CompletableFuture.completedFuture(null);
+        var result = new CompletableFuture<PreparedReturn>();
+        CAPTURE_WORKER.execute(new CapturePreparation(source, data, result));
+        return result;
+    }
+
+    /** Bind the prepared source only to the exit confirmed by the existing crossing checks. */
     static void publishCapture(PortalCacheScope scope, ClientLevel arrived, PortalOpening viewer,
-                               PortalOpening source, NetherSnapshots.Capture data) {
+                               CompletableFuture<PreparedReturn> preparation) {
         if (!enabled) return;
         Minecraft client = Minecraft.getInstance();
-        long revision = ++generation; // A disk result started before this capture is stale.
+        long revision = ++generation;
         var request = new FreshCapture(scope, arrived, viewer, revision);
         fresh = request;
-        ready = null;
         retryTick = 0;
-        CompletableFuture.supplyAsync(() -> {
-            try {
-                return CachedPortalRoute.Nether.prepare(SnapshotRegion.fromCapture(source, data), viewer);
-            } catch (IOException | RuntimeException failure) {
-                throw new CompletionException(failure);
-            }
-        }, CAPTURE_WORKER).whenComplete((prepared, failure) -> client.execute(() -> {
+        preparation.whenComplete((prepared, failure) -> client.execute(() -> {
             if (fresh != request || generation != request.revision()) return;
             fresh = null;
             if (!enabled || client.level != arrived || !scope.equals(PortalCacheScope.current(client))) return;
@@ -171,30 +180,21 @@ final class AutomaticPreviews {
                 LOGGER.debug("Fresh crossing unavailable; falling back to the verified cache", failure);
                 return;
             }
-            if (PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
+            if (prepared == null || client.player == null
+                    || PortalOpening.nearPlayer(arrived, client.player.getBoundingBox(), 5).filter(viewer::equals).isEmpty()
+                    || PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
             DISTANT_WARMUP.confirm(scope, viewer);
-            var confirmed = new ReadyCapture(request, prepared);
-            var look = sight(client, arrived, scope);
-            if (look != null && viewer.equals(look.route.opening())) startFresh(client, confirmed, look.kind == Discovery.DISTANT);
-            else ready = confirmed; // Looking away during preparation need not discard the freshly captured terrain.
+            try {
+                // Unlike a remembered link, this is the opening the player just crossed.
+                // Start the exact mesh while looking away; the renderer still applies host depth.
+                CachedPortalRoute.Nether.prepare(prepared.region(), viewer, prepared.light()).start(client, arrived,
+                        () -> enabled && generation == revision && client.level == arrived);
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Could not activate the fresh crossing preview", ex);
+            }
         }));
     }
 
-    private static void startFresh(Minecraft client, ReadyCapture readyCapture, boolean speculative) {
-        try {
-            var request = readyCapture.request();
-            var current = (java.util.function.BooleanSupplier) () ->
-                    enabled && generation == request.revision() && client.level == request.level();
-            if (speculative) {
-                if (PreviewSession.canStartDistant()) readyCapture.prepared().prewarm(client, request.level(), current);
-                else ready = readyCapture;
-            } else readyCapture.prepared().start(client, request.level(), current);
-        } catch (RuntimeException ex) {
-            LOGGER.warn("Could not activate the fresh crossing preview", ex);
-        }
-    }
-
-    private record ReadyCapture(FreshCapture request, CachedPortalRoute.Activation prepared) {}
     private record FreshCapture(PortalCacheScope scope, ClientLevel level, PortalOpening viewer, long revision) {}
 
     private enum Discovery { DIRECT, NEAR, DISTANT }

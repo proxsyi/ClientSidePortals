@@ -34,7 +34,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         try {
             System.setProperty(setting, "true");
             runFixture(context, true, true, false);
-            if (Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly")) return;
+            if (Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly")
+                    || Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) return;
             runFixture(context, false, true, false);
             runFixture(context, false, true, true);
             System.setProperty(setting, "false");
@@ -72,6 +73,23 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     || context.computeOnClient(client -> PortalTransitions.revealFrameCount()) != firstBreak
                     || context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels) {
                 throw new AssertionError("Uncached crossing did not use the unanimated native fallback");
+            }
+            if (creative && snapshotEnabled && replay == null
+                    && System.getProperty("clientSidePortals.expectedIrisPack") == null) {
+                server.runCommand(NETHER + "tp @a 4.5 49 7.5 0 0");
+                context.waitFor(c -> c.player != null && c.player.getZ() > 7.4 && Math.abs(c.player.getYRot()) < 1, 30);
+                long framesAway = context.computeOnClient(c -> PreviewSession.frameCount());
+                context.waitTicks(5);
+                if (!context.computeOnClient(c -> PreviewSession.isPreparedFor(c.level, NETHER_OPENING)))
+                    throw new AssertionError("Just-crossed opening did not prepare terrain while facing away");
+                if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)
+                    throw new AssertionError("Offscreen return preview submitted a draw");
+                server.runCommand(NETHER + "tp @a 4.5 49 7.5 180 0");
+                context.waitFor(c -> Math.abs(Math.abs(c.player.getYRot()) - 180) < 1, 20);
+                context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
+                org.slf4j.LoggerFactory.getLogger("client_side_portals_test")
+                        .info("Immediate Nether turn-back: exact preview drew after offscreen preparation");
+                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) return;
             }
             if (replay == null) game.getConnection().waitForChunksRender();
             // Fabric's generic checkpoint waits for a full nominal square of FULL
