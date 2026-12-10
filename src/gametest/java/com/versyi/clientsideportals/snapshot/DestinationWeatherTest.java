@@ -53,6 +53,7 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             var server = game.getServer();
             var connection = game.getConnection();
             connection.waitForChunksRender();
+            context.runOnClient(c -> IrisRouteFixture.verify());
             server.runCommand("forceload add -16 -16 16 16");
             context.waitTicks(32);
             server.runCommand("gamerule minecraft:advance_time false");
@@ -158,6 +159,9 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
         });
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Real Nether return aperture drew captured weather and received a named Overworld clock outside its dimension");
+        if (Boolean.getBoolean(IrisNetherSurfaceProbe.GATE)
+                && System.getProperty("clientSidePortals.expectedIrisPack") != null)
+            verifyVisibleIrisRain(context);
         // Expire the actual portal cooldown while keeping the wet route visible and prepared.
         context.waitTicks(320);
         if (Boolean.getBoolean("clientSidePortals.testTimedWetArrival")) {
@@ -186,6 +190,39 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
             System.clearProperty(hold);
         }
         context.waitFor(client -> PortalTransitions.instantPreviewBlendCount() > blends, 120);
+    }
+
+    private static void verifyVisibleIrisRain(ClientGameTestContext context) {
+        int radius = context.computeOnClient(c -> c.options.weatherRadius().get());
+        boolean restoreHud = context.computeOnClient(c -> {
+            if (c.gui.hud.isHidden()) return false;
+            c.gui.hud.toggle();
+            return true;
+        });
+        try {
+            long first = IrisNetherSurfaceProbe.lateFrames(context);
+            context.waitFor(c -> IrisEndResolve.lateNetherFrameCount() > first + 2, 120);
+            var wet = IrisNetherSurfaceProbe.capture(context, false, 22);
+            PortalShowcaseCapture.still(context, "iris-nether-rain-after-resolve");
+            context.runOnClient(c -> c.options.weatherRadius().set(0));
+            long wetFrames = IrisNetherSurfaceProbe.lateFrames(context);
+            context.waitFor(c -> IrisEndResolve.lateNetherFrameCount() > wetFrames + 6, 120);
+            var dry = IrisNetherSurfaceProbe.capture(context, false, 22);
+            var idle = IrisNetherSurfaceProbe.capture(context, false, 22);
+            PortalShowcaseCapture.still(context, "iris-nether-rain-radius-zero-control");
+            int changed = wet.length - IrisNetherSurfaceProbe.rgbMatching(wet, dry);
+            int noise = wet.length - IrisNetherSurfaceProbe.rgbMatching(dry, idle);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Real Iris late Nether aperture weather pixels: {} changed, radius-zero idle control {}",
+                    changed, noise);
+            if (changed < 16 || changed <= noise * 2)
+                throw new AssertionError("No visible saved rain in the resolved Nether aperture above idle drift");
+        } finally {
+            context.runOnClient(c -> {
+                c.options.weatherRadius().set(radius);
+                if (restoreHud && c.gui.hud.isHidden()) c.gui.hud.toggle();
+            });
+        }
     }
 
     private static void verifyTimedWetArrival(ClientGameTestContext context,

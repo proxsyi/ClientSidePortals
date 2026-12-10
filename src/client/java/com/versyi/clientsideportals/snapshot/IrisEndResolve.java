@@ -11,6 +11,7 @@ public final class IrisEndResolve {
     private static final Probe PROBE = Probe.find();
     private static Pending pending;
     private static boolean observed;
+    private static long lateNetherFrames;
 
     private IrisEndResolve() {}
 
@@ -24,12 +25,15 @@ public final class IrisEndResolve {
 
     public static void clear() { pending = null; }
 
+    static long lateNetherFrameCount() { return lateNetherFrames; }
+
     public static void compose() {
         var frame = pending;
         pending = null;
         if (frame == null || PROBE == null || PROBE.mode() != 1) return;
         long before = PreviewSession.frameCount();
         PreviewSession.drawDeferred(frame.level(), frame.camera(), frame.host(), frame.end());
+        if (!frame.end() && PreviewSession.frameCount() > before) lateNetherFrames++;
         if (!observed && PreviewSession.frameCount() > before) {
             observed = true;
             LoggerFactory.getLogger("client_side_portals").info("Composed {} aperture after pinned Iris resolve",

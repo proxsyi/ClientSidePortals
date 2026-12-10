@@ -74,6 +74,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, SMALL, LARGE);
             server.runCommand("execute in minecraft:the_nether run tp @a 5.0 49 -2.5 0 -2");
             verifyAperture(context, SMALL, "beta-small-to-large");
+            boolean shaderNether = "nether".equals(System.getProperty("clientSidePortals.irisDiagnostic"));
+            if (shaderNether) IrisNetherSurfaceProbe.verify(context, server, SMALL, "iris-nether-to-overworld", false);
 
             context.waitTicks(310);
             server.runCommand("execute in minecraft:the_nether run tp @a 5.0 49 4.5 0 0");
@@ -82,8 +84,8 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
-            if ("nether".equals(System.getProperty("clientSidePortals.irisDiagnostic"))) {
-                IrisShadowStockProbe.verifyNetherPresentation(context, LARGE);
+            if (shaderNether) {
+                IrisNetherSurfaceProbe.verify(context, server, LARGE, "iris-overworld-to-nether", true);
                 return;
             }
             if ("shadow".equals(System.getProperty("clientSidePortals.irisDiagnostic"))) {
