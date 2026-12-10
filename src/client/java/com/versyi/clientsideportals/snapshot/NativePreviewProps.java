@@ -32,6 +32,8 @@ import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.resources.model.sprite.SpriteGetter;
+import net.minecraft.client.resources.model.sprite.SpriteId;
 import net.minecraft.client.renderer.texture.UvMapping;
 import net.minecraft.client.resources.model.geometry.ItemQuads;
 import net.minecraft.resources.Identifier;
@@ -245,12 +247,15 @@ final class NativePreviewProps {
                     light, overlay, color, mapping));
         }
 
-        <S> void submitLitAtlasModel(Model<? super S> model, S state, PoseStack pose,
-                                     TextureAtlas atlas, UvMapping sprite, int light) {
-            if (quads >= MAX_QUADS) return;
+        @Override
+        public <S> void submitModel(Model<S> model, S state, PoseStack pose, int light, int overlay, int color,
+                                    SpriteId id, SpriteGetter lookup, int outline) {
+            if (!anyTexturedModel || color != -1 || quads >= MAX_QUADS
+                    || !(client.getTextureManager().getTexture(id.atlasLocation()) instanceof TextureAtlas atlas)) return;
+            var sprite = lookup.get(id);
+            if (sprite == null || sprite == atlas.missingSprite()) return;
             var texture = new RenderTexture(atlas.getTextureView(), atlas.getSampler());
-            addModel(model, state, pose, new BoatMaterial(texture, light), light,
-                    net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, -1, sprite);
+            addModel(model, state, pose, new BoatMaterial(texture, light), light, overlay, color, sprite);
         }
 
         private <S> void addModel(Model<? super S> model, S state, PoseStack pose, BoatMaterial material,

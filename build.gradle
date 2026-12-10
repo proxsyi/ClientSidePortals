@@ -202,6 +202,7 @@ def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').is
 def endFixtureOnly = providers.gradleProperty('portalEndFixtureOnly').isPresent()
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
+def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalNestedFixtureOnly', nestedFixtureOnly)
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
@@ -211,12 +212,25 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalNativeFallbackFixtureOnly', nativeFallbackFixtureOnly)
     inputs.property('portalIrisRoute', irisRoute)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
+    inputs.property('portalContentFixturesOnly', contentFixturesOnly)
+    if (contentFixturesOnly && (endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly
+            || arrivalReplayIsolation || weatherFixtureOnly || !!irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly))
+        throw new GradleException('Run the content fixtures independently.')
     if (netherPropsFixtureOnly && (arrivalReplayIsolation || weatherFixtureOnly || irisRoute))
         throw new GradleException('Run the Nether aperture prop fixture independently.')
     if ((endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly) &&
             [endFixtureOnly, nativeFallbackFixtureOnly, nestedFixtureOnly, arrivalReplayIsolation,
                     weatherFixtureOnly, !!irisRoute, netherPropsFixtureOnly, turnbackFixtureOnly].count(true) > 1)
         throw new GradleException('Run the focused End, native fallback and nested fixtures independently.')
+    if (contentFixturesOnly) {
+        def routes = ['NetherAperturePropsTest', 'DestinationAtmosphereTest', 'TransparentTerrainTest',
+                      'PortalSpriteAnimationTest', 'LocalPreviewPropsTest', 'NativePreviewPropsTest']
+        def entrypoints = routes.collect { "\"com.versyi.clientsideportals.snapshot.${it}\"" }.join(', ')
+        filesMatching('fabric.mod.json') {
+            filter { line -> line.contains('"fabric-client-gametest"')
+                    ? "    \"fabric-client-gametest\": [${entrypoints}]" : line }
+        }
+    }
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly) {
         def route = nativeFallbackFixtureOnly ? 'NativeVisibilityFallbackTest'

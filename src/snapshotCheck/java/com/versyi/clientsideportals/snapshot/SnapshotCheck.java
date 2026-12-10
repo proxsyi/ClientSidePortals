@@ -97,6 +97,22 @@ public final class SnapshotCheck {
                 "text snapshot keeps valid labels and rejects oversized transforms, labels and foreign columns");
     }
 
+    private static void checkChestPosePayload() {
+        var marker = new CompoundTag();
+        require(PreviewChests.read(marker) == null, "legacy chest has no synthetic pose");
+        var visual = new CompoundTag();
+        marker.put("chestVisual", visual);
+        visual.putString("material", "COPPER_OXIDIZED");
+        visual.putFloat("lid", 0.65f);
+        require(PreviewChests.read(marker).lid() == 0.65f, "keep observed normalized chest pose");
+        visual.putFloat("lid", Float.POSITIVE_INFINITY);
+        require(PreviewChests.read(marker).lid() == 0, "non-finite lid draws closed");
+        visual.putFloat("lid", 12f);
+        require(PreviewChests.read(marker).lid() == 1, "out-of-range lid is bounded");
+        visual.putString("material", "not_a_native_material");
+        require(PreviewChests.read(marker) == null, "unrecognized native material cannot select an atlas path");
+    }
+
     private static void checkWeatherPayload() {
         var origin = new BlockPos(-1, 81, -1);
         int light = net.minecraft.util.LightCoordsUtil.pack(0, 15);
@@ -196,6 +212,7 @@ public final class SnapshotCheck {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkVisualText();
+        checkChestPosePayload();
         checkPortalTextCamera();
         checkWeatherPayload();
         checkPassiveDestinationClimate();

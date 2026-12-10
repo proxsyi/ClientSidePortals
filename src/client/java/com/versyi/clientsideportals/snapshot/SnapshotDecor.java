@@ -63,7 +63,7 @@ record SnapshotDecor(List<Drop> drops, List<Marker> blockEntities, List<SavedBoa
             int z = tag.getIntOr("z", Integer.MIN_VALUE);
             if (id == null || Math.abs((long) x) > 30_000_000 || Math.abs((long) z) > 30_000_000
                     || y < minSection * 16 || y >= maxSection * 16 || !columns.contains(ChunkPos.pack(x >> 4, z >> 4))) continue;
-            markers.add(new Marker(id, new BlockPos(x, y, z)));
+            markers.add(new Marker(id, new BlockPos(x, y, z), PreviewChests.read(tag)));
         }
         var boatTags = root.getListOrEmpty("boats");
         for (int n = 0; n < Math.min(boatTags.size(), BOAT_LIMIT); n++) {
@@ -132,6 +132,6 @@ record SnapshotDecor(List<Drop> drops, List<Marker> blockEntities, List<SavedBoa
     }
 
     record Drop(Identifier id, Vec3 position, int count, float age, float bob, int light) {}
-    record Marker(Identifier id, BlockPos position) {}
+    record Marker(Identifier id, BlockPos position, PreviewChests.Visual chestVisual) {}
     record SavedBoat(EntityType<?> type, Vec3 position, float yaw, float pitch, boolean underwater, int light) {}
 }

@@ -413,6 +413,7 @@ public final class NetherSnapshots {
         var items = new ListTag();
         var boats = new ListTag();
         var texts = new ListTag();
+        var client = Minecraft.getInstance();
         var itemOps = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
         var candidates = new ArrayList<LevelChunk>();
         for (int z = center.z() - radius; z <= center.z() + radius; z++) {
@@ -462,6 +463,7 @@ public final class NetherSnapshots {
                 // Do not save inventories, sign text, commands, or full block-entity NBT.
                 CompoundTag visual = coordinates(p.getX(), p.getY(), p.getZ());
                 visual.putString("type", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(e.getValue().getType()).toString());
+                PreviewChests.record(client, e.getValue(), visual, atmospherePosition);
                 blockEntities.add(visual);
             }
         }
