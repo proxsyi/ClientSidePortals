@@ -43,7 +43,7 @@ public final class EndRouteTest implements FabricClientGameTest {
         context.runOnClient(client -> {
             client.options.renderDistance().set(8);
             client.options.bobView().set(false);
-            client.gui.hud.toggle();
+            if (!heldArrival) client.gui.hud.toggle();
         });
         try (var game = context.worldBuilder().create()) {
             // Require a playable local scene rather than every Sodium section
@@ -128,7 +128,8 @@ public final class EndRouteTest implements FabricClientGameTest {
             context.waitFor(client -> client.level.getBlockState(new BlockPos(103, 90, 2)).is(Blocks.BEDROCK)
                     && client.level.getBlockState(new BlockPos(102, 90, 1)).is(Blocks.END_PORTAL), 200);
             var exit = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(102, 90, 1)).orElseThrow());
-            context.waitTicks(310); // Let the native arrival cooldown expire.
+            if (heldArrival) server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+            else context.waitTicks(310); // Let the native arrival cooldown expire.
             long previous = EndSnapshotCapture.completedCount();
             server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5");
             context.waitFor(client -> client.gui.screen() instanceof WinScreen
@@ -302,7 +303,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             context.runOnClient(client -> {
                 client.options.renderDistance().set(oldDistance);
                 client.options.bobView().set(oldBob);
-                client.gui.hud.toggle();
+                if (!heldArrival) client.gui.hud.toggle();
             });
         }
     }
@@ -371,12 +372,14 @@ public final class EndRouteTest implements FabricClientGameTest {
         long commits = PortalTransitions.endSnapshotCommitCount();
         long frames = PortalTransitions.endSnapshotFrameCount(), blends = PortalTransitions.endSnapshotBlendCount();
         long peels = PortalTransitions.survivalPixelFadeFrameCount(), finishes = PortalTransitions.completedCount();
+        long presents = PortalTransitions.instantPreviewFrameCount();
         try {
             System.setProperty(HOLD_ARRIVAL, "true");
             cross.run();
             context.waitFor(client -> client.level.dimension().equals(destination)
                     && PortalTransitions.endSnapshotCommitCount() == commits + 1
-                    && PortalTransitions.endSnapshotFrameCount() >= frames + 3, 240);
+                    && PortalTransitions.endSnapshotFrameCount() >= frames + 3
+                    && PortalTransitions.instantPreviewFrameCount() > presents, 240);
             assertMarker(sampleCenter(context), marker, "native End destination while the live renderer is held");
             PortalShowcaseCapture.still(context, "held-end-" + destination.identifier().getPath());
             if (PortalTransitions.endSnapshotBlendCount() != blends)
