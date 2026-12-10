@@ -8,10 +8,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.SectionBufferBuilderPack;
-import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
-import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.resources.Identifier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -34,31 +31,22 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.Objects;
 
-/** Developer-only live pass for bounded captured regions and aligned Nether openings. */
+/** Developer-only live pass for bounded captured regions and confirmed portal routes. */
 final class PreviewSession {
     private static final double MAX_DISTANCE = 20;
     // Hysteresis past the draw cutoff: looking away never releases this scene.
     private static final double RESIDENCY_DISTANCE = 26;
-    private static final int MAX_RESIDENT_SECTIONS = 192; // legacy End path
-    private static final int MAX_NATIVE_NETHER_SECTIONS = 960;
-    private static final long MAX_NATIVE_NETHER_BYTES = 112L * 1024 * 1024;
+    private static final int MAX_NATIVE_SECTIONS = 960;
+    private static final long MAX_NATIVE_BYTES = 112L * 1024 * 1024;
     private static final int NATIVE_IN_FLIGHT = 6;
     private static final int NATIVE_SPECULATIVE_IN_FLIGHT = 4;
     private static final long MOTION_MARGIN_HOLD_NS = 180_000_000L;
     private static final int NATIVE_NEAR_WARM_RADIUS = 2;
     private static final long NATIVE_UPLOAD_BUDGET_NS = 2_000_000L;
-    private static final int MAX_BUILD_BATCH = 3;
-    private static final long BUILD_BUDGET_NS = 2_800_000L;
-    private static final long MAX_RESIDENT_BYTES = 96L * 1024 * 1024;
-    private static final int PLAN_TICKS_WITHOUT_VIEW = 3;
-    private static final int MAX_WARM_SECTIONS = 24;
-    private static final int FULL_FIRST_VIEW_SECTIONS = 64;
-    private static final int DENSE_FIRST_VIEW_CORE = 12;
     private static final double STREAM_REPRIORITIZE_SQ = 0.18 * 0.18;
     private static final float OVERWORLD_WARM_MARGIN = 0.38f;
     private static final float OVERWORLD_MOVING_WARM_MARGIN = 0.55f;
     private static final float FIRST_WARM_MARGIN = 0.18f;
-    private static final double LEGACY_REPRIORITIZE_SQ = 0.03 * 0.03;
     // Vanilla Nether portal quads are at 6/16 and 10/16 of the block.
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
@@ -109,7 +97,7 @@ final class PreviewSession {
                 session.tickProps(client);
             if (session.plan != null) {
                 try {
-                    session.buildNext();
+                    session.pumpNative();
                 } catch (RuntimeException failure) {
                     LoggerFactory.getLogger("client_side_portals").warn("Preview extension disabled after mesh failure", failure);
                     stop();
@@ -228,10 +216,10 @@ final class PreviewSession {
         var next = new Active(level, null, null, opening, arrival);
         try {
             var region = arrival.region();
-            PreviewMeshProbe.compileWithSprites(client, level, region, light, compiled -> next.append(next.anchor, compiled));
             active = next;
             queueNearby(client, region, light);
-            if (!next.hasTerrain() && next.plan == null) stop();
+            if (next.plan == null) stop();
+            else next.pumpNative();
         } catch (RuntimeException e) {
             if (active == next) stop();
             else next.close();
@@ -256,17 +244,11 @@ final class PreviewSession {
         // Keep candidates for the entire capture, not a nearest-N slice. Geometry is compiled
         // only when it is relevant to the aperture (or its hidden look-ahead margin).
         var candidates = region.sectionsNear(root, SnapshotRegion.MAX_SECTIONS);
-        if (session.viewer == null && candidates.stream().allMatch(root::equals)) return;
         var modelManager = client.getModelManager();
         session.models = modelManager.getBlockStateModelSet();
         session.finishPlan();
-        if (session.viewer != null) {
-            session.nativeMesher = PreviewMeshProbe.nativeMesher(client, session.level, region, light);
-            session.plan = new Plan(candidates, null, null, null);
-        } else {
-            session.plan = new Plan(candidates, PreviewMeshProbe.terrainCompiler(client),
-                    new DetachedSectionRegion(session.level, region, light), new SectionBufferBuilderPack());
-        }
+        session.nativeMesher = PreviewMeshProbe.nativeMesher(client, session.level, region, light);
+        session.plan = new Plan(candidates);
     }
 
     private static boolean refreshLeafSetting(Minecraft client, Active session) {
@@ -283,10 +265,6 @@ final class PreviewSession {
             session.removeLeafMeshes();
             var region = session.snapshotForDisplay;
             var light = session.snapshotLight;
-            if (session.endOpening != null && !session.resident.containsKey(session.anchor)) {
-                PreviewMeshProbe.compileWithSprites(client, session.level, region, light,
-                        compiled -> session.append(session.anchor, compiled));
-            }
             queueNearby(client, region, light);
             return true;
         } catch (RuntimeException failure) {
@@ -299,7 +277,7 @@ final class PreviewSession {
     static boolean nearTextAperture(ClientLevel level, Vec3 position) {
         var current = active;
         if (current == null || current.level != level || !current.hasTerrain()) return false;
-        var center = current.viewer == null ? EndViewTransform.center(current.endOpening)
+        var center = current.viewer == null ? current.endTransform.sourceCenter()
                 : NetherViewTransform.center(current.viewer);
         double margin = current.viewer == null ? 4
                 : Math.max(current.viewer.width(), current.viewer.height()) * 0.5 + 4;
@@ -391,7 +369,7 @@ final class PreviewSession {
             }
 
             @Override public void warm() {
-                if (!closed && current.plan != null) current.buildNext();
+                if (!closed) current.pumpNative();
             }
 
             @Override public void close() {
@@ -653,7 +631,7 @@ final class PreviewSession {
             session.turnView = null;
             if (session.nativeMesher != null)
                 session.predictOpposite(Minecraft.getInstance(), position, camera.projectionMatrix, signed);
-            var bounds = ApertureSectionCull.fromVisibleNetherMask(common, points);
+            var bounds = ApertureSectionCull.fromVisibleMask(common, points);
             if (bounds == null) return;
             var layers = session.select(clip, bounds, localEye, Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
             session.pumpNative();
@@ -739,14 +717,13 @@ final class PreviewSession {
     private static void drawEnd(CameraRenderState camera, com.mojang.blaze3d.pipeline.RenderTarget host, Active session) {
         var opening = session.endOpening;
         Vec3 eye = camera.pos;
-        Vec3 center = EndViewTransform.center(opening);
+        var map = session.endTransform;
+        Vec3 center = map.sourceCenter();
         if (eye.y <= center.y + 0.025 || eye.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE
                 || camera.cullFrustum != null && !camera.cullFrustum.isVisible(session.endBounds)) return;
-        var map = new EndViewTransform(center, session.endArrival);
-        Vec3 destinationEye = map.mapPoint(eye).subtract(new Vec3(
-                session.anchor.x() * 16.0, session.anchor.y() * 16.0, session.anchor.z() * 16.0));
+        Vec3 destinationEye = map.landingEye().subtract(sectionOrigin(session.anchor));
         var source = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
-        var target = map.orientForTarget(source)
+        var target = map.orientForTarget(source, eye)
                 .translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
         var quads = opening.tiles().stream().map(pos -> {
             double x = pos.getX() - eye.x, z = pos.getZ() - eye.z, y = center.y - eye.y;
@@ -757,23 +734,35 @@ final class PreviewSession {
         try {
             var points = quads.stream().flatMap(List::stream).toList();
             var plane = new Vector4f(0, 0, 0, 1);
-            var layers = session.select(target, ApertureSectionCull.fromMask(source, points), destinationEye,
+            var bounds = ApertureSectionCull.fromVisibleMask(source, points);
+            if (bounds == null) return;
+            var layers = session.select(target, bounds, destinationEye,
                     Minecraft.getInstance().options.getEffectiveRenderDistance(), plane);
-            var refreshing = session.firstViewShown ? session.visibleLeafRefresh() : List.<SectionPos>of();
-            if ((layers.isEmpty() && refreshing.isEmpty()) || !session.readyToComposite()) return;
+            session.pumpNative();
+            if (session.geometryChanged) layers = session.refreshResidentLayers();
+            boolean complete = session.readyToComposite();
+            // Do not expose the detached sky through terrain we already know is
+            // present. A cold view waits for exact coverage; an established view
+            // masks only missing sections while their full-detail meshes arrive.
+            if (!session.establishedLive && (!complete || layers.isEmpty())) return;
             session.target(host.width, host.height);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            if (!refreshing.isEmpty()) session.terrainCache.invalidate();
+            if (!complete) session.terrainCache.invalidate();
             session.terrain(Minecraft.getInstance(), encoder, layers, target, plane, destinationEye, source, points);
-            if (!refreshing.isEmpty()) {
-                UnreadySections.draw(encoder, session.target.target(), session.anchor, refreshing, target, plane,
-                        session.terrainCache.rasterWindow());
+            if (!complete) {
+                UnreadySections.draw(encoder, session.target.target(), session.anchor,
+                        session.visibleMissingSections(), target, plane, session.terrainCache.rasterWindow());
                 session.terrainCache.invalidate();
             }
             PortalComposite.drawTiles(encoder, session.target.target(), host, source, quads, 0);
             long submit = PreviewTiming.start();
             encoder.submit();
             PreviewTiming.submit(submit);
+            if (complete) {
+                session.establishedLive = true;
+                session.lastNativeSections = session.selectedNativeSections;
+                session.lastCompleteView = session.view;
+            }
             frames++;
             endFrames++;
             PreviewTiming.draw(start, false);
@@ -781,6 +770,11 @@ final class PreviewSession {
             LoggerFactory.getLogger("client_side_portals").warn("End preview disabled after render error", failure);
             stop();
         }
+    }
+
+    static int remainingEndCoverage() {
+        var session = active;
+        return session == null || session.endOpening == null ? -1 : session.visibleMissingSections().size();
     }
 
     static long endFrameCount() {
@@ -887,8 +881,7 @@ final class PreviewSession {
         return new Vector3f((float) x, (float) y, (float) z);
     }
 
-    private record Plan(List<SectionPos> candidates, SectionCompiler compiler, DetachedSectionRegion region,
-                        SectionBufferBuilderPack buffers) {}
+    private record Plan(List<SectionPos> candidates) {}
 
     private record Selection(Matrix4f clip, ApertureSectionCull.Bounds bounds, int chunkX, int chunkZ, int distance,
                              Vector4f exit, ApertureSectionCull.Planes visiblePlanes,
@@ -937,15 +930,14 @@ final class PreviewSession {
         final PortalOpening destination;
         final EndPortalPatch endOpening;
         final SnapshotRegion.EndArrival endArrival;
+        final EndViewTransform endTransform;
         final SectionPos anchor;
         final boolean overworldView;
         final Vec3 localOpeningCenter;
         final AABB endBounds;
         final LinkedHashMap<SectionPos, Resident> resident = new LinkedHashMap<>();
-        final Set<SectionPos> refreshingLeaves = new java.util.HashSet<>();
         long residentBytes;
         int gpuResidentCount;
-        SectionPos rejectedAtCapacity;
         long geometryRevision;
         long verifiedCoverageRevision = -1;
         Selection verifiedCoverageView;
@@ -965,27 +957,19 @@ final class PreviewSession {
         Set<SectionPos> selectedNativeSections = Set.of();
         Set<SectionPos> lastNativeSections = Set.of();
         Selection view;
-        int ticksWithoutView;
         long lastVisibleNs;
-        int nextCandidate;
-        int scannedWithoutCandidate;
-        boolean lookingAhead;
         Selection scanView;
         Selection turnView;
         Vec3 turnEye;
-        boolean warmExhausted;
         Vec3 scanEye;
         Vec3 lastSelectedEye;
         boolean predictiveMargin;
         SectionPos blockingSection;
-        boolean firstViewShown;
         boolean confirmedReturn;
-        boolean coverageLimited;
         List<PreviewTarget.Layer> visible = List.of();
         Set<Identifier> visibleSprites = Set.of();
         final ArrayList<SectionPos> nextVisibleSections = new ArrayList<>();
         List<SectionPos> publishedVisibleSections = List.of();
-        int warmed;
         boolean geometryChanged;
         final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
         final int biomeBlendRadius = Minecraft.getInstance().options.biomeBlendRadius().get();
@@ -1032,6 +1016,8 @@ final class PreviewSession {
             this.destination = destination;
             this.endOpening = endOpening;
             this.endArrival = endArrival;
+            this.endTransform = endOpening == null ? null
+                    : new EndViewTransform(EndViewTransform.center(endOpening), endArrival);
             this.anchor = SectionPos.of(destination == null ? endArrival.region().destinationAnchor() : destination.corner());
             this.overworldView = destination != null && destination.dimension().equals("minecraft:overworld");
             this.localOpeningCenter = (destination == null ? endArrival.position() : NetherViewTransform.center(destination))
@@ -1069,7 +1055,6 @@ final class PreviewSession {
                 var entry = it.next();
                 if (!snapshotForDisplay.hasLeaves(entry.getKey())) continue;
                 Resident old = entry.getValue();
-                if (endOpening != null) refreshingLeaves.add(entry.getKey());
                 it.remove();
                 residentBytes -= old.bytes;
                 if (!old.layers.isEmpty()) gpuResidentCount--;
@@ -1079,18 +1064,6 @@ final class PreviewSession {
             geometryChanged = true;
             terrainCache.invalidate();
             blockingSection = null;
-            rejectedAtCapacity = null;
-            coverageLimited = false;
-            nextCandidate = 0;
-            scannedWithoutCandidate = 0;
-            lookingAhead = false;
-            warmExhausted = false;
-            warmed = 0;
-        }
-
-        List<SectionPos> visibleLeafRefresh() {
-            if (refreshingLeaves.isEmpty() || view == null) return List.of();
-            return refreshingLeaves.stream().filter(section -> view.includes(anchor, section, false)).toList();
         }
 
         boolean unequal() {
@@ -1121,7 +1094,6 @@ final class PreviewSession {
                             layer.translucent() ? mesh.transparencyState : null, false, layer));
                 }
                 resident.put(section, new Resident(buffers, layers, compiled.sprites(), bytes));
-                refreshingLeaves.remove(section);
                 residentBytes += bytes;
                 if (!layers.isEmpty()) gpuResidentCount++;
                 geometryRevision++;
@@ -1143,13 +1115,12 @@ final class PreviewSession {
             boolean nearby = openingDistanceSq < 12 * 12;
             boolean displaced = lastSelectedEye != null && lastSelectedEye.distanceToSqr(eye) > 0.005 * 0.005;
             if (nearby && displaced) lastNearbyMotionNs = now;
-            boolean movingNearby = nearby && (viewer == null ? displaced : now - lastNearbyMotionNs < MOTION_MARGIN_HOLD_NS);
+            boolean movingNearby = nearby && now - lastNearbyMotionNs < MOTION_MARGIN_HOLD_NS;
             lastSelectedEye = eye;
             boolean previousMargin = predictiveMargin;
             predictiveMargin = movingNearby;
             boolean changed = view == null || !view.sameView(clip, bounds, x, z, dist, exit)
                     || previousMargin != movingNearby;
-            ticksWithoutView = 0;
             lastVisibleNs = System.nanoTime();
             if (!changed && !geometryChanged) return visible;
             if (changed) {
@@ -1160,20 +1131,16 @@ final class PreviewSession {
                         ApertureSectionCull.compile(clip, bounds.expand(warmMargin)));
                 // Per-frame exact culling does not restart the background cursor. Rescan
                 // on a material movement/turn, not on ordinary bobbing every frame.
-                if (scanView == null || scanEye.distanceToSqr(eye) > (viewer == null
-                        ? LEGACY_REPRIORITIZE_SQ : STREAM_REPRIORITIZE_SQ)
+                if (scanView == null || scanEye.distanceToSqr(eye) > STREAM_REPRIORITIZE_SQ
                         || scanView.chunkX != x || scanView.chunkZ != z || scanView.distance != dist
                         || !scanView.exit.equals(exit) || previousMargin != movingNearby
-                        || (viewer != null || overworldView) && turned(scanView.clip, clip, 0.04f)
+                        || turned(scanView.clip, clip, 0.04f)
                         || Math.abs(scanView.bounds.left() - bounds.left()) > 0.08f
                         || Math.abs(scanView.bounds.right() - bounds.right()) > 0.08f
                         || Math.abs(scanView.bounds.bottom() - bounds.bottom()) > 0.08f
                         || Math.abs(scanView.bounds.top() - bounds.top()) > 0.08f) {
                     scanView = view;
                     scanEye = eye;
-                    lookingAhead = false;
-                    scannedWithoutCandidate = 0;
-                    coverageLimited = false;
                     rejectedNative.clear();
                     rejectedExact.clear();
                 }
@@ -1196,18 +1163,18 @@ final class PreviewSession {
                 return visible;
             }
             var selected = new ArrayList<PreviewTarget.Layer>();
-            var selectedSections = viewer != null ? new LinkedHashSet<SectionPos>() : null;
+            var selectedSections = new LinkedHashSet<SectionPos>();
             var sprites = new LinkedHashSet<Identifier>();
             for (var section : nextVisibleSections) {
                 var mesh = resident.get(section);
                 selected.addAll(mesh.layers);
-                if (selectedSections != null && !mesh.layers.isEmpty()) selectedSections.add(section);
+                if (!mesh.layers.isEmpty()) selectedSections.add(section);
                 sprites.addAll(mesh.sprites);
             }
             publishedVisibleSections = List.copyOf(nextVisibleSections);
             visibleSprites = Set.copyOf(sprites);
             visible = List.copyOf(selected);
-            if (selectedSections != null) selectedNativeSections = Set.copyOf(selectedSections);
+            selectedNativeSections = Set.copyOf(selectedSections);
             geometryChanged = false;
             return visible;
         }
@@ -1239,7 +1206,6 @@ final class PreviewSession {
                 turnView = predictFacingOpening(client, sourceEye, projection, fromCenter);
             }
             turnEye = sourceEye;
-            warmExhausted = false;
         }
 
         void predictOpposite(Minecraft client, Vec3 eye, org.joml.Matrix4fc projection, double signed) {
@@ -1340,43 +1306,7 @@ final class PreviewSession {
         }
 
         boolean readyToComposite() {
-            if (viewer != null) return hasCompleteNativeAperture();
-            if (firstViewShown || plan == null) return true;
-            if (coverageLimited) {
-                firstViewShown = true;
-                return true;
-            }
-            // A missing saved cell can otherwise look like a transient hole in the
-            // world. Show vanilla film until the first view has a coherent mesh.
-            // Cells that were never captured are not candidates and never block.
-            if (blockingSection != null && !resident.containsKey(blockingSection)
-                    && view.includes(anchor, blockingSection, false)) {
-                pendingCoverageFrames++;
-                return false;
-            }
-            // Extreme grazing views can cover hundreds of saved sections even
-            // at modest render distance. Wait for the nearest coherent group, not
-            // for an entire remote frustum that may exceed the resident budget.
-            SectionPos missing = null;
-            int considered = 0;
-            int firstMissing = 0;
-            for (SectionPos section : plan.candidates) {
-                if (!view.includes(anchor, section, false)) continue;
-                if (++considered > FULL_FIRST_VIEW_SECTIONS) break;
-                if (missing == null && !resident.containsKey(section)) {
-                    missing = section;
-                    firstMissing = considered;
-                }
-            }
-            boolean denseFirstView = considered > FULL_FIRST_VIEW_SECTIONS;
-            if (missing != null && (!denseFirstView || firstMissing <= DENSE_FIRST_VIEW_CORE)) {
-                blockingSection = missing;
-                pendingCoverageFrames++;
-                return false;
-            }
-            blockingSection = null;
-            firstViewShown = true;
-            return true;
+            return hasCompleteNativeAperture();
         }
 
         // Preparation runs off the render thread. Submit visible sections first,
@@ -1465,7 +1395,7 @@ final class PreviewSession {
             if (bytes == 0) return true;
             var priority = turnView == null ? view : turnView;
             boolean visibleNow = priority != null && priority.includes(anchor, section, false);
-            while (gpuResidentCount >= MAX_NATIVE_NETHER_SECTIONS || residentBytes + bytes > MAX_NATIVE_NETHER_BYTES) {
+            while (gpuResidentCount >= MAX_NATIVE_SECTIONS || residentBytes + bytes > MAX_NATIVE_BYTES) {
                 SectionPos victim = null;
                 for (var entry : resident.entrySet()) {
                     SectionPos available = entry.getKey();
@@ -1489,130 +1419,8 @@ final class PreviewSession {
             return true;
         }
 
-        void buildNext() {
-            if (nativeMesher != null) {
-                pumpNative();
-                return;
-            }
-            Plan work = plan;
-            Selection selection = view;
-            if (work == null) return;
-            if (selection == null) {
-                // A nearby opening can be prepared outside the player's view. Never
-                // draw it there, but budget a few of the nearest captured sections.
-                int warmLimit = turnView == null ? 12 : MAX_WARM_SECTIONS;
-                if (warmExhausted || warmed >= warmLimit || residentBytes >= MAX_RESIDENT_BYTES) return;
-                long deadline = System.nanoTime() + BUILD_BUDGET_NS;
-                int built = 0;
-                for (SectionPos section : work.candidates) {
-                    boolean near = Math.abs(section.x() - anchor.x()) <= 1 && Math.abs(section.y() - anchor.y()) <= 1
-                            && Math.abs(section.z() - anchor.z()) <= 1;
-                    if (resident.containsKey(section)
-                            || !(turnView == null ? near : turnView.includes(anchor, section, true))) continue;
-                    buildSection(work, section);
-                    if (++warmed >= warmLimit || ++built >= MAX_BUILD_BATCH
-                            || residentBytes >= MAX_RESIDENT_BYTES || System.nanoTime() >= deadline) return;
-                }
-                warmExhausted = true;
-                return;
-            }
-            if (++ticksWithoutView > PLAN_TICKS_WITHOUT_VIEW) return;
-            long deadline = System.nanoTime() + BUILD_BUDGET_NS;
-            for (int built = 0; built < MAX_BUILD_BATCH && (built == 0 || System.nanoTime() < deadline); built++) {
-                SectionPos candidate = nextRelevant(work, selection);
-                if (candidate == null) return;
-                int residentSlots = overworldView ? gpuResidentCount : resident.size();
-                boolean atCapacity = residentSlots >= MAX_RESIDENT_SECTIONS || residentBytes >= MAX_RESIDENT_BYTES;
-                if (atCapacity) {
-                    SectionPos evict = null;
-                    for (SectionPos section : resident.keySet()) {
-                        if (section.equals(anchor) || overworldView && resident.get(section).layers.isEmpty()) continue;
-                        if (!selection.includes(anchor, section, true)) {
-                            evict = section;
-                            break;
-                        }
-                        // A newly exposed section can reclaim the safety margin.
-                        if (!lookingAhead && evict == null && !selection.includes(anchor, section, false))
-                            evict = section;
-                    }
-                    if (evict == null) {
-                        // A native mesh with no layers is still a valid coverage
-                        // proof and needs no GPU slot. Probe an unknown candidate once.
-                        if (overworldView && !candidate.equals(rejectedAtCapacity)) {
-                            if (buildSection(work, candidate, true)) continue;
-                            rejectedAtCapacity = candidate;
-                        }
-                        // Arbitrarily wide views cannot fit the fixed mesh budget.
-                        // Never keep the whole opening masked waiting for that case.
-                        if (!lookingAhead && selection.includes(anchor, candidate, false)) coverageLimited = true;
-                        return;
-                    }
-                    Resident old = resident.remove(evict);
-                    residentBytes -= old.bytes;
-                    if (!old.layers.isEmpty()) gpuResidentCount--;
-                    rejectedAtCapacity = null;
-                    geometryRevision++;
-                    geometryChanged = true;
-                    RenderSystem.queueFencedTask(old::close);
-                }
-                buildSection(work, candidate);
-            }
-        }
-
-        private SectionPos nextRelevant(Plan work, Selection selection) {
-            // Finish the first coverage check before speculative uploads.
-            if ((overworldView || !firstViewShown) && blockingSection != null && !resident.containsKey(blockingSection)
-                    && selection.includes(anchor, blockingSection, false)) {
-                lookingAhead = false;
-                return blockingSection;
-            }
-            int total = work.candidates.size();
-            for (int n = 0; n < 4096; n++) {
-                if (scannedWithoutCandidate >= total) {
-                    if (lookingAhead) return null;
-                    lookingAhead = true;
-                    scannedWithoutCandidate = 0;
-                    nextCandidate = 0;
-                }
-                if (nextCandidate >= total) nextCandidate = 0;
-                SectionPos section = work.candidates.get(nextCandidate++);
-                scannedWithoutCandidate++;
-                candidateChecks++;
-                if (!resident.containsKey(section) && selection.includes(anchor, section, lookingAhead)) {
-                    return section;
-                }
-            }
-            return null;
-        }
-
-        private void buildSection(Plan work, SectionPos section) {
-            buildSection(work, section, false);
-        }
-
-        private boolean buildSection(Plan work, SectionPos section, boolean emptyOnly) {
-            long start = PreviewTiming.start();
-            var compiled = PreviewAnimatedSprites.capture(models, work.region, section,
-                    () -> work.compiler.compile(section, work.region, VertexSorting.DISTANCE_TO_ORIGIN, work.buffers));
-            try {
-                if (emptyOnly) {
-                    for (var layer : ChunkSectionLayer.values()) {
-                        if (compiled.mesh().renderedLayers.get(layer) != null
-                                && (!layer.translucent() || compiled.mesh().transparencyState != null)) return false;
-                    }
-                }
-                append(section, compiled);
-                return true;
-            } finally {
-                compiled.mesh().release();
-                work.buffers.clearAll();
-                PreviewTiming.section(start);
-            }
-        }
-
         void finishPlan() {
-            Plan old = plan;
             plan = null;
-            if (old != null && old.buffers != null) old.buffers.close();
             // Completed results carry a privately leased CPU buffer, even if a
             // portal vanished while work was in progress.
             pendingNative.values().forEach(future -> future.thenAccept(PreviewMeshProbe.NativeMesh::close));

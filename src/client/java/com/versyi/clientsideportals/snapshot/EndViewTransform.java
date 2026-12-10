@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 /** Looks down through a horizontal portal toward the direction learned at its actual arrival. */
@@ -23,14 +24,23 @@ final class EndViewTransform {
         this.rotation = new Matrix3f(right, new Vector3f(forward).negate(), up.negate());
     }
 
-    Vec3 mapPoint(Vec3 point) {
-        Vec3 delta = point.subtract(from);
-        var mapped = rotation.transform(new Vector3f((float) delta.x, (float) delta.y, (float) delta.z));
-        return to.add(mapped.x, mapped.y, mapped.z);
+    Vec3 sourceCenter() {
+        return from;
     }
 
-    Matrix4f orientForTarget(Matrix4f sourceView) {
-        return new Matrix4f(sourceView).mul(new Matrix4f().set(new Matrix3f(rotation).transpose()));
+    Vec3 landingEye() {
+        return to;
+    }
+
+    Matrix4f orientForTarget(Matrix4f sourceView, Vec3 hostEye) {
+        // Make the ray through the middle of the opening look along the recorded
+        // arrival direction. A lateral peek shouldn't add a downward tilt to
+        // the recorded view or drag the destination camera through the platform.
+        Vec3 throughOpening = from.subtract(hostEye).normalize();
+        var toDown = new Quaternionf().rotationTo((float) throughOpening.x, (float) throughOpening.y,
+                (float) throughOpening.z, 0f, -1f, 0f);
+        var sourceToArrival = new Matrix3f(rotation).rotate(toDown);
+        return new Matrix4f(sourceView).mul(new Matrix4f().set(sourceToArrival.transpose()));
     }
 
     static Vec3 center(EndPortalPatch opening) {

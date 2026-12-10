@@ -21,11 +21,15 @@ final class ApertureSectionCull {
     }
 
     /**
-     * Bounds for the Nether aperture actually rasterized by the reversed-depth
+     * Bounds for an aperture actually rasterized by the reversed-depth
      * host view. Null means the given finite faces are all clipped; an explicit
      * empty list still means the caller requested an unrestricted view.
      */
     static Bounds fromVisibleNetherMask(Matrix4fc view, List<? extends Vector3fc> corners) {
+        return fromVisibleMask(view, corners);
+    }
+
+    static Bounds fromVisibleMask(Matrix4fc view, List<? extends Vector3fc> corners) {
         return maskBounds(view, corners, true);
     }
 

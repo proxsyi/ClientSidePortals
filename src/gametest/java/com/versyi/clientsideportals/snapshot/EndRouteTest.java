@@ -16,6 +16,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -30,15 +33,28 @@ public final class EndRouteTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
+        int oldDistance = context.computeOnClient(client -> client.options.renderDistance().get());
+        context.runOnClient(client -> client.options.renderDistance().set(8));
         try (var game = context.worldBuilder().create()) {
-            game.getConnection().waitForChunksRender();
+            // Require a playable local scene rather than every Sodium section
+            // in the advertised eight-chunk startup radius.
+            context.waitFor(client -> client.level != null && client.player != null
+                    && client.gui.screen() == null && client.level.hasChunk(0, 0), 240);
             var server = game.getServer();
             context.runOnClient(client -> IrisRouteFixture.verify());
             var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
                     .resolve("client-side-portals").resolve("end-routes"));
             server.runCommand("fill 2 79 2 8 79 8 minecraft:stone");
+            server.runCommand("forceload add -80 -16 79 111");
+            context.waitFor(client -> client.level != null && client.level.hasChunk(-4, 5)
+                    && client.level.hasChunk(3, 5), 240);
+            // A broad return needs a continuous floor and distant terrain, not just
+            // a changed center pixel. Cover more than a small foreground cluster.
+            server.runCommand("fill -64 74 0 63 74 95 minecraft:stone");
+            server.runCommand("fill -52 75 54 55 96 54 minecraft:lime_concrete");
+            server.runCommand("fill -48 75 86 51 105 86 minecraft:red_concrete");
             server.runCommand("tp @a 7.5 80 7.5");
-            server.runCommand("spawnpoint @a 7 80 7");
+            server.runCommand("spawnpoint @a 7 80 7 0 0");
             server.runCommand("fill 13 80 8 19 84 12 minecraft:stone hollow");
             server.runCommand("setblock 15 81 10 minecraft:glowstone");
             server.runCommand("fillbiome 12 80 8 19 87 12 minecraft:swamp");
@@ -47,10 +63,15 @@ public final class EndRouteTest implements FabricClientGameTest {
                     .is(Blocks.END_PORTAL), 300);
             long initialCaptures = EndSnapshotCapture.completedCount();
             var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(4, 80, 4)).orElseThrow());
-            server.runCommand("tp @a 4.5 80 4.5");
+            server.runCommand("tp @a 4.5 80 4.5 0 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
             context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
             var endRoute = assertRoute(dir, entrance, "minecraft:the_end", 9);
+            assertArrivalAim(entrance, endRoute);
+            // A real downward arrival must remain downward; correcting the
+            // source-side peek is not license to substitute a horizon camera.
+            assertArrivalAim(entrance, new SnapshotRegion.EndArrival(
+                    endRoute.region(), endRoute.position(), endRoute.yaw(), 64.5f));
             context.runOnClient(client -> {
                 var eye = endRoute.position().add(0, client.player.getEyeHeight(), 0);
                 var liveAtmosphere = SnapshotAtmosphere.capture(client.level, eye);
@@ -93,6 +114,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
             context.waitFor(client -> EndSnapshotCapture.completedCount() > previous, 400);
             var returnRoute = assertRoute(dir, exit, "minecraft:overworld", 8);
+            assertArrivalAim(exit, returnRoute);
             if (returnRoute.position().distanceToSqr(7.5, 80.0, 7.5) > 16) {
                 throw new AssertionError("End return did not record the new player spawn: " + returnRoute.position());
             }
@@ -152,9 +174,30 @@ public final class EndRouteTest implements FabricClientGameTest {
             int[] returnVanilla = sampleCenter(context);
             PortalShowcaseCapture.still(context, "end-return-stock-original");
             long returningFrames = context.computeOnClient(client -> PreviewSession.endFrameCount());
-            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            // Make the old End-only path fail deterministically: finishing
+            // uploads cannot bypass the shared exact-view coverage barrier.
+            try {
+                context.runOnClient(client -> {
+                    System.setProperty("clientSidePortals.testHoldPortalCoverage", "true");
+                    AutomaticPreviews.enable(true);
+                });
+                context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
+                        && PreviewSession.meshedSectionCount() >= 16, 420);
+                context.waitTicks(24);
+                if (context.computeOnClient(client -> PreviewSession.endFrameCount()) != returningFrames)
+                    throw new AssertionError("Cold End return exposed terrain before the coverage barrier");
+            } finally {
+                context.runOnClient(client -> System.clearProperty("clientSidePortals.testHoldPortalCoverage"));
+            }
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
-                    && PreviewSession.endFrameCount() > returningFrames + 3, 200);
+                    && PreviewSession.endFrameCount() > returningFrames, 460);
+            int missingOnReveal = context.computeOnClient(client -> PreviewSession.remainingEndCoverage());
+            int residentOnReveal = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "End return first visible view: {} resident sections, {} visible captured sections missing",
+                    residentOnReveal, missingOnReveal);
+            if (missingOnReveal != 0) throw new AssertionError("End return displayed incomplete captured terrain: "
+                    + missingOnReveal + " missing sections");
             int[] returnPixels = sampleCenter(context);
             int returnChanged = 0;
             for (int i = 0; i < returnPixels.length; i++) if (returnPixels[i] != returnVanilla[i]) returnChanged++;
@@ -164,6 +207,38 @@ public final class EndRouteTest implements FabricClientGameTest {
                     "Automatic End return preview changed {} of {} pixel samples without altering the cached route",
                     returnChanged, returnPixels.length);
             PortalShowcaseCapture.still(context, "end-return-preview");
+
+            // A close oblique view must keep drawing the confirmed route and
+            // converge to complete captured terrain, without recapturing.
+            long previousPoseFrames = context.computeOnClient(client -> PreviewSession.endFrameCount());
+            server.runCommand("execute in minecraft:the_end run tp @a 102.5 92 0.5 -27 52");
+            context.waitFor(client -> client.player != null && client.player.getZ() < 0.6
+                    && Math.abs(client.player.getXRot() - 52) < 0.5, 100);
+            context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
+                    && PreviewSession.endFrameCount() > previousPoseFrames
+                    && PreviewSession.remainingEndCoverage() == 0, 460);
+            if (EndSnapshotCapture.completedCount() != routeCount)
+                throw new AssertionError("Viewing an End portal altered its observed landing");
+            PortalShowcaseCapture.still(context, "end-return-oblique-complete");
+        } finally {
+            context.runOnClient(client -> client.options.renderDistance().set(oldDistance));
+        }
+    }
+
+    private static void assertArrivalAim(EndPortalPatch portal, SnapshotRegion.EndArrival arrival) {
+        var center = EndViewTransform.center(portal);
+        var mapping = new EndViewTransform(center, arrival);
+        var arrivalLook = Vec3.directionFromRotation(arrival.pitch(), arrival.yaw());
+        var eye = arrival.position().add(0, 1.62, 0);
+        if (mapping.landingEye().distanceToSqr(eye) > 1.0e-12)
+            throw new AssertionError("Preview substituted a synthetic landing location");
+        var forward = new Vector3f((float) arrivalLook.x, (float) arrivalLook.y, (float) arrivalLook.z);
+        for (var host : List.of(center.add(0, 3, 0), center.add(2.2, 1.6, -0.8), center.add(-2, 0.4, 1))) {
+            var through = center.subtract(host).normalize();
+            var expected = new Vector3f((float) through.x, (float) through.y, (float) through.z);
+            var actual = mapping.orientForTarget(new Matrix4f(), host).transformDirection(new Vector3f(forward));
+            if (actual.distance(expected) > 1.0e-4f)
+                throw new AssertionError("The aperture center no longer aims along the observed landing: " + actual);
         }
     }
 
