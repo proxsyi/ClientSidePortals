@@ -87,6 +87,11 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 long approachTime = System.nanoTime() + 650_000_000L;
                 context.waitFor(c -> System.nanoTime() >= approachTime, 160);
             }
+            if (RESIDENCY) {
+                // Match the loaded column count seen in the player's eight-chunk configuration.
+                // This wait is outside the portal, before staging or crossing; it never pads look-back.
+                context.waitFor(c -> c.player != null && loadedFixtureColumns(c) >= 260, 200);
+            }
             long entered = context.computeOnClient(client -> NetherSnapshots.usedEntrySnapshots());
             server.runCommand("tp @a 39.5 81 4.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
@@ -293,8 +298,12 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)
             throw new AssertionError("Offscreen return preview submitted a draw");
         long fallbacks = context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames());
-        context.runOnClient(c -> c.player.setYRot(180));
-        context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
+        if (RESIDENCY) {
+            turnOnFirstRenderedFrame(context, framesAway);
+        } else {
+            context.runOnClient(c -> c.player.setYRot(180));
+            context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
+        }
         if (context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames()) != fallbacks)
             throw new AssertionError("A visible turn-back frame exposed the vanilla portal before exact terrain");
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test")
@@ -313,7 +322,16 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         if (context.computeOnClient(c -> PreviewSession.frameCount()) != draws
                 || context.computeOnClient(c -> PreviewSession.confirmedInstance(c.level, NETHER_OPENING)) != scene)
             throw new AssertionError("Looking away drew or discarded the resident portal snapshot");
-        var witness = new TurnWitness(draws);
+        turnOnFirstRenderedFrame(context, draws);
+        server.runCommand(NETHER + "tp @a 4.5 49 38.5 0 0");
+        context.waitFor(c -> c.player != null && c.player.getZ() > 37
+                && PreviewSession.confirmedInstance(c.level, NETHER_OPENING) == null, 40);
+        LoggerFactory.getLogger("client_side_portals_test")
+                .info("Contact snapshot persisted offscreen, drew on first return frame, and released beyond range");
+    }
+
+    private static void turnOnFirstRenderedFrame(ClientGameTestContext context, long before) {
+        var witness = new TurnWitness(before);
         try {
             context.runOnClient(c -> {
                 TURN.set(witness);
@@ -325,11 +343,15 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         } finally {
             TURN.set(null);
         }
-        server.runCommand(NETHER + "tp @a 4.5 49 38.5 0 0");
-        context.waitFor(c -> c.player != null && c.player.getZ() > 37
-                && PreviewSession.confirmedInstance(c.level, NETHER_OPENING) == null, 40);
-        LoggerFactory.getLogger("client_side_portals_test")
-                .info("Contact snapshot persisted offscreen, drew on first return frame, and released beyond range");
+    }
+
+    private static int loadedFixtureColumns(net.minecraft.client.Minecraft client) {
+        var center = client.player.chunkPosition();
+        int loaded = 0;
+        for (int x = center.x() - 8; x <= center.x() + 8; x++)
+            for (int z = center.z() - 8; z <= center.z() + 8; z++)
+                if (client.level.hasChunk(x, z)) loaded++;
+        return loaded;
     }
 
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,
