@@ -70,6 +70,7 @@ final class PreviewSession {
     private static long worldFrames;
     private static long endFrames;
     private static long landingFrames;
+    private static long arrivalWeatherPasses;
     private static long dropDraws;
     private static long reusedTerrainFrames;
     private static long reusedSelectionPayloads;
@@ -441,7 +442,8 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
-            var clock = current.observeOverworld(client, eye, System.nanoTime());
+            long now = System.nanoTime();
+            var clock = current.observeOverworld(client, eye, now);
             current.target.setLighting(clock == null ? current.lighting : clock.lighting());
             var drawAtmosphere = current.terrainAtmosphere(client, eye, clock);
             current.target.drawUploaded(client, encoder, layers, clip, plane, eye, null, drawAtmosphere);
@@ -450,6 +452,10 @@ final class PreviewSession {
                     eye, clip, plane, current.snapshotLight,
                     current.snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     drawAtmosphere);
+            // Use the same destination sample and animation clock as the aperture.
+            // The arrival projection has no exit/aperture clip, but still uses scene depth.
+            if (current.drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, null, now) > 0
+                    && !validate) arrivalWeatherPasses++;
             if (!validate) UnreadySections.draw(encoder, current.target.target(), current.anchor,
                     current.visibleMissingSections(), clip, plane, null);
             encoder.submit();
@@ -462,6 +468,7 @@ final class PreviewSession {
     }
 
     static long landingFrameCount() { return landingFrames; }
+    static long arrivalWeatherPassCount() { return arrivalWeatherPasses; }
     static long dropDrawCount() { return dropDraws; }
     static long reusedTerrainFrameCount() { return reusedTerrainFrames; }
     static long reusedSelectionPayloadCount() { return reusedSelectionPayloads; }
@@ -1673,6 +1680,18 @@ final class PreviewSession {
             return netherFog.at(localEye.add(sectionOrigin(anchor)), client.options.getEffectiveRenderDistance());
         }
 
+        boolean showsWeather() {
+            return snapshotForDisplay != null && snapshotForDisplay.weather().wet() && SnapshotWeather.enabled();
+        }
+
+        int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                        SnapshotAtmosphere atmosphere, Vec3 eye, Matrix4f clip, Vector4f plane,
+                        PortalRasterWindow window, long now) {
+            if (!showsWeather()) return 0;
+            return PortalWeather.draw(client, encoder, target, snapshotForDisplay.weather(), atmosphere,
+                    sectionOrigin(anchor), eye, clip, plane, window, now);
+        }
+
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask) {
@@ -1691,7 +1710,7 @@ final class PreviewSession {
             // Snapshot coverage controls when terrain is shown, never the destination fog.
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
-            boolean showWeather = snapshotForDisplay != null && snapshotForDisplay.weather().wet() && SnapshotWeather.enabled();
+            boolean showWeather = showsWeather();
             if (!movingProjectile && !lastTargetHadProjectile && showWeather == lastTargetHadWeather
                     && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
@@ -1742,8 +1761,7 @@ final class PreviewSession {
             lastTargetHadProjectile = movingProjectile;
             lastTargetHadWeather = showWeather;
             if (showWeather)
-                PortalWeather.draw(client, encoder, target, snapshotForDisplay.weather(), drawAtmosphere,
-                        sectionOrigin(anchor), eye, clip, plane, window, now);
+                drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, window, now);
             PreviewTiming.decor(decorations);
             terrainCache.capture(clip, plane, layers, window, now);
         }

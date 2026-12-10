@@ -1,6 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.versyi.clientsideportals.transition.PortalTransitions;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
@@ -137,6 +138,30 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
                 && PreviewSession.activeTarget() != null && PortalWeather.renderedPasses() > before, 240);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Real Nether return aperture drew captured Overworld precipitation with the default setting");
+        // Expire the actual portal cooldown while keeping the wet route visible and prepared.
+        context.waitTicks(320);
+        server.runCommand(NETHER + "tp @a 4.5 49 5.075 180 0");
+        context.waitFor(client -> client.player != null && client.player.getZ() > 5.03
+                && client.player.getZ() < 5.1, 30);
+        long arrivalWeather = context.computeOnClient(client -> PreviewSession.arrivalWeatherPassCount());
+        long heldFrames = context.computeOnClient(client -> PortalTransitions.instantPreviewFrameCount());
+        long blends = context.computeOnClient(client -> PortalTransitions.instantPreviewBlendCount());
+        String hold = "clientSidePortals.testHoldCreativeArrivalScene";
+        System.setProperty(hold, "true");
+        try {
+            context.getInput().holdKeyFor(options -> options.keyUp, 6);
+            context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
+                    && client.gui.screen() == null
+                    && PortalTransitions.instantPreviewFrameCount() > heldFrames
+                    && PreviewSession.arrivalWeatherPassCount() >= arrivalWeather + 2, 120);
+            if (context.computeOnClient(client -> PortalTransitions.instantPreviewBlendCount()) != blends)
+                throw new AssertionError("Precipitation first appeared after the held snapshot had started fading");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Wet Overworld snapshot drew precipitation before the live terrain was revealed");
+        } finally {
+            System.clearProperty(hold);
+        }
+        context.waitFor(client -> PortalTransitions.instantPreviewBlendCount() > blends, 120);
     }
 
     private static SnapshotWeather capture(Minecraft client) {
