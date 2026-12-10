@@ -26,6 +26,16 @@ final class IrisRouteFixture {
     static void verify() {
         String expected = System.getProperty("clientSidePortals.expectedIrisPack");
         if (expected == null) return;
+        if (net.minecraft.client.Minecraft.getInstance().options
+                .getSoundSourceVolume(net.minecraft.sounds.SoundSource.MASTER) != 0)
+            throw new AssertionError("Pinned Iris fixture must be muted");
+        var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
+        if (!loader.isDevelopmentEnvironment() || !version(loader, "iris").equals("1.11.7+mc26.3")
+                || !version(loader, "sodium").equals("0.9.2+mc26.3"))
+            throw new AssertionError("Pinned Iris fixture requires the verified development ABI");
+        if (Boolean.getBoolean("clientSidePortals.testNativeArrivalSky")
+                || Boolean.getBoolean("clientSidePortals.testNativeArrivalWeatherTime"))
+            throw new AssertionError("Independent stock sky/weather options must remain off for the Iris smoke");
         try {
             var api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
             var instance = api.getMethod("getInstance").invoke(null);
@@ -41,5 +51,9 @@ final class IrisRouteFixture {
         } catch (ReflectiveOperationException | LinkageError failure) {
             throw new AssertionError("Pinned Iris API did not expose active pack", failure);
         }
+    }
+
+    private static String version(net.fabricmc.loader.api.FabricLoader loader, String mod) {
+        return loader.getModContainer(mod).map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("");
     }
 }
