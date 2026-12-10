@@ -73,6 +73,7 @@ public final class NetherSnapshots {
 
     // Invoked after packet dispatch reaches the client thread, before the old level is detached.
     public static void beforeRespawn(Minecraft minecraft, ClientLevel next) {
+        if (pending != null) AutomaticPreviews.discardReturn(pending.prepared);
         pending = null;
         var previousApproach = approach;
         approach = null;
@@ -89,7 +90,7 @@ public final class NetherSnapshots {
             if (bakedLight != null && Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 bakedLight.verifyNear(old, origin.get().corner());
             pending = new Pending(scope, next, origin.get(), snapshot,
-                    AutomaticPreviews.prepareReturn(origin.get(), snapshot, bakedLight,
+                    AutomaticPreviews.prepareReturn(minecraft, next, player.getYRot(), origin.get(), snapshot, bakedLight,
                             bakedLight == null ? copySkySources(old, snapshot.columns()) : java.util.Map.of(),
                             bakedLight == null ? CrossingLight.copyBlock(old, snapshot.columns()) : null,
                             previousApproach != null && previousApproach.level() == old
@@ -224,6 +225,7 @@ public final class NetherSnapshots {
         LocalPlayer player = minecraft.player;
         if (!current.scope.equals(PortalCacheScope.current(minecraft)) || minecraft.level != current.next ||
                 player == null || current.remaining-- <= 0) {
+            AutomaticPreviews.discardReturn(current.prepared);
             pending = null;
             return;
         }

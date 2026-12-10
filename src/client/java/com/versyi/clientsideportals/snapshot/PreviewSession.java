@@ -128,16 +128,17 @@ final class PreviewSession {
 
     static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
                                   SnapshotRegion region, SnapshotBlockLight light) {
-        startNativeNether(client, level, viewer, region, light, false);
+        startNativeNether(client, level, viewer, region, light, false, null);
     }
 
     static void startConfirmedReturn(Minecraft client, ClientLevel level, PortalOpening viewer,
-                                     SnapshotRegion region, SnapshotBlockLight light) {
-        startNativeNether(client, level, viewer, region, light, true);
+                                     SnapshotRegion region, SnapshotBlockLight light, AutomaticPreviews.EarlyMeshes early) {
+        startNativeNether(client, level, viewer, region, light, true, early);
     }
 
     private static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
-                                          SnapshotRegion region, SnapshotBlockLight light, boolean confirmedReturn) {
+                                          SnapshotRegion region, SnapshotBlockLight light, boolean confirmedReturn,
+                                          AutomaticPreviews.EarlyMeshes early) {
         Active previous = active;
         boolean established = previous != null && previous.level == level && viewer.equals(previous.viewer)
                 && region.destination().equals(previous.destination) && previous.establishedLive;
@@ -148,6 +149,7 @@ final class PreviewSession {
         try {
             active = next;
             queueNearby(client, region, light);
+            if (early != null) next.pendingNative.putAll(early.take(client));
             if (confirmedReturn && client.player != null && client.gameRenderer.mainCamera() != null) {
                 var camera = client.gameRenderer.mainCamera();
                 var projection = camera.getViewRotationProjectionMatrix(new Matrix4f())
@@ -646,9 +648,9 @@ final class PreviewSession {
                     firstVisibleFallbackFrames++;
                     if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                         LoggerFactory.getLogger("client_side_portals").info(
-                                "Turn-back fallback at {}, target {}; resident={}, layers={}, missing={}",
-                                position, local.dimension(), session.resident.size(), layers.size(),
-                                session.visibleMissingSections().size());
+                                "Turn-back fallback at {}, target {}; anchor={}, resident={}, layers={}, missing={}, queued={}",
+                                position, local.dimension(), session.anchor, session.resident.size(), layers.size(),
+                                session.visibleMissingSections(), session.pendingNative.keySet());
                 }
                 return;
             }

@@ -4,6 +4,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -17,6 +19,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
@@ -48,7 +53,10 @@ final class AutomaticPreviews {
                 return thread;
             }, (job, executor) -> {
                         var discarded = executor.getQueue().poll();
-                        if (discarded instanceof CapturePreparation preparation) preparation.result.cancel(false);
+                        if (discarded instanceof CapturePreparation preparation) {
+                            preparation.early.discard();
+                            preparation.result.cancel(false);
+                        }
                         if (!executor.isShutdown()) executor.execute(job);
                     });
     private static final DistantPortalWarmup DISTANT_WARMUP = new DistantPortalWarmup();
@@ -141,78 +149,174 @@ final class AutomaticPreviews {
         }));
     }
 
-    record PreparedReturn(SnapshotRegion region, SnapshotBlockLight light) {}
+    record PreparedReturn(SnapshotRegion region, SnapshotBlockLight light, EarlyMeshes early) {}
+
+    // Own these CPU buffer leases until handed to the confirmed render session or discarded.
+    static final class EarlyMeshes {
+        private final Map<SectionPos, CompletableFuture<PreviewMeshProbe.NativeMesh>> jobs = new LinkedHashMap<>();
+        private SnapshotRegion exact;
+        private SnapshotBlockLight guard;
+        private Object models;
+        private int blend;
+        private boolean leaves;
+        private boolean ao;
+
+        static EarlyMeshes stage(Minecraft client, ClientLevel arrived, float yaw, PortalOpening source,
+                                 NetherSnapshots.Capture data, NetherSnapshots.PreparedLight earlier) throws IOException {
+            var result = new EarlyMeshes();
+            if (earlier == null || !NetherSnapshots.sameLightInputs(earlier.capture(), data, source, true)) return result;
+            result.exact = SnapshotRegion.fromCapture(source, data);
+            result.guard = earlier.light();
+            result.models = client.getModelManager().getBlockStateModelSet();
+            result.blend = client.options.biomeBlendRadius().get();
+            result.leaves = client.options.cutoutLeaves().get();
+            result.ao = client.options.ambientOcclusion().get();
+            var compiler = PreviewMeshProbe.nativeMesher(client, arrived, result.exact, result.guard);
+            var anchor = SectionPos.of(source.corner());
+            var forward = Vec3.directionFromRotation(0, yaw);
+            boolean normalZ = source.axis() == Direction.Axis.X;
+            double normal = normalZ ? forward.z : forward.x;
+            var queue = result.exact.sectionsNear(anchor, SnapshotRegion.MAX_SECTIONS).stream()
+                    .filter(section -> Math.abs(section.x() - anchor.x()) <= 1
+                            && Math.abs(section.z() - anchor.z()) <= 1 && Math.abs(section.y() - anchor.y()) <= 1)
+                    .sorted(Comparator.comparingDouble((SectionPos section) -> {
+                        int depth = normalZ ? section.z() - anchor.z() : section.x() - anchor.x();
+                        return Math.abs(section.y() - anchor.y()) * 3
+                                + (normal * depth < -0.25 ? 8 : depth == 0 ? 1 : 0);
+                    })).toList();
+            try {
+                for (var section : queue) {
+                    if (result.jobs.size() >= 4) break; // keep capacity for exact uncovered work
+                    var future = compiler.submit(section);
+                    if (future == null) break;
+                    result.jobs.put(section, future);
+                }
+                LOGGER.info("Staged {} early guarded return meshes around {}: {}", result.jobs.size(), anchor, result.jobs.keySet());
+                return result;
+            } catch (RuntimeException failure) {
+                result.discard();
+                throw failure;
+            }
+        }
+
+        void verify(SnapshotBlockLight full) {
+            if (guard == null) return;
+            var iterator = jobs.entrySet().iterator();
+            while (iterator.hasNext()) {
+                var job = iterator.next();
+                if (guard.matchesMeshLight(full, job.getKey())) continue;
+                closeJob(job.getValue());
+                iterator.remove();
+            }
+            LOGGER.info("Verified {} early guarded return meshes against full lighting", jobs.size());
+        }
+
+        Map<SectionPos, CompletableFuture<PreviewMeshProbe.NativeMesh>> take(Minecraft client) {
+            if (models != client.getModelManager().getBlockStateModelSet()
+                    || blend != client.options.biomeBlendRadius().get()
+                    || leaves != client.options.cutoutLeaves().get() || ao != client.options.ambientOcclusion().get()) {
+                discard();
+                return Map.of();
+            }
+            var accepted = new LinkedHashMap<>(jobs);
+            jobs.clear();
+            return accepted;
+        }
+
+        void discard() {
+            jobs.values().forEach(EarlyMeshes::closeJob);
+            jobs.clear();
+        }
+
+        private static void closeJob(CompletableFuture<PreviewMeshProbe.NativeMesh> job) {
+            job.thenAccept(PreviewMeshProbe.NativeMesh::close);
+            job.cancel(false);
+        }
+    }
+
+    static void discardReturn(CompletableFuture<PreparedReturn> preparation) {
+        preparation.thenAccept(prepared -> { if (prepared != null) prepared.early().discard(); });
+    }
 
     private record CapturePreparation(PortalOpening source, NetherSnapshots.Capture data,
-                                      CrossingLight lights, java.util.Map<Long, int[]> skySources, CrossingLight.Layer block,
-                                      NetherSnapshots.PreparedLight prewarmed,
-                                      CompletableFuture<PreparedReturn> result) implements Runnable {
+                                      CrossingLight lights, Map<Long, int[]> skySources, CrossingLight.Layer block,
+                                      EarlyMeshes early, CompletableFuture<PreparedReturn> result) implements Runnable {
         @Override public void run() {
             try {
                 long started = System.nanoTime();
-                var region = SnapshotRegion.fromCapture(source, data);
-                var prepared = new PreparedReturn(region, lights == null
-                        ? SnapshotBlockLight.rebuild(region, skySources, block) : SnapshotBlockLight.captured(region, lights));
+                var region = early.exact != null ? early.exact : SnapshotRegion.fromCapture(source, data);
+                var full = lights == null ? SnapshotBlockLight.rebuild(region, skySources, block)
+                        : SnapshotBlockLight.captured(region, lights);
+                early.verify(full);
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
-                result.complete(prepared);
-                // Fixture diagnostic only. Never render with the limited field until its
-                // protected interior passes comparison with the full departing snapshot.
-                if (prewarmed != null && lights == null
-                        && NetherSnapshots.sameLightInputs(prewarmed.capture(), data, source, true)) {
-                    var reference = SnapshotBlockLight.rebuild(region);
-                    var differences = SnapshotBlockLight.protectedDifferences(prewarmed.light(), reference, source.corner());
-                    LOGGER.info("Protected approach parity after full capture: {} of {} differing block/sky light samples",
-                            differences[0], differences[1]);
-                }
+                if (!result.complete(new PreparedReturn(region, full, early))) early.discard();
             } catch (IOException | RuntimeException failure) {
+                early.discard();
                 result.completeExceptionally(failure);
             }
         }
     }
 
     /** Prepare detached source terrain while the new dimension is still loading. */
-    static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data,
-                                                               CrossingLight lights, java.util.Map<Long, int[]> skySources,
+    static CompletableFuture<PreparedReturn> prepareReturn(Minecraft client, ClientLevel arrived, float yaw,
+                                                               PortalOpening source, NetherSnapshots.Capture data,
+                                                               CrossingLight lights, Map<Long, int[]> skySources,
                                                                CrossingLight.Layer block, NetherSnapshots.PreparedLight prewarmed) {
         if (!enabled) return CompletableFuture.completedFuture(null);
+        EarlyMeshes early = new EarlyMeshes();
+        if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly") && lights == null) {
+            try {
+                early = EarlyMeshes.stage(client, arrived, yaw, source, data, prewarmed);
+            } catch (IOException | RuntimeException failure) {
+                LOGGER.debug("Could not stage early guarded meshes; using full detached lighting", failure);
+            }
+        }
         var result = new CompletableFuture<PreparedReturn>();
-        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, skySources, block, prewarmed, result));
+        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, skySources, block, early, result));
         return result;
     }
 
     /** Bind the prepared source only to the exit confirmed by the existing crossing checks. */
     static void publishCapture(PortalCacheScope scope, ClientLevel arrived, PortalOpening viewer,
                                CompletableFuture<PreparedReturn> preparation) {
-        if (!enabled) return;
+        if (!enabled) {
+            discardReturn(preparation);
+            return;
+        }
         Minecraft client = Minecraft.getInstance();
         long revision = ++generation;
         var request = new FreshCapture(scope, arrived, viewer, revision);
         fresh = request;
         retryTick = 0;
         preparation.whenComplete((prepared, failure) -> client.execute(() -> {
-            if (fresh != request || generation != request.revision()) return;
-            fresh = null;
-            if (!enabled || client.level != arrived || !scope.equals(PortalCacheScope.current(client))) return;
-            if (failure != null) {
-                LOGGER.debug("Fresh crossing unavailable; falling back to the verified cache", failure);
-                return;
-            }
-            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
-                LOGGER.info("Turn-back binding at {} to {}", client.player == null ? null : client.player.position(), viewer);
-            if (prepared == null || client.player == null
-                    || PortalOpening.nearPlayer(arrived, client.player.getBoundingBox(), 5).filter(viewer::equals).isEmpty()
-                    || PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
-            DISTANT_WARMUP.confirm(scope, viewer);
             try {
-                // Unlike a remembered link, this is the opening the player just crossed.
-                // Start the exact mesh while looking away; the renderer still applies host depth.
-                PreviewSession.startConfirmedReturn(client, arrived, viewer, prepared.region(), prepared.light());
-            } catch (RuntimeException ex) {
-                LOGGER.warn("Could not activate the fresh crossing preview", ex);
+                if (fresh != request || generation != request.revision()) return;
+                fresh = null;
+                if (!enabled || client.level != arrived || !scope.equals(PortalCacheScope.current(client))) return;
+                if (failure != null) {
+                    LOGGER.debug("Fresh crossing unavailable; falling back to the verified cache", failure);
+                    return;
+                }
+                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                    LOGGER.info("Turn-back binding at {} to {}", client.player == null ? null : client.player.position(), viewer);
+                if (prepared == null || client.player == null
+                        || PortalOpening.nearPlayer(arrived, client.player.getBoundingBox(), 5).filter(viewer::equals).isEmpty()
+                        || PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;
+                DISTANT_WARMUP.confirm(scope, viewer);
+                try {
+                    // Unlike a remembered link, this is the opening the player just crossed.
+                    // Start the exact mesh while looking away; the renderer still applies host depth.
+                    PreviewSession.startConfirmedReturn(client, arrived, viewer, prepared.region(), prepared.light(), prepared.early());
+                } catch (RuntimeException ex) {
+                    LOGGER.warn("Could not activate the fresh crossing preview", ex);
+                }
+            } finally {
+                if (prepared != null) prepared.early().discard();
             }
         }));
     }
+
 
     private record FreshCapture(PortalCacheScope scope, ClientLevel level, PortalOpening viewer, long revision) {}
 

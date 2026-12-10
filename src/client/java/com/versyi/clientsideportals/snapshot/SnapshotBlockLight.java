@@ -117,6 +117,24 @@ final class SnapshotBlockLight {
         return new long[]{different, checked};
     }
 
+    /** Native section compilation samples the section and its immediate model/AO border. */
+    boolean matchesMeshLight(SnapshotBlockLight reference, SectionPos section) {
+        var point = new BlockPos.MutableBlockPos();
+        for (var channel : LightLayer.values()) {
+            var a = engine.getLayerListener(channel);
+            var b = reference.engine.getLayerListener(channel);
+            for (int x = section.minBlockX() - 2; x <= section.maxBlockX() + 2; x++) {
+                for (int z = section.minBlockZ() - 2; z <= section.maxBlockZ() + 2; z++) {
+                    for (int y = section.minBlockY() - 2; y <= section.maxBlockY() + 2; y++) {
+                        point.set(x, y, z);
+                        if (a.getLightValue(point) != b.getLightValue(point)) return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     LevelLightEngine engine() {
         return engine;
     }
