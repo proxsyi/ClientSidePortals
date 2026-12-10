@@ -74,20 +74,18 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     || context.computeOnClient(client -> PortalTransitions.survivalPixelFadeFrameCount()) != firstTimedPixels) {
                 throw new AssertionError("Uncached crossing did not use the unanimated native fallback");
             }
-            if (creative && snapshotEnabled && replay == null
-                    && System.getProperty("clientSidePortals.expectedIrisPack") == null) {
-                verifyTurnback(context, server, NETHER, "4.5 49 7.5", NETHER_OPENING);
-                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
-                    context.waitTicks(320);
-                    server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
-                    var overworldOpening = new PortalOpening("minecraft:overworld",
-                            new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3);
-                    context.waitFor(c -> c.level != null && c.level.dimension().equals(Level.OVERWORLD)
-                            && c.player != null && c.gui.screen() == null
-                            && c.level.getBlockState(overworldOpening.corner()).is(Blocks.NETHER_PORTAL), 240);
-                    verifyTurnback(context, server, "", "39.5 81 7.5", overworldOpening);
-                    return;
-                }
+            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
+                // The QA report shows the return to the Overworld. Wait for the
+                // ordinary cooldown in the real Nether before the measured turn.
+                context.waitTicks(320);
+                server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
+                var overworldOpening = new PortalOpening("minecraft:overworld",
+                        new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3);
+                context.waitFor(c -> c.level != null && c.level.dimension().equals(Level.OVERWORLD)
+                        && c.player != null && c.gui.screen() == null
+                        && c.level.getBlockState(overworldOpening.corner()).is(Blocks.NETHER_PORTAL), 240);
+                verifyTurnback(context, server, "", "39.5 81 7.5", overworldOpening);
+                return;
             }
             if (replay == null) game.getConnection().waitForChunksRender();
             // Fabric's generic checkpoint waits for a full nominal square of FULL

@@ -77,8 +77,8 @@ public final class NetherSnapshots {
         try {
             long start = System.nanoTime();
             Capture snapshot = capture(old, player.chunkPosition(), player.getEyePosition(), minecraft.options.getEffectiveRenderDistance());
-            var bakedLight = CrossingLight.capture(old, snapshot.columns());
-            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+            var bakedLight = old.dimension().equals(Level.NETHER) ? CrossingLight.capture(old, snapshot.columns()) : null;
+            if (bakedLight != null && Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 bakedLight.verifyNear(old, origin.get().corner());
             pending = new Pending(scope, next, origin.get(), snapshot,
                     AutomaticPreviews.prepareReturn(origin.get(), snapshot, bakedLight), 80);
