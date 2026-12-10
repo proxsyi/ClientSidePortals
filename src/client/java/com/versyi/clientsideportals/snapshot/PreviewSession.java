@@ -531,7 +531,7 @@ final class PreviewSession {
             for (int dx = 0; dx < opening.width(); dx++) {
                 BlockPos pos = opening.corner().offset(opening.axis() == Direction.Axis.X ? dx : 0,
                         dy, opening.axis() == Direction.Axis.Z ? dx : 0);
-                if (!session.level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return false;
+                if (!session.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return false;
                 var state = session.level.getBlockState(pos);
                 if (!state.is(Blocks.NETHER_PORTAL) || state.getValue(NetherPortalBlock.AXIS) != opening.axis()) return false;
             }

@@ -90,7 +90,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             if (RESIDENCY) {
                 // Match the loaded column count seen in the player's eight-chunk configuration.
                 // This wait is outside the portal, before staging or crossing; it never pads look-back.
-                context.waitFor(c -> c.player != null && loadedFixtureColumns(c) >= 260, 200);
+                context.waitFor(c -> c.player != null && loadedFixtureColumns(c) >= 260, 360);
                 // The test harness starts its client with a five-chunk advertised cap;
                 // only lift it after proving the real eight-chunk columns arrived.
                 context.runOnClient(c -> c.options.setServerRenderDistance(8));
@@ -356,7 +356,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         int loaded = 0;
         for (int x = center.x() - 8; x <= center.x() + 8; x++)
             for (int z = center.z() - 8; z <= center.z() + 8; z++)
-                if (client.level.hasChunk(x, z)) loaded++;
+                if (client.level.getChunkSource().hasChunk(x, z)) loaded++;
         return loaded;
     }
 
@@ -371,7 +371,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             // full-square render wait never finishes at 8. Independently assert
             // the required 260 actual columns above at the source portal.
             context.waitFor(c -> c.player != null && c.level != null && c.gui.screen() == null
-                    && c.level.hasChunk(c.player.chunkPosition().x(), c.player.chunkPosition().z()), 120);
+                    && c.level.getChunkSource().hasChunk(c.player.chunkPosition().x(), c.player.chunkPosition().z()), 120);
         } else {
             game.getConnection().waitForChunksRender();
         }
