@@ -39,3 +39,24 @@ The muted Minecraft 26.3 / Sodium 0.9.4 run at `a8bf145` reached eight visible a
 `./gradlew --offline runClientGameTest -PportalPipEndCrossingFixtureOnly` enables an experimental End-root PIP handoff. It records the real stock End exit and two ordinary Nether transfers in a disposable world, then takes the End exit again. The retained graph holds only owners from a successfully submitted aperture. The first live adoption requires the previously verified native landing and the matching loaded portal geometry. Looking away avoids paint without retiring the detached child and its deeper view; proven different geometry retires both.
 
 The muted Minecraft 26.3 / Sodium 0.9.4 run at `5c2d95d` observed 7,744 deep lime pixels before crossing, 7,744 on the first held frame, and 5,330 on the first live child frame. Both child and grandchild retained identical scene, framebuffer and native mesh objects, including after a look away and back. The test also confirmed a changed live aperture retires the lease. The holder samples the saved canonical projection on transition; this verifies initial continuity, not a runtime topology rebuild or atomic camera-dependent sharpening. The existing one-inner default is unchanged.
+
+## Narrow default-on candidate
+
+The existing saved `nestedPortalPreviews` setting keeps its missing-key
+default of **On**. For this candidate the normal graphical route uses PIP
+rather than the legacy one-inner view on integrated stock singleplayer,
+Minecraft 26.3 + Sodium 0.9.4, OpenGL, no loaded Iris, and confirmed stock
+Overworld↔Nether/End snapshots. The verified normal-path graph test on the
+earlier launch-opt-in branch used real stock transfers and three independent
+colors. Re-run that fixture through this exact candidate's **default** before
+promotion. Unsupported versions/backends, Iris (including shader-off), custom
+pairs and remote servers still use the established one-inner path when On.
+Off suppresses normal/held nested views and releases their resources, without
+turning off the root or changing the independent snapshot arrival preference.
+
+The private PIP crossing/adoption and sharpening tests still require their
+own development flags, as do renderer experiments. This candidate does not
+change any weather or sky settings. Destination precipitation already defaults
+on and uses validated observations; native arrival-sky matching is still a
+separate development-only no-Iris experiment. Full-view/scissor stays active,
+not the experimental physical crop.

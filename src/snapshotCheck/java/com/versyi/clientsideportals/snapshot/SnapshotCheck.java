@@ -384,6 +384,7 @@ public final class SnapshotCheck {
         checkPassiveDestinationClimate();
         DeferredSnapshotWritesCheck.verify();
         com.versyi.clientsideportals.config.PortalSettingsCheck.verify();
+        com.versyi.clientsideportals.pip.PortalGraphFeatureCheck.verify();
         Strategy<BlockState> strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
         BlockState air = Blocks.AIR.defaultBlockState();
         Codec<PalettedContainer<BlockState>> codec = PalettedContainer.codecRW(BlockState.CODEC, strategy, air);

@@ -2,6 +2,8 @@ package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.compat.iris.IrisHostResolve;
 import com.versyi.clientsideportals.compat.iris.NativeArrivalPipelines;
+import com.versyi.clientsideportals.config.PortalSettings;
+import com.versyi.clientsideportals.pip.PortalGraphFeature;
 import com.versyi.clientsideportals.pip.PortalPixelPolicy;
 import com.versyi.clientsideportals.pip.PortalCrossingResources;
 import com.versyi.clientsideportals.pip.PortalLease;
@@ -72,6 +74,29 @@ final class PreviewSession {
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || PIP_MIXED_FIXTURE || PIP_BRANCH_FIXTURE)
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
+    private static final boolean PIP_WITNESS = Boolean.getBoolean("clientSidePortals.testPipObserve")
+            && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
+
+    private static final class PipHost {
+        private static final net.fabricmc.loader.api.FabricLoader LOADER = net.fabricmc.loader.api.FabricLoader.getInstance();
+        private static final boolean IRIS = LOADER.isModLoaded("iris");
+        private static final String SODIUM = LOADER.getModContainer("sodium")
+                .map(container -> container.getMetadata().getVersion().getFriendlyString()).orElse(null);
+    }
+
+    static PortalGraphFeature.Mode normalPipMode(Minecraft client) {
+        if (!PortalSettings.nestedPortalPreviews()) return PortalGraphFeature.Mode.OFF;
+        return PortalGraphFeature.select(true, client.hasSingleplayerServer(), PipHost.SODIUM, PipHost.IRIS,
+                RenderSystem.getDevice().getDeviceInfo().backendName());
+    }
+
+    private static boolean normalPipRoute(Minecraft client, Active root) {
+        return !PIP_VERTICAL_FIXTURE && root.snapshotForDisplay != null && nestedHandoff == null && !root.nested
+                && normalPipMode(client) == PortalGraphFeature.Mode.GRAPH
+                && PortalGraphFeature.stockRoute(root.level.dimension().identifier().toString(),
+                        root.snapshotForDisplay.destinationDimension(), root.endOpening != null);
+    }
+
     private static final int PIP_DISCOVERY_WORK = 16;
     private static long pipDraws;
     private static long pipIndexedLinks;
@@ -172,8 +197,22 @@ final class PreviewSession {
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             tickNestedHandoff(client);
-            if (heldPip != null && heldPip.live != null) heldPip.observe(client);
+            boolean nestedEnabled = PortalSettings.nestedPortalPreviews();
+            if (heldPip != null) {
+                if (!nestedEnabled) heldPip.close();
+                else if (heldPip.live != null) heldPip.observe(client);
+            }
             Active session = active;
+            if (!nestedEnabled && session != null) session.discardNested();
+            if (session != null && session.pip != null && (!nestedEnabled
+                    || !PIP_VERTICAL_FIXTURE && !normalPipRoute(client, session))) {
+                session.pip.closeTail(0);
+                session.pip.clearBranches();
+                session.pip = null;
+                session.pendingNetherPip = null;
+                session.pipPresented = null;
+                session.terrainCache.invalidate();
+            }
             if (session == null) {
                 tickDistant(client);
                 return;
@@ -487,7 +526,8 @@ final class PreviewSession {
                 || current.select(view.clip(), view.bounds(), view.eye(),
                         client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
         current.arrivalReferences++;
-        var graph = destination != null && (current.endOpening == null ? PIP_NETHER_HANDOFF_FIXTURE : PIP_END_ROOT_FIXTURE)
+        var graph = PortalSettings.nestedPortalPreviews() && destination != null
+                && (current.endOpening == null ? PIP_NETHER_HANDOFF_FIXTURE : PIP_END_ROOT_FIXTURE)
                 ? retainPip(client, destination, landing, current) : null;
         var child = graph == null ? detachNestedForArrival(client, current) : null;
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
@@ -501,10 +541,15 @@ final class PreviewSession {
                         || current.snapshotForDisplay == null
                         || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
                 current.target(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
+                if (!PortalSettings.nestedPortalPreviews()) {
+                    if (child != null && !child.closed) closeHandoff(child);
+                    if (graph != null && !graph.closed) graph.close();
+                }
                 if (child != null && !child.closed) child.observeDestination(minecraft);
                 if (graph != null && !graph.closed) graph.observe(minecraft);
                 return drawArrival(minecraft, current, eye, yaw, pitch,
-                        projection == null ? current.lastProjection : projection, false, child, graph, matchingSky);
+                        projection == null ? current.lastProjection : projection, false,
+                        child == null || child.closed ? null : child, graph == null || graph.closed ? null : graph, matchingSky);
             }
 
             @Override public void warm() {
@@ -712,7 +757,8 @@ final class PreviewSession {
             drawPrimary(context);
         } finally {
             drawAdoptedChild(context);
-            if (PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE) drawAdoptedPip(context);
+            if (PortalSettings.nestedPortalPreviews() && (PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE))
+                drawAdoptedPip(context);
         }
     }
 
@@ -964,7 +1010,8 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
             PipRenderFrame endGraph = null;
-            if (PIP_END_ROOT_FIXTURE && complete && session.snapshotForDisplay != null) {
+            if (PortalSettings.nestedPortalPreviews() && (PIP_END_ROOT_FIXTURE || normalPipRoute(client, session))
+                    && complete && session.snapshotForDisplay != null) {
                 if (session.pip == null) session.pip = new PipChain();
                 endGraph = session.pip.prepareEnd(client, session, target, plane, destinationEye, source,
                         quads, eye, aperture, facing, host.width, host.height, System.nanoTime());
@@ -1469,7 +1516,7 @@ final class PreviewSession {
     private static void tickNestedHandoff(Minecraft client) {
         var lease = nestedHandoff;
         if (lease == null) return;
-        if (client.level == null || !lease.matchesScene(client)
+        if (!PortalSettings.nestedPortalPreviews() || client.level == null || !lease.matchesScene(client)
                 || lease.liveLevel != null && !lease.matchesLive(client)) {
             closeHandoff(lease);
         } else if (lease.liveLevel != null && lease.recentlyDrawn()) {
@@ -1481,7 +1528,7 @@ final class PreviewSession {
     private static void drawAdoptedChild(LevelRenderContext context) {
         var client = Minecraft.getInstance();
         var lease = nestedHandoff;
-        if (lease == null || lease.liveLevel != client.level || !lease.matchesScene(client)
+        if (!PortalSettings.nestedPortalPreviews() || lease == null || lease.liveLevel != client.level || !lease.matchesScene(client)
                 || !lease.matchesLive(client)) return;
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
@@ -1675,7 +1722,8 @@ final class PreviewSession {
             proof = "clipped visible";
             var start = new PipWork(root, new Matrix4f(clip), new Vector4f(exit), eye, angles, outer, PipProjectiveWindow.ROOT);
             var first = new PipParent(root, clip, exit, eye, bounds, angles, outer, PipProjectiveWindow.ROOT, frame);
-            if (PIP_BRANCH_FIXTURE) return prepareBranches(client, scope, first, start, frame, now);
+            if (PIP_BRANCH_FIXTURE || normalPipRoute(client, root))
+                return prepareBranches(client, scope, first, start, frame, now);
             var available = new java.util.HashMap<PipWork, PipView>();
             long pixels = (long) frame.width() * frame.height();
             var graph = PortalViewGraph.build(frame, new PortalViewGraph.Budget(pixels * 4, PIP_DISCOVERY_WORK),
@@ -1954,10 +2002,12 @@ final class PreviewSession {
                     prepared = edge.reader.takeReady(now);
                     if (prepared == null) { edge.proof += " (awaiting valid cache)"; return null; }
                     index.put(candidate.sighting(), prepared);
-                    if (PIP_BRANCH_FIXTURE && index.size() > PIP_DISCOVERY_WORK * 4)
+                    if (depth < 0 && index.size() > PIP_DISCOVERY_WORK * 4)
                         index.remove(index.keySet().iterator().next());
                     pipIndexedLinks++;
                 }
+                if (depth < 0 && !PIP_BRANCH_FIXTURE && !PortalGraphFeature.stockRoute(prepared.viewerDimension(),
+                        prepared.region().destinationDimension(), prepared.end() != null)) return null;
                 if (depth >= 0 && parent.scene.reversesParent(prepared)) { edge.proof += " (reverse suppressed)"; return null; }
                 var scene = new Active(parent.scene.level, prepared.nether(), prepared.region().destination(),
                         prepared.end(), prepared.arrival());
@@ -2010,7 +2060,7 @@ final class PreviewSession {
 
         void pump() {
             long start = System.nanoTime();
-            if (PIP_BRANCH_FIXTURE && !branches.isEmpty()) {
+            if (!branches.isEmpty()) {
                 var pending = new ArrayList<PipEdge>();
                 for (var bucket : branches.values()) for (var edge : bucket.edges.values())
                     if (edge.scene != null && start - edge.visible < 200_000_000L) pending.add(edge);
@@ -2031,7 +2081,7 @@ final class PreviewSession {
         }
 
         void clearBranches() {
-            if (PIP_BRANCH_FIXTURE) pipBranchProofs = List.of();
+            if (PIP_BRANCH_FIXTURE || PIP_WITNESS) pipBranchProofs = List.of();
             for (var bucket : branches.values()) {
                 bucket.indexed.clearIndex();
                 for (var edge : bucket.edges.values()) {
@@ -2233,12 +2283,12 @@ final class PreviewSession {
                     edge.branchDirty = next;
                     edge.published = ++pipDraws;
                 }
-                proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
+                if (PIP_BRANCH_FIXTURE || PIP_WITNESS) proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
                         view.edge.prepared.nether() == null ? view.edge.prepared.end() : view.edge.prepared.nether(),
                         view.clip, scene.target.target(), edge.published));
             }
             for (var child : roots) child.draw(encoder, outerTarget);
-            pipBranchProofs = List.copyOf(proofs);
+            if (PIP_BRANCH_FIXTURE || PIP_WITNESS) pipBranchProofs = List.copyOf(proofs);
         }
     }
 
@@ -2946,7 +2996,9 @@ final class PreviewSession {
             var drawLighting = clock == null ? lighting : clock.lighting();
             var weather = weatherFor(client);
             PipRenderFrame pipFrame = endGraph;
-            boolean netherFixture = PIP_VERTICAL_FIXTURE && !nested && viewer != null && nestedHandoff == null
+            boolean netherFixture = PortalSettings.nestedPortalPreviews()
+                    && (PIP_VERTICAL_FIXTURE || normalPipRoute(client, this))
+                    && !nested && viewer != null && nestedHandoff == null
                     && snapshotForDisplay != null && !mask.isEmpty();
             if (netherFixture) {
                 if (pip == null) pip = new PipChain();
@@ -2954,7 +3006,7 @@ final class PreviewSession {
             }
             if (PIP_NETHER_HANDOFF_FIXTURE && !nested && viewer != null) pendingNetherPip = pipFrame;
             var pipPaint = pipFrame == null ? List.of() : pipFrame.signature();
-            var child = netherFixture || PIP_END_ROOT_FIXTURE && !nested && endOpening != null
+            var child = netherFixture || !nested && endOpening != null && (PIP_END_ROOT_FIXTURE || normalPipRoute(client, this))
                     ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
             boolean sameNested = child == null ? lastCompositedNested == null
                     : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
