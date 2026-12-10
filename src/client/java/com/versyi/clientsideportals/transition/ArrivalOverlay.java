@@ -35,8 +35,8 @@ final class ArrivalOverlay {
 
     static void register() {}
 
-    static void draw(RenderTarget target, GuiGraphicsExtractor graphics, int alpha) {
-        draw(target, graphics, alpha, RenderPipelines.GUI_TEXTURED);
+    static boolean draw(RenderTarget target, GuiGraphicsExtractor graphics, int alpha) {
+        return draw(target, graphics, alpha, RenderPipelines.GUI_TEXTURED);
     }
 
     static void drawTimedPixels(RenderTarget target, GuiGraphicsExtractor graphics, int remaining) {
@@ -44,14 +44,15 @@ final class ArrivalOverlay {
         draw(target, graphics, remaining, TIMED_PIXELS);
     }
 
-    private static void draw(RenderTarget target, GuiGraphicsExtractor graphics, int alpha, RenderPipeline pipeline) {
-        if (alpha <= 0 || graphics.guiWidth() <= 0 || graphics.guiHeight() <= 0) return;
+    private static boolean draw(RenderTarget target, GuiGraphicsExtractor graphics, int alpha, RenderPipeline pipeline) {
+        if (alpha <= 0 || graphics.guiWidth() <= 0 || graphics.guiHeight() <= 0) return false;
         var texture = TextureSetup.singleTexture(target.getColorTextureView(),
                 RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
         // Invert V like vanilla's GUI picture-in-picture blit of a world render target.
         graphics.guiRenderState.addGuiElement(new BlitRenderState(pipeline, texture,
                 new Matrix3x2f(graphics.pose()), 0, 0, graphics.guiWidth(), graphics.guiHeight(),
                 0, 1, 1, 0, (alpha << 24) | 0x00ffffff, null));
+        return true;
     }
 
 }
