@@ -196,7 +196,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             PortalShowcaseCapture.still(context, "end-entrance-fixed-offcenter-landmark");
             var predictedEnd = endRoute.facing(180, 15, false);
             crossWithOptionalHold(context, () -> server.runCommand("tp @a 4.5 80 4.5 180 15"),
-                    Level.END, 0, heldArrival);
+                    Level.END, 0, heldArrival, false);
             compareLiveLanding(context, Level.END, endRoute, predictedEnd, 0);
             PortalShowcaseCapture.still(context, "end-entrance-real-current-pitch");
             server.runCommand("execute in minecraft:overworld run tp @a 4.5 89 4.5 0 90");
@@ -278,7 +278,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     103.5, 90.76, 1.50, 92, 50, 0, 1);
             var predictedReturn = returnRoute.facing(115, 42, false);
             crossWithOptionalHold(context, () -> server.runCommand(END_EXECUTE + "tp @a 102.5 90 1.5 115 42"),
-                    Level.OVERWORLD, 1, heldArrival);
+                    Level.OVERWORLD, 1, heldArrival, true);
             compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
             PortalShowcaseCapture.still(context, "end-return-real-absolute-spawn");
             if (heldArrival) {
@@ -364,35 +364,48 @@ public final class EndRouteTest implements FabricClientGameTest {
     }
 
     private static void crossWithOptionalHold(ClientGameTestContext context, Runnable cross,
-            net.minecraft.resources.ResourceKey<Level> destination, int marker, boolean hold) {
+            net.minecraft.resources.ResourceKey<Level> destination, int marker, boolean hold, boolean hideHud) {
         if (!hold) {
             cross.run();
             return;
         }
-        long commits = PortalTransitions.endSnapshotCommitCount();
-        long frames = PortalTransitions.endSnapshotFrameCount(), blends = PortalTransitions.endSnapshotBlendCount();
-        long peels = PortalTransitions.survivalPixelFadeFrameCount(), finishes = PortalTransitions.completedCount();
-        long presents = PortalTransitions.instantPreviewFrameCount();
+        boolean previousHud = context.computeOnClient(client -> client.gui.hud.isHidden());
+        context.runOnClient(client -> {
+            if (hideHud != previousHud) client.gui.hud.toggle();
+        });
         try {
-            System.setProperty(HOLD_ARRIVAL, "true");
-            cross.run();
-            context.waitFor(client -> client.level.dimension().equals(destination)
-                    && PortalTransitions.endSnapshotCommitCount() == commits + 1
-                    && PortalTransitions.endSnapshotFrameCount() >= frames + 3
-                    && PortalTransitions.instantPreviewFrameCount() > presents, 240);
-            assertMarker(sampleCenter(context), marker, "native End destination while the live renderer is held");
-            PortalShowcaseCapture.still(context, "held-end-" + destination.identifier().getPath());
-            if (PortalTransitions.endSnapshotBlendCount() != blends)
-                throw new AssertionError("End destination exposed live terrain before readiness released");
+            long commits = PortalTransitions.endSnapshotCommitCount();
+            long frames = PortalTransitions.endSnapshotFrameCount(), blends = PortalTransitions.endSnapshotBlendCount();
+            long peels = PortalTransitions.survivalPixelFadeFrameCount(), finishes = PortalTransitions.completedCount();
+            long presents = PortalTransitions.instantPreviewFrameCount();
+            try {
+                System.setProperty(HOLD_ARRIVAL, "true");
+                cross.run();
+                context.waitFor(client -> client.level.dimension().equals(destination)
+                        && PortalTransitions.endSnapshotCommitCount() == commits + 1
+                        && PortalTransitions.endSnapshotFrameCount() >= frames + 3
+                        && PortalTransitions.instantPreviewFrameCount() > presents, 240);
+                assertMarker(sampleCenter(context), marker, "native End destination while the live renderer is held");
+                PortalShowcaseCapture.still(context, "held-end-" + destination.identifier().getPath());
+                if (PortalTransitions.endSnapshotBlendCount() != blends)
+                    throw new AssertionError("End destination exposed live terrain before readiness released");
+            } finally {
+                System.clearProperty(HOLD_ARRIVAL);
+            }
+            context.waitFor(client -> PortalTransitions.endSnapshotBlendCount() > blends
+                    && PortalTransitions.completedCount() > finishes, 220);
+            if (PortalTransitions.survivalPixelFadeFrameCount() != peels
+                    || context.computeOnClient(client -> client.gui.hud.isHidden()) != hideHud)
+                throw new AssertionError("End crossing changed the HUD preference or added the timed Nether peel");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Native End crossing to {} retained {} destination frames and blended live with HUD {} and no timed peel",
+                    destination.identifier(), PortalTransitions.endSnapshotFrameCount() - frames,
+                    hideHud ? "hidden" : "visible");
         } finally {
-            System.clearProperty(HOLD_ARRIVAL);
+            context.runOnClient(client -> {
+                if (client.gui.hud.isHidden() != previousHud) client.gui.hud.toggle();
+            });
         }
-        context.waitFor(client -> PortalTransitions.endSnapshotBlendCount() > blends && PortalTransitions.completedCount() > finishes, 220);
-        if (PortalTransitions.survivalPixelFadeFrameCount() != peels)
-            throw new AssertionError("Instant End crossing picked up the timed Nether peel");
-        LoggerFactory.getLogger("client_side_portals_test").info(
-                "Native End crossing to {} retained {} destination frames and blended live with no timed peel",
-                destination.identifier(), PortalTransitions.endSnapshotFrameCount() - frames);
     }
 
     private static void requireCenterMarker(ClientGameTestContext context,

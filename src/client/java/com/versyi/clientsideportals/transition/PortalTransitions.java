@@ -129,7 +129,10 @@ public final class PortalTransitions {
             state.ready = now;
         });
         HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath("client_side_portals", "nether_dissolve"),
-                (graphics, delta) -> reveal(Minecraft.getInstance(), graphics));
+                (graphics, delta) -> {
+                    var client = Minecraft.getInstance();
+                    if (!client.gui.hud.isHidden()) reveal(client, graphics);
+                });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Crossing state = crossing;
             if (state == null) return;
@@ -405,6 +408,11 @@ public final class PortalTransitions {
                 && Math.abs(expected.pitch() - player.getXRot()) <= 1;
     }
 
+    public static void revealWithHiddenHud(Minecraft client, GuiGraphicsExtractor graphics) {
+        var state = crossing;
+        if (state != null && state.snapshot != null && client.gui.hud.isHidden()) reveal(client, graphics);
+    }
+
     private static void reveal(Minecraft client, GuiGraphicsExtractor graphics) {
         Crossing state = crossing;
         if (state == null || client.level != state.destination || client.gui.screen() != null) return;
@@ -421,7 +429,8 @@ public final class PortalTransitions {
                 if (state.frame == null) return;
                 drawSnapshot(state, graphics, 255, now);
                 if (state.instant) instantPreviewFrames++;
-                else if (state.stillRendering && now - state.firstInteractive >= STATUS_GRACE_NS) {
+                else if (!client.gui.hud.isHidden() && state.stillRendering
+                        && now - state.firstInteractive >= STATUS_GRACE_NS) {
                     graphics.text(client.font, Component.translatable("client_side_portals.arrival.finishing"),
                             8, 8, 0xffdadada);
                     survivalBackgroundCueFrames++;
