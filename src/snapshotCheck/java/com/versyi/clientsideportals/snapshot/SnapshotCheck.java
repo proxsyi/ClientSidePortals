@@ -279,8 +279,26 @@ public final class SnapshotCheck {
         require(signed.coverage().equals(clipped), "signed host depth must not be mistaken for invisible geometry");
     }
 
+    private static void checkPipFilmInputs() {
+        var exit = new PortalOpening("minecraft:the_nether", new BlockPos(0, 80, 1), Direction.Axis.X, 2, 3);
+        var child = new PortalOpening("minecraft:the_nether", new BlockPos(0, 80, 6), Direction.Axis.X, 2, 3);
+        BlockPos childTile = new BlockPos(1, 81, 6);
+        require(!PipFilmPolicy.uncovered(exit, child, exit.corner())
+                && !PipFilmPolicy.uncovered(exit, child, childTile),
+                "the already masked exit and exact drawn child do not dirty paint from native film");
+        require(PipFilmPolicy.uncovered(exit, null, childTile)
+                && PipFilmPolicy.uncovered(exit, child, new BlockPos(1, 81, 9)),
+                "a missing child or repeated different portal still uses native animated film");
+        require(!PipFilmPolicy.animated(false, false, false, false, false)
+                && PipFilmPolicy.animated(false, true, false, false, false)
+                && PipFilmPolicy.animated(false, false, true, false, false)
+                && PipFilmPolicy.animated(true, false, false, false, false),
+                "irrelevant film doesn't repaint; other atlas sprites, weather and uncovered film do");
+    }
+
     public static void main(String[] args) throws Exception {
         checkPipClip();
+        checkPipFilmInputs();
         checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();

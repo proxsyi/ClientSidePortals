@@ -56,8 +56,13 @@ public final class PipVerticalTest implements FabricClientGameTest {
             server.runCommand(OW + "weather clear");
             server.runCommand(OW + "time set noon");
             server.runCommand(OW + "forceload add -16 -16 15 79");
-            server.runCommand(N + "forceload add -16 -16 15 63");
+            server.runCommand(N + "forceload add -16 -16 31 63");
             context.waitTicks(42);
+            // This is a static-corridor test. Remove unrelated natural fire/lava
+            // even in partially visible surrounding sections included by the snapshot.
+            for (int bottom = 96; bottom < 168; bottom += 8) {
+                server.runCommand(N + "fill -16 " + bottom + " -16 31 " + (bottom + 7) + " 63 minecraft:air");
+            }
             for (var portal : new PortalOpening[] {OUTSIDE, A0, A1, B0, B1, C0, C1, D0}) fillPortal(server, portal);
             marker(server, N, "red_concrete", -12, 8, -9);
             marker(server, N, "red_concrete", 8, 8, 11);
@@ -140,7 +145,7 @@ public final class PipVerticalTest implements FabricClientGameTest {
                 && PortalOpening.at(client.level, destination.corner()).filter(destination::equals).isPresent(), 240);
         waitForChunks.run();
         var root = context.computeOnClient(client -> NetherSnapshots.encodeRegion(
-                NetherSnapshots.capture(client.level, client.player.chunkPosition(), client.player.getEyePosition(), 2)));
+                NetherSnapshots.capture(client.level, client.player.chunkPosition(), client.player.getEyePosition(), 1)));
         root.put("viewer", viewer.toTag());
         root.put("destination", destination.toTag());
         var file = NetherSnapshots.fileFor(cache, viewer);

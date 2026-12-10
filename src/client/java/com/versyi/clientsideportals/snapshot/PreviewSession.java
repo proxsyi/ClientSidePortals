@@ -1204,17 +1204,19 @@ final class PreviewSession {
 
     private record PipDynamics(SnapshotAtmosphere atmosphere, SnapshotLighting lighting, SnapshotWeather weather,
                                LocalPreviewProps.View props, long animationStep) {
-        static PipDynamics observe(Minecraft client, PipView view, boolean childDrawn, long now) {
+        private static final Identifier PORTAL_SPRITE = Identifier.withDefaultNamespace("block/nether_portal");
+        static PipDynamics observe(Minecraft client, PipView view, PortalOpening composedChild, long now) {
             var scene = view.edge.scene;
             var eye = view.geometry.eye();
             var clock = scene.observeOverworld(client, eye, now);
             var weather = scene.weatherFor(client);
             var props = scene.propsForRender();
-            // Portal imagery already replaced by a child is not an animation input.
-            // Other visible atlas animations and uncovered vanilla portal film remain inputs.
-            boolean sprites = scene.visibleSprites.stream().anyMatch(sprite ->
-                    !childDrawn || !sprite.equals(Identifier.withDefaultNamespace("block/nether_portal")));
-            boolean animated = sprites || weather.wet() || Active.hasProps(props) || scene.projectiles.animating(now);
+            // The conservative atlas palette still names the masked native exit.
+            // Only a real remaining portal film can dirty a stationary PIP image.
+            boolean atlas = scene.visibleSprites.stream().anyMatch(sprite -> !sprite.equals(PORTAL_SPRITE));
+            boolean film = scene.visibleSprites.contains(PORTAL_SPRITE) && view.edge.uncoveredFilm(composedChild);
+            boolean animated = PipFilmPolicy.animated(film, atlas, weather.wet(),
+                    Active.hasProps(props), scene.projectiles.animating(now));
             return new PipDynamics(scene.terrainAtmosphere(client, eye, clock),
                     clock == null ? scene.lighting : clock.lighting(), weather, props, animated ? now / 33_333_333L : 0);
         }
@@ -1299,7 +1301,8 @@ final class PreviewSession {
                 var scene = available.get(item.view().work());
                 // Hidden speculative uploads are not inputs to this paint. The
                 // already selected immutable buffer references are the real geometry witness.
-                var dynamics = PipDynamics.observe(client, scene, !order.isEmpty(), now);
+                var childOpening = order.isEmpty() ? null : order.getLast().view.edge.prepared.nether();
+                var dynamics = PipDynamics.observe(client, scene, childOpening, now);
                 order.add(new PipRenderable(scene, item.depth(),
                         new PipPaint(item.view().work(), extent, scene.layers, dynamics)));
             }
@@ -1395,6 +1398,32 @@ final class PreviewSession {
         PipDirty dirty;
         long visible;
         long published;
+        Set<SectionPos> checkedFilmSections;
+        PortalOpening checkedChildFilm;
+        boolean uncoveredFilm;
+
+        boolean uncoveredFilm(PortalOpening paintedChild) {
+            var sections = scene.selectedNativeSections;
+            if (sections.equals(checkedFilmSections) && Objects.equals(paintedChild, checkedChildFilm))
+                return uncoveredFilm;
+            checkedFilmSections = sections;
+            checkedChildFilm = paintedChild;
+            uncoveredFilm = false;
+            for (var section : sections) {
+                var candidate = new boolean[1];
+                scene.snapshotForDisplay.forEachSectionState(section, state -> {
+                    if (state.is(Blocks.NETHER_PORTAL)) candidate[0] = true;
+                });
+                if (!candidate[0]) continue;
+                var min = section.origin();
+                for (var pos : BlockPos.betweenClosed(min, min.offset(15, 15, 15))) {
+                    if (!PipFilmPolicy.uncovered(scene.destination, paintedChild, pos)) continue;
+                    if (scene.snapshotForDisplay.blockState(pos).filter(state -> state.is(Blocks.NETHER_PORTAL)).isPresent())
+                        return uncoveredFilm = true;
+                }
+            }
+            return false;
+        }
 
         PipEdge(Active owner) { this.owner = owner; }
         void release() {
@@ -1402,6 +1431,8 @@ final class PreviewSession {
             scene = null;
             prepared = null;
             dirty = null;
+            checkedFilmSections = null;
+            checkedChildFilm = null;
             published = 0;
         }
     }
