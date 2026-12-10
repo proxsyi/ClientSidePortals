@@ -485,7 +485,12 @@ final class PreviewSession {
         if (!current.hasLandingForeground(view.clip(), view.bounds(), view.eye(),
                 client.options.getEffectiveRenderDistance(), view.plane())
                 || current.select(view.clip(), view.bounds(), view.eye(),
-                        client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
+                        client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) {
+            if (PIP_NETHER_HANDOFF_FIXTURE) LoggerFactory.getLogger("client_side_portals_test")
+                    .info("PIP Nether ready terrain gate rejected real pose {}: source={}, activeGraph={}, missing={}",
+                            landing, current.viewer, current.pipPresented != null, current.visibleMissingSections());
+            return null;
+        }
         current.arrivalReferences++;
         var graph = destination != null && (current.endOpening == null ? PIP_NETHER_HANDOFF_FIXTURE : PIP_END_ROOT_FIXTURE)
                 ? retainPip(client, destination, landing, current) : null;

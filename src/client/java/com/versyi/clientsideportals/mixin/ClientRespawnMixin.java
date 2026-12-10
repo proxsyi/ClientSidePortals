@@ -99,6 +99,10 @@ abstract class ClientRespawnMixin {
         if (NetherSnapshots.isNetherPair(client.level, destination)) {
             var commit = LocalPortalCommit.take(client, client.level, destination);
             var predicted = PreviewMeshProbe.predictedNetherLanding(client);
+            boolean trace = net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment()
+                    && Boolean.getBoolean("clientSidePortals.testPipNetherHandoff");
+            if (trace) org.slf4j.LoggerFactory.getLogger("client_side_portals_test")
+                    .info("PIP Nether actual native intent: commit={}, predicted={}", commit, predicted);
             if (commit != null && commit.kind() == LocalPortalCommit.Kind.NETHER) {
                 var authoritative = commit.landing();
                 boolean sameLink = predicted != null && predicted.position().distanceToSqr(authoritative.position()) <= 2.25
@@ -106,6 +110,8 @@ abstract class ClientRespawnMixin {
                         && Math.abs(predicted.pitch() - authoritative.pitch()) <= 30;
                 boolean snapshot = sameLink && PortalTransitions.commitSnapshot(client, destination, authoritative,
                         commit.instant());
+                if (trace) org.slf4j.LoggerFactory.getLogger("client_side_portals_test")
+                        .info("PIP Nether native gates sameLink={} snapshotCommitted={}", sameLink, snapshot);
                 if (!snapshot && commit.instant()) {
                     PortalTransitions.useNativeInstantArrival(destination);
                 } else if (!snapshot && PortalSettings.legacyTransitionTest()
