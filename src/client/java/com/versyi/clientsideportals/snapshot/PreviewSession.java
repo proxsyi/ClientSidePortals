@@ -621,8 +621,14 @@ final class PreviewSession {
         var camera = context.levelState().cameraRenderState;
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
+        if (IrisEndResolve.defer(client.level, camera, host, session.endOpening != null)) return;
+        drawActive(camera, host, session, client);
+    }
+
+    private static void drawActive(CameraRenderState camera, com.mojang.blaze3d.pipeline.RenderTarget host,
+                                   Active session, Minecraft client) {
         if (session.endOpening != null) {
-            if (!IrisEndResolve.defer(client.level, camera, host)) drawEnd(camera, host, session);
+            drawEnd(camera, host, session);
             return;
         }
         Vec3 position = camera.pos;
@@ -777,14 +783,14 @@ final class PreviewSession {
         }
     }
 
-    static void drawDeferredEnd(ClientLevel level, CameraRenderState camera,
-                                com.mojang.blaze3d.pipeline.RenderTarget host) {
+    static void drawDeferred(ClientLevel level, CameraRenderState camera,
+                             com.mojang.blaze3d.pipeline.RenderTarget host, boolean end) {
         Active session = active;
         var client = Minecraft.getInstance();
-        if (session == null || session.endOpening == null || session.level != level || client.level != level
+        if (session == null || (session.endOpening != null) != end || session.level != level || client.level != level
                 || client.gameRenderer.mainRenderTarget() != host || !host.hasDepth()
                 || session.models != client.getModelManager().getBlockStateModelSet()) return;
-        drawEnd(camera, host, session);
+        drawActive(camera, host, session, client);
     }
 
     private static void drawEnd(CameraRenderState camera, com.mojang.blaze3d.pipeline.RenderTarget host, Active session) {

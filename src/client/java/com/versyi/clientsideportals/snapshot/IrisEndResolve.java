@@ -11,31 +11,37 @@ public final class IrisEndResolve {
     private static final Probe PROBE = Probe.find();
     private static Pending pending;
     private static boolean observed;
+    private static long lateNetherFrames;
 
     private IrisEndResolve() {}
 
-    static boolean defer(ClientLevel level, CameraRenderState camera, RenderTarget host) {
+    static boolean defer(ClientLevel level, CameraRenderState camera, RenderTarget host, boolean end) {
+        if (!end && !Boolean.getBoolean("clientSidePortals.probeIrisNetherPostResolve")) return false;
         int mode = PROBE == null ? 0 : PROBE.mode();
         if (mode == 0) return false; // unknown / inactive: leave current submission timing in place
-        if (mode == 1) pending = new Pending(level, camera, host);
+        if (mode == 1) pending = new Pending(level, camera, host, end);
         return true; // pinned shadow camera: do not draw into the ordinary world target
     }
 
     public static void clear() { pending = null; }
 
+    static long lateNetherFrameCount() { return lateNetherFrames; }
+
     public static void compose() {
         var frame = pending;
         pending = null;
         if (frame == null || PROBE == null || PROBE.mode() != 1) return;
-        long before = PreviewSession.endFrameCount();
-        PreviewSession.drawDeferredEnd(frame.level(), frame.camera(), frame.host());
-        if (!observed && PreviewSession.endFrameCount() > before) {
+        long before = PreviewSession.frameCount();
+        PreviewSession.drawDeferred(frame.level(), frame.camera(), frame.host(), frame.end());
+        if (!frame.end() && PreviewSession.frameCount() > before) lateNetherFrames++;
+        if (!observed && PreviewSession.frameCount() > before) {
             observed = true;
-            LoggerFactory.getLogger("client_side_portals").info("Composed End aperture after pinned Iris resolve");
+            LoggerFactory.getLogger("client_side_portals").info("Composed {} aperture after pinned Iris resolve",
+                    frame.end() ? "End" : "Nether");
         }
     }
 
-    private record Pending(ClientLevel level, CameraRenderState camera, RenderTarget host) {}
+    private record Pending(ClientLevel level, CameraRenderState camera, RenderTarget host, boolean end) {}
 
     private record Probe(Object api, java.lang.reflect.Method active, java.lang.reflect.Method shadow) {
         private static boolean pinned(FabricLoader loader, String id, String version) {
