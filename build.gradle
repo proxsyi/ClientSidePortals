@@ -195,6 +195,8 @@ def mutePortalFixture = tasks.register('mutePortalFixture') {
     }
 }
 
+def maximumPortalFixtureOnly = providers.gradleProperty('portalMaximumFixtureOnly').isPresent()
+def fixtureProcessors = providers.gradleProperty('portalFixtureProcessors')
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
 def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFixtureOnly').isPresent()
@@ -203,6 +205,10 @@ def endFixtureOnly = providers.gradleProperty('portalEndFixtureOnly').isPresent(
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
 tasks.named('processGametestResources', ProcessResources) {
+    inputs.property('portalMaximumFixtureOnly', maximumPortalFixtureOnly)
+    if (maximumPortalFixtureOnly && (turnbackFixtureOnly || arrivalReplayIsolation || nativeFallbackFixtureOnly ||
+            weatherFixtureOnly || endFixtureOnly || nestedFixtureOnly || netherPropsFixtureOnly || irisRoute))
+        throw new GradleException('Run the maximum portal fixture independently.')
     inputs.property('portalNestedFixtureOnly', nestedFixtureOnly)
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalTurnbackFixtureOnly', turnbackFixtureOnly)
@@ -218,8 +224,9 @@ tasks.named('processGametestResources', ProcessResources) {
                     weatherFixtureOnly, !!irisRoute, netherPropsFixtureOnly, turnbackFixtureOnly].count(true) > 1)
         throw new GradleException('Run the focused End, native fallback and nested fixtures independently.')
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
-            || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly) {
-        def route = nativeFallbackFixtureOnly ? 'NativeVisibilityFallbackTest'
+            || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || maximumPortalFixtureOnly) {
+        def route = maximumPortalFixtureOnly ? 'MaximumPortalTest'
+                : nativeFallbackFixtureOnly ? 'NativeVisibilityFallbackTest'
                 : nestedFixtureOnly ? 'NestedPortalTest'
                 : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
                 : weatherFixtureOnly ? 'DestinationWeatherTest'
@@ -236,6 +243,11 @@ tasks.named('processGametestResources', ProcessResources) {
 
 tasks.named('runClientGameTest', JavaExec) {
     dependsOn mutePortalFixture
+    if (fixtureProcessors.isPresent()) {
+        def count = fixtureProcessors.get()
+        if (!(count ==~ /[1-9][0-9]?/)) throw new GradleException('Choose 1–99 JVM processors for the fixture.')
+        jvmArgs "-XX:ActiveProcessorCount=${count}"
+    }
     if (turnbackFixtureOnly) {
         systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
         if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())
