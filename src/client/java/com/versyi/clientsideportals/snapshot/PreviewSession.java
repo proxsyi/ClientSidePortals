@@ -3,6 +3,9 @@ package com.versyi.clientsideportals.snapshot;
 import com.versyi.clientsideportals.compat.iris.IrisHostResolve;
 import com.versyi.clientsideportals.compat.iris.NativeArrivalPipelines;
 import com.versyi.clientsideportals.pip.PortalPixelPolicy;
+import com.versyi.clientsideportals.pip.PortalCrossingResources;
+import com.versyi.clientsideportals.pip.PortalLease;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.versyi.clientsideportals.pip.PortalViewGraph;
 import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.versyi.clientsideportals.render.PortalDrawRequest;
@@ -95,6 +98,31 @@ final class PreviewSession {
 
     // One exact, already-drawn child may outlive its parent. Never an extra discovery slot.
     private static NestedHandoff nestedHandoff;
+    private static PipHeldGraph heldPip;
+    private static long pipHeldFrames, pipLiveFrames;
+    private static RenderTarget pipLastHeldTarget;
+    static long pipHeldFrames() { return pipHeldFrames; }
+    static long pipLiveFrames() { return pipLiveFrames; }
+    static RenderTarget pipLastHeldTarget() { return heldPip == null ? null : pipLastHeldTarget; }
+    record PipIdentity(Object scene, Object texture, List<Object> meshes) {}
+
+    static List<PipIdentity> pipCrossingWitness() {
+        if (heldPip != null) {
+            try (var leased = heldPip.assets.borrow(true).orElse(null)) {
+                return leased == null ? List.of() : leased.draws().stream().map(view ->
+                        pipIdentity(view.scene(), view.target())).toList();
+            }
+        }
+        var presented = active == null ? null : active.pipPresented;
+        return presented == null ? List.of() : presented.resources.stream().map(view ->
+                pipIdentity(view.scene().value(), view.target().value())).toList();
+    }
+
+    private static PipIdentity pipIdentity(Active scene, RenderTarget texture) {
+        List<Object> mesh = scene.resident.values().stream().flatMap(value -> value.buffers.stream())
+                .limit(2).map(value -> (Object) value).toList();
+        return new PipIdentity(scene, texture, mesh);
+    }
     private static long heldChildFrames;
     private static long liveChildFrames;
     private static long nestedSceneLoads;
@@ -127,6 +155,7 @@ final class PreviewSession {
         LevelRenderEvents.BEFORE_BLOCK_OUTLINE.register((context, outline) -> !hidePortalOutline(outline.pos()));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             tickNestedHandoff(client);
+            if (heldPip != null && heldPip.live != null) heldPip.observe(client);
             Active session = active;
             if (session == null) {
                 tickDistant(client);
@@ -398,7 +427,7 @@ final class PreviewSession {
         Active current = active;
         if (!hasArrivalSource(client, current, landing)) return null;
         return drawArrival(client, current, landing.position().add(0, client.player.getEyeHeight(), 0),
-                landing.yaw(), landing.pitch(), current.lastProjection, true, null);
+                landing.yaw(), landing.pitch(), current.lastProjection, true, null, null);
     }
 
     static com.versyi.clientsideportals.transition.SnapshotArrival retainArrival(Minecraft client, NetherLanding landing) {
@@ -421,11 +450,16 @@ final class PreviewSession {
                 client.hasSingleplayerServer() && target.equals("minecraft:the_end"));
         if (Math.abs(net.minecraft.util.Mth.wrapDegrees(facing.yaw() - landing.yaw())) > 1f
                 || Math.abs(facing.pitch() - landing.pitch()) > 1f) return null;
-        return retainObservedArrival(client, landing, current);
+        return retainObservedArrival(client, landing, current, destination);
     }
 
     private static com.versyi.clientsideportals.transition.SnapshotArrival retainObservedArrival(
             Minecraft client, NetherLanding landing, Active current) {
+        return retainObservedArrival(client, landing, current, null);
+    }
+
+    private static com.versyi.clientsideportals.transition.SnapshotArrival retainObservedArrival(
+            Minecraft client, NetherLanding landing, Active current, ClientLevel destination) {
         // Validate coverage without submitting a GPU frame before the respawn
         // packet can install the destination. This view is never shown until the
         // committed destination actually draws its authoritative camera.
@@ -436,7 +470,8 @@ final class PreviewSession {
                 || current.select(view.clip(), view.bounds(), view.eye(),
                         client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
         current.arrivalReferences++;
-        var child = detachNestedForArrival(client, current);
+        var graph = PIP_END_ROOT_FIXTURE && destination != null ? retainPipEnd(client, destination, landing, current) : null;
+        var child = graph == null ? detachNestedForArrival(client, current) : null;
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
             private boolean closed;
 
@@ -448,8 +483,9 @@ final class PreviewSession {
                         || current.snapshotForDisplay.blockState(BlockPos.containing(eye)).isEmpty()) return null;
                 current.target(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
                 if (child != null && !child.closed) child.observeDestination(minecraft);
+                if (graph != null && !graph.closed) graph.observe(minecraft);
                 return drawArrival(minecraft, current, eye, yaw, pitch,
-                        projection == null ? current.lastProjection : projection, false, child);
+                        projection == null ? current.lastProjection : projection, false, child, graph);
             }
 
             @Override public void warm() {
@@ -460,6 +496,8 @@ final class PreviewSession {
             }
 
             @Override public boolean canReveal() {
+                if (graph != null && !graph.closed)
+                    return graph.live != null && (!graph.heldVisible || graph.liveFrame == worldFrames);
                 return child == null || child.closed
                         || child.liveLevel != null && (!child.heldVisible || child.liveDrawFrame == worldFrames);
             }
@@ -471,6 +509,7 @@ final class PreviewSession {
                     child.heldOutput = null;
                     if (!child.closed && child.liveLevel == null) closeHandoff(child);
                 }
+                if (graph != null && graph.live == null) graph.close();
                 current.arrivalReferences--;
                 retireIfUnused(current);
             }
@@ -499,7 +538,7 @@ final class PreviewSession {
     }
 
     private static com.mojang.blaze3d.pipeline.RenderTarget drawArrival(Minecraft client, Active current,
-            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate, NestedHandoff child) {
+            Vec3 worldEye, float yaw, float pitch, Matrix4f projection, boolean validate, NestedHandoff child, PipHeldGraph graph) {
         var view = arrivalView(current, worldEye, yaw, pitch, projection);
         var eye = view.eye();
         var clip = view.clip();
@@ -541,7 +580,15 @@ final class PreviewSession {
                     && !validate) arrivalWeatherPasses++;
             if (!validate) UnreadySections.draw(encoder, current.target.target(), current.anchor,
                     current.visibleMissingSections(), clip, plane, null);
-            encoder.submit();
+            try (var pinned = graph == null ? null : graph.encode(client, encoder, current.target.target(),
+                    sectionOrigin(current.anchor), eye, clip, new TextCameraAngles(yaw, pitch))) {
+                if (graph != null) graph.heldVisible = pinned != null;
+                encoder.submit();
+                if (pinned != null) {
+                    pipHeldFrames++;
+                    pipLastHeldTarget = current.target.target();
+                }
+            }
             landingFrames++;
             return current.target.target();
         } catch (RuntimeException failure) {
@@ -639,6 +686,7 @@ final class PreviewSession {
             drawPrimary(context);
         } finally {
             drawAdoptedChild(context);
+            if (PIP_END_ROOT_FIXTURE) drawAdoptedPip(context);
         }
     }
 
@@ -901,6 +949,11 @@ final class PreviewSession {
             long submit = PreviewTiming.start();
             encoder.submit();
             PreviewTiming.submit(submit);
+            if (PIP_END_ROOT_FIXTURE && endGraph instanceof PipBranchFrame frame
+                    && session.lastPipPaint.equals(frame.signature())) {
+                var publication = frame.presented(client, session);
+                if (publication != null) session.pipPresented = publication;
+            }
             if (complete) {
                 session.establishedLive = true;
                 session.lastNativeSections = session.selectedNativeSections;
@@ -1060,7 +1113,172 @@ final class PreviewSession {
         }
     }
 
+    private record PipRevision(SnapshotRegion region, Object models, boolean ambient, int biomeBlend, boolean leaves) {}
+    private record PipLanding(String dimension, Vec3 position, Object child) {}
+    private record PipPresented(PortalCacheScope scope, EndPortalPatch source, PipRevision revision, long age,
+            PipBorrow root, List<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>> resources) {}
+
+    private static final class PipHeldGraph implements AutoCloseable {
+        final PortalLease.Identity<PortalCacheScope, Object, PipRevision> identity;
+        final PortalCrossingResources<PortalCacheScope, Object, PipRevision, PipEdge, Active, RenderTarget> assets;
+        final CachedPortalRoute.PreparedNested first;
+        final PipEdge firstEdge;
+        final NestedPortalView.Geometry publishedGeometry;
+        final Vec3 publishedEye;
+        final ClientLevel expectedLevel;
+        ClientLevel live;
+        boolean closed;
+        boolean heldVisible;
+        long liveFrame = -1;
+
+        PipHeldGraph(PortalLease.Identity<PortalCacheScope, Object, PipRevision> identity,
+                PortalCrossingResources<PortalCacheScope, Object, PipRevision, PipEdge, Active, RenderTarget> assets,
+                CachedPortalRoute.PreparedNested first, PipEdge firstEdge, NestedPortalView.Geometry publishedGeometry,
+                Vec3 publishedEye, ClientLevel expectedLevel) {
+            this.identity = identity;
+            this.assets = assets;
+            this.first = first;
+            this.firstEdge = firstEdge;
+            this.publishedGeometry = publishedGeometry;
+            this.publishedEye = publishedEye;
+            this.expectedLevel = expectedLevel;
+        }
+
+        boolean current(Minecraft client) {
+            var rev = identity.revision();
+            return !closed && identity.worldScope().equals(PortalCacheScope.current(client))
+                    && rev.models == client.getModelManager().getBlockStateModelSet()
+                    && rev.ambient == client.options.ambientOcclusion().get()
+                    && rev.biomeBlend == client.options.biomeBlendRadius().get()
+                    && rev.leaves == client.options.cutoutLeaves().get();
+        }
+
+        void observe(Minecraft client) {
+            if (!current(client) || client.level != expectedLevel) { close(); return; }
+            var check = first.live(client.level);
+            if (check == CachedPortalRoute.PreparedNested.Live.DIFFERENT
+                    || live != null && check != CachedPortalRoute.PreparedNested.Live.EXACT
+                    || live != null && (client.player == null
+                    || client.player.getEyePosition().distanceToSqr(first.center()) > MAX_DISTANCE * MAX_DISTANCE)) {
+                close();
+            } else if (check == CachedPortalRoute.PreparedNested.Live.EXACT
+                    && live == null && assets.adoptLive(identity, true, true)) {
+                live = client.level;
+            }
+        }
+
+        PortalCrossingResources.Frame<PipEdge, Active, RenderTarget> encode(Minecraft client,
+                com.mojang.renderpearl.api.commands.CommandEncoder encoder, RenderTarget output, Vec3 origin,
+                Vec3 eye, Matrix4f clip, TextCameraAngles angles) {
+            if (!current(client) || client.level != expectedLevel) return null;
+            var frame = assets.borrow(true).orElse(null);
+            if (frame == null) return null;
+            try {
+                for (var entry : frame.draws()) {
+                    if (entry.view() != firstEdge) continue;
+                    var geometry = NestedPortalView.geometry(first, origin, entry.scene().anchor, eye, clip,
+                            new Vector4f(0, 0, 0, 1), ApertureSectionCull.Bounds.FULL, angles,
+                            client.options.fov().get(), client.options.getEffectiveRenderDistance() * 64f);
+                    if (geometry == null) break;
+                    var texels = geometry.aperture() == null
+                            ? publishedScreenTexels(geometry, publishedGeometry.source(), origin.add(eye).subtract(publishedEye))
+                            : geometry.apertureUvs();
+                    if (texels.isEmpty()) break;
+                    DetachedPortalRenderer.compose(encoder, PortalDrawRequest.stable(
+                            entry.target(), output, geometry.source(), geometry.quads(), texels));
+                    return frame; // caller closes only after submitting the encoded borrow
+                }
+                frame.close();
+                return null;
+            } catch (RuntimeException failure) {
+                frame.close();
+                throw failure;
+            }
+        }
+
+        private static List<List<org.joml.Vector2fc>> publishedScreenTexels(NestedPortalView.Geometry now,
+                Matrix4f published, Vec3 delta) {
+            // The held target has the End aperture's native aspect, not the
+            // wider live host's screen UVs. Sample its actual submitted camera.
+            var result = new ArrayList<List<org.joml.Vector2fc>>();
+            for (var quad : now.quads()) {
+                var texels = new ArrayList<org.joml.Vector2fc>();
+                for (var p : quad) {
+                    var clip = new Vector4f((float) (p.x() + delta.x), (float) (p.y() + delta.y),
+                            (float) (p.z() + delta.z), 1).mul(published);
+                    if (!clip.isFinite() || clip.w <= 1e-4f) return List.of();
+                    texels.add(new org.joml.Vector2f(Math.clamp(.5f + .5f * clip.x / clip.w, 0, 1),
+                            Math.clamp(.5f + .5f * clip.y / clip.w, 0, 1)));
+                }
+                result.add(List.copyOf(texels));
+            }
+            return List.copyOf(result);
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            if (heldPip == this) {
+                heldPip = null;
+                pipLastHeldTarget = null;
+            }
+            assets.close();
+        }
+    }
+
+    private static PipRevision pipRevision(Active root) {
+        return new PipRevision(root.snapshotForDisplay, root.models, root.ambientOcclusion,
+                root.biomeBlendRadius, root.cutoutLeaves);
+    }
+
+    private static PipHeldGraph retainPipEnd(Minecraft client, ClientLevel destination, NetherLanding landing, Active root) {
+        var submitted = root.pipPresented;
+        if (submitted == null || !submitted.source.equals(root.endOpening)
+                || !submitted.scope.equals(PortalCacheScope.current(client)) || !submitted.revision.equals(pipRevision(root))
+                || submitted.root.source.prepared == null) return null;
+        var edge = submitted.root.source;
+        var first = edge.prepared;
+        var opening = first.nether() == null ? first.end() : first.nether();
+        var identity = new PortalLease.Identity<PortalCacheScope, Object, PipRevision>(submitted.scope, submitted.source,
+                new PipLanding(destination.dimension().identifier().toString(), landing.position(), opening), submitted.revision);
+        var pinned = PortalCrossingResources.retainPresented(identity, identity, submitted.resources, submitted.age, true).orElse(null);
+        if (pinned == null) return null;
+        if (heldPip != null) heldPip.close();
+        heldPip = new PipHeldGraph(identity, pinned, first, edge, submitted.root.aperture,
+                root.endTransform.landingEye(), destination);
+        return heldPip;
+    }
+
+    private static void drawAdoptedPip(LevelRenderContext context) {
+        var hold = heldPip;
+        var client = Minecraft.getInstance();
+        if (hold == null || hold.live != client.level || !hold.current(client)
+                || hold.first.live(client.level) != CachedPortalRoute.PreparedNested.Live.EXACT) return;
+        var camera = context.levelState().cameraRenderState;
+        var output = context.gameRenderer().mainRenderTarget();
+        if (camera == null || !camera.initialized || !camera.isFirstPerson || camera.isPanoramicMode
+                || output == null || !output.hasDepth()) return;
+        var origin = sectionOrigin(SectionPos.of(BlockPos.containing(hold.first.center())));
+        var eye = camera.pos.subtract(origin);
+        var clip = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix)
+                .translate((float) -eye.x, (float) -eye.y, (float) -eye.z);
+        var encoder = RenderSystem.getDevice().createCommandEncoder();
+        try (var frame = hold.encode(client, encoder, output, origin, eye, clip,
+                new TextCameraAngles(camera.yRot, camera.xRot))) {
+            if (frame != null) {
+                encoder.submit();
+                hold.liveFrame = worldFrames;
+                pipLiveFrames++;
+            }
+        } catch (RuntimeException failure) {
+            hold.close();
+        }
+    }
+
     private static boolean adoptedHandoff(ClientLevel level, Object opening) {
+        var graph = heldPip;
+        if (graph != null && graph.live == level && !graph.closed
+                && (opening.equals(graph.first.nether()) || opening.equals(graph.first.end()))) return true;
         var carried = nestedHandoff;
         return carried != null && carried.liveLevel == level && !carried.closed
                 && (opening.equals(carried.prepared.nether()) || opening.equals(carried.prepared.end()));
@@ -1583,6 +1801,10 @@ final class PreviewSession {
                     queueNearby(scene, client, prepared.region(), prepared.light());
                     edge.scene = scene;
                     edge.prepared = prepared;
+                    if (PIP_END_ROOT_FIXTURE && depth < 0) {
+                        scene.pipManaged = true;
+                        edge.sceneOwner = new PortalCrossingResources.Resource<>(scene, RenderSystem::queueFencedTask, scene::close);
+                    }
                 } catch (RuntimeException unavailable) {
                     scene.close();
                     return null;
@@ -1673,6 +1895,7 @@ final class PreviewSession {
         final NestedPortalView reader = new NestedPortalView();
         Active scene;
         CachedPortalRoute.PreparedNested prepared;
+        PortalCrossingResources.Resource<Active> sceneOwner;
         PipDirty dirty;
         PipBranchDirty branchDirty;
         long touched;
@@ -1739,7 +1962,9 @@ final class PreviewSession {
 
         PipEdge(Active owner) { this.owner = owner; }
         void release() {
-            if (scene != null) RenderSystem.queueFencedTask(scene::close);
+            if (sceneOwner != null) sceneOwner.retire();
+            else if (scene != null) RenderSystem.queueFencedTask(scene::close);
+            sceneOwner = null;
             scene = null;
             prepared = null;
             dirty = null;
@@ -1792,6 +2017,24 @@ final class PreviewSession {
         @Override public Object signature() {
             return new PipBranchSignature(paint(), sorted.stream().map(PipBranchDraw::children).toList(), roots);
         }
+
+        PipPresented presented(Minecraft client, Active root) {
+            // This first End proof adopts one first-child path, but all of its
+            // already composited descendants are retained and pinned separately.
+            if (roots.size() != 1 || sorted.size() < 2) return null;
+            var scope = PortalCacheScope.current(client);
+            if (scope == null) return null;
+            var actual = new ArrayList<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>>();
+            for (var entry : sorted) {
+                var edge = entry.current.view.edge;
+                var scene = edge.scene;
+                if (scene == null || edge.sceneOwner == null || scene.pipTargetOwner == null || edge.published <= 0)
+                    return null;
+                actual.add(new PortalCrossingResources.Presented<>(edge, edge.sceneOwner, scene.pipTargetOwner));
+            }
+            return new PipPresented(scope, root.endOpening, pipRevision(root), worldFrames, roots.getFirst(), List.copyOf(actual));
+        }
+
 
         @Override public void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                                    com.mojang.blaze3d.pipeline.RenderTarget outerTarget) {
@@ -1962,6 +2205,9 @@ final class PreviewSession {
         Vec3 lastNetherCamera;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
         PreviewTarget target;
+        PipPresented pipPresented;
+        boolean pipManaged;
+        PortalCrossingResources.Resource<RenderTarget> pipTargetOwner;
         SnapshotAtmosphere atmosphere = SnapshotAtmosphere.NEUTRAL;
         SnapshotRegion snapshotForDisplay;
         SnapshotBlockLight snapshotLight;
@@ -2721,11 +2967,16 @@ final class PreviewSession {
             int w = Math.max(1, width);
             int h = Math.max(1, height);
             if (target != null && target.target().width == w && target.target().height == h) return;
-            if (target != null) {
+            if (pipTargetOwner != null) pipTargetOwner.retire();
+            else if (target != null) {
                 PreviewTarget old = target;
                 RenderSystem.queueFencedTask(old::close);
             }
             target = new PreviewTarget(w, h, lighting);
+            if (pipManaged) {
+                PreviewTarget owned = target;
+                pipTargetOwner = new PortalCrossingResources.Resource<>(owned.target(), RenderSystem::queueFencedTask, owned::close);
+            }
             terrainCache.invalidate();
         }
 
@@ -2734,7 +2985,8 @@ final class PreviewSession {
             if (pip != null) { pip.closeTail(0); pip.clearBranches(); }
             finishPlan();
             resident.values().forEach(Resident::close);
-            if (target != null) target.close();
+            if (pipTargetOwner != null) pipTargetOwner.retire();
+            else if (target != null) target.close();
         }
     }
 }
