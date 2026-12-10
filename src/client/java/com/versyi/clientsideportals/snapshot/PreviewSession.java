@@ -1824,7 +1824,7 @@ final class PreviewSession {
                                     chosen.geometry.eye(), bounds, chosen.geometry.textCamera(), chosen.clip,
                                     chosen.window, chosen.logicalViewport);
                         }
-                        return branchChildren(client, scope, parent, frame, now, views);
+                        return branchChildren(client, scope, parent, frame, now, views, chosen == null);
                     });
 
             var output = new java.util.HashMap<Integer, PipRenderable>();
@@ -1876,7 +1876,7 @@ final class PreviewSession {
 
         private List<PortalViewGraph.Projection<PipWork>> branchChildren(Minecraft client, PortalCacheScope scope,
                 PipParent parent, PortalPixelPolicy.Framebuffer frame, long now,
-                java.util.IdentityHashMap<PortalViewGraph.Projection<PipWork>, PipView> views) {
+                java.util.IdentityHashMap<PortalViewGraph.Projection<PipWork>, PipView> views, boolean liveRoot) {
             var bucket = branches.computeIfAbsent(parent.scene, PipBranchBucket::new);
             var origin = sectionOrigin(parent.scene.anchor);
             var snapshot = parent.scene.snapshotForDisplay;
@@ -1907,7 +1907,7 @@ final class PreviewSession {
                 }
                 edge.touched = now;
                 var view = materialize(client, scope, parent, edge, origin,
-                        new NestedPortalView.Candidate(child.sighting(), child.witness()), frame, now, -1);
+                        new NestedPortalView.Candidate(child.sighting(), child.witness()), frame, now, -1, liveRoot);
                 if (view == null) continue;
                 var key = new PipWork(view.edge.prepared.region(), view.geometry.target(), view.geometry.exit(),
                         view.geometry.eye(), view.geometry.textCamera(), view.clip, view.window);
@@ -1980,11 +1980,16 @@ final class PreviewSession {
                         + ", clip=" + parent.clip + ", exit=" + parent.exit + ", bounds=" + parent.bounds;
                 return null;
             }
-            return materialize(client, scope, parent, edge, origin, candidate, frame, now, depth);
+            return materialize(client, scope, parent, edge, origin, candidate, frame, now, depth, false);
+        }
+
+        private static boolean returnsToLiveNetherRoot(PipParent parent, CachedPortalRoute.PreparedNested child) {
+            var live = parent.scene.viewer;
+            return live != null && live.equals(child.region().destination());
         }
 
         private PipView materialize(Minecraft client, PortalCacheScope scope, PipParent parent, PipEdge edge,
-                Vec3 origin, NestedPortalView.Candidate candidate, PortalPixelPolicy.Framebuffer frame, long now, int depth) {
+                Vec3 origin, NestedPortalView.Candidate candidate, PortalPixelPolicy.Framebuffer frame, long now, int depth, boolean liveRoot) {
             var opening = candidate.sighting().opening();
             edge.proof = "visible " + opening + " via " + candidate.witness();
             if (!(opening instanceof PortalOpening) && !(opening instanceof EndPortalPatch)) return null;
@@ -1994,10 +1999,20 @@ final class PreviewSession {
             }
             if (edge.scene == null) {
                 var prepared = index.get(candidate.sighting());
-                if (prepared == null) {
+                boolean newlyRead = prepared == null;
+                if (newlyRead) {
                     edge.reader.start(now);
                     prepared = edge.reader.takeReady(now);
                     if (prepared == null) { edge.proof += " (awaiting valid cache)"; return null; }
+                }
+                // The live root owns this physical opening. Its direct child must
+                // not render a detached duplicate of the host. Deeper encounters
+                // are still valid; do not remember this rejection as a route.
+                if (liveRoot && returnsToLiveNetherRoot(parent, prepared)) {
+                    edge.proof += " (exact live-root return suppressed)";
+                    return null;
+                }
+                if (newlyRead) {
                     index.put(candidate.sighting(), prepared);
                     if (depth < 0 && index.size() > PIP_DISCOVERY_WORK * 4)
                         index.remove(index.keySet().iterator().next());
