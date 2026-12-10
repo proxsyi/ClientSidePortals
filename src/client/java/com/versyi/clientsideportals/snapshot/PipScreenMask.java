@@ -51,14 +51,14 @@ final class PipScreenMask {
             if (!projected.isFinite()) return new PipScreenMask(List.of(), frame);
             polygon.add(projected);
         }
-        // Minecraft uses a zero-to-one clip depth with reversed Z. Clip in
-        // homogeneous coordinates before dividing so a near-plane edge stays finite.
+        // Match the host's proven camera/near planes. Live OpenGL can report
+        // signed depth here; assuming zero-to-one rejects real distant apertures.
+        // The render pipeline owns the backend-specific far-depth convention.
         polygon = clip3d(polygon, v -> v.w - EPSILON);
         polygon = clip3d(polygon, v -> v.w + v.x);
         polygon = clip3d(polygon, v -> v.w - v.x);
         polygon = clip3d(polygon, v -> v.w + v.y);
         polygon = clip3d(polygon, v -> v.w - v.y);
-        polygon = clip3d(polygon, v -> v.z);
         polygon = clip3d(polygon, v -> v.w - v.z);
         List<Point> pixels = new ArrayList<>(polygon.size());
         for (var vertex : polygon) {

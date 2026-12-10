@@ -74,7 +74,7 @@ final class PreviewSession {
         if (current == null || current.pip == null) return "active=" + (current == null ? "none" : current.viewer)
                 + ", native frames=" + frames;
         return "active=" + current.viewer + ", native frames=" + frames + ", indexed=" + pipIndexedLinks
-                + ", last sizes=" + pipLastDraw + ", stages=" + current.pip.edges.stream()
+                + ", last sizes=" + pipLastDraw + ", root=" + current.pip.proof + ", stages=" + current.pip.edges.stream()
                 .map(edge -> edge.scene == null ? "unprepared" : edge.scene.viewer + ":resident=" + edge.scene.resident.size()
                         + ", visible=" + edge.scene.visible.size() + ", exact missing=" + edge.scene.visibleMissingSections().size()
                         + ", pending=" + edge.scene.pendingNative.size()).toList();
@@ -1220,6 +1220,7 @@ final class PreviewSession {
         final ArrayList<PipEdge> edges = new ArrayList<>();
         final java.util.Map<PortalOpening, CachedPortalRoute.PreparedNested> index = new java.util.HashMap<>();
         PortalCacheScope indexedScope;
+        String proof = "not projected";
 
         PipFrame prepare(Minecraft client, Active root, Matrix4f clip, Vector4f exit, Vec3 eye, Matrix4f source,
                          List<? extends Vector3fc> mask, TextCameraAngles angles, long now) {
@@ -1240,7 +1241,13 @@ final class PreviewSession {
                 if (outer == null || projected.coverage().coveredPixels() > outer.coverage().coveredPixels()) outer = projected;
             }
             var bounds = ApertureSectionCull.fromVisibleMask(source, mask);
-            if (outer == null || bounds == null || !outer.coverage().onScreen()) return null;
+            if (outer == null || bounds == null || !outer.coverage().onScreen()) {
+                if (proof.equals("not projected")) proof = "faces=" + mask.size() / 4 + ", mask="
+                        + (outer == null ? null : outer.coverage()) + ", vertices="
+                        + mask.stream().limit(4).map(p -> new Vector4f(p, 1).mul(source).toString()).toList();
+                return null;
+            }
+            proof = "clipped visible";
             var start = new PipWork(root, new Matrix4f(clip), new Vector4f(exit), eye, angles, outer);
             var first = new PipParent(root, clip, exit, eye, bounds, angles, outer);
             var available = new java.util.HashMap<PipWork, PipView>();
