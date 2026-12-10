@@ -124,8 +124,9 @@ public final class PipMixedTest implements FabricClientGameTest {
 
             // The inherited one-child sampler uses five fractions per axis. The measured root
             // bounds had their center sample at NDC Y=.111; the portal center was -.044 at
-            // 9 degrees, between samples. Aim at the occupied tile rather than widening it.
-            server.runCommand(N + "tp @a 8.25 65 0.62 0 15");
+            // 9 degrees, between samples. Recompute the projected lower frame edge too:
+            // 25 degrees brings the projected tile and the moving sample row together.
+            server.runCommand(N + "tp @a 8.25 65 0.62 0 25");
             context.waitFor(client -> Math.abs(client.player.getZ() - .62) < .04, 100);
             long needs = 3;
             try {
