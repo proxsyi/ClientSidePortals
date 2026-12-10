@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -62,7 +63,7 @@ public final class PreviewMeshProbe {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !NativeScreenPlanes.available()) return;
         PreviewTarget.register();
         PortalWeather.register();
-        PortalComposite.register();
+        DetachedPortalRenderer.register();
         PortalPixelSwirl.register();
         PortalSeam.register();
         PreviewDrops.register();

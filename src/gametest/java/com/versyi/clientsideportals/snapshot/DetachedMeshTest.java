@@ -1,5 +1,8 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.render.DetachedPortalRenderer;
+import com.versyi.clientsideportals.render.PortalDrawRequest;
+import com.versyi.clientsideportals.render.PortalRasterWindow;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.SharedConstants;
@@ -128,8 +131,8 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     limited.draw(client, meshes, glass, compiled.transparencyState, projection, noClip, eye, window);
                     clearHost(fullHost, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
                     clearHost(limitedHost, RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE);
-                    PortalComposite.draw(full.target(), fullHost.target(), new Matrix4f(), offCenter);
-                    PortalComposite.draw(limited.target(), limitedHost.target(), new Matrix4f(), offCenter);
+                    DetachedPortalRenderer.compose(PortalDrawRequest.screen(full.target(), fullHost.target(), new Matrix4f(), List.of(offCenter), 0));
+                    DetachedPortalRenderer.compose(PortalDrawRequest.screen(limited.target(), limitedHost.target(), new Matrix4f(), List.of(offCenter), 0));
                     colorsBack(full, fullTerrain);
                     colorsBack(limited, limitedTerrain);
                     colorsBack(fullHost, fullAperture);
@@ -145,11 +148,11 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     var mask = List.<org.joml.Vector3fc>of(
                             new Vector3f(-0.5f, -0.5f, 0.5f), new Vector3f(0.5f, -0.5f, 0.5f),
                             new Vector3f(0.5f, 0.5f, 0.5f), new Vector3f(-0.5f, 0.5f, 0.5f));
-                    PortalComposite.draw(shown.target(), host.target(), new Matrix4f(), mask);
-                    PortalComposite.draw(shown.target(), foreground.target(), new Matrix4f(), mask);
-                    PortalComposite.draw(shown.target(), half.target(), new Matrix4f(), mask, 0.5f);
-                    PortalComposite.drawTiles(shown.target(), tiled.target(), new Matrix4f(),
-                            List.of(tile(-0.8f, -0.3f), tile(0.3f, 0.8f)), 0);
+                    DetachedPortalRenderer.compose(PortalDrawRequest.screen(shown.target(), host.target(), new Matrix4f(), List.of(mask), 0));
+                    DetachedPortalRenderer.compose(PortalDrawRequest.screen(shown.target(), foreground.target(), new Matrix4f(), List.of(mask), 0));
+                    DetachedPortalRenderer.compose(PortalDrawRequest.screen(shown.target(), half.target(), new Matrix4f(), List.of(mask), 0.5f));
+                    DetachedPortalRenderer.compose(PortalDrawRequest.screen(shown.target(), tiled.target(), new Matrix4f(),
+                            List.of(tile(-0.8f, -0.3f), tile(0.3f, 0.8f)), 0));
                     Screenshot.takeScreenshot(tiled.target(), image -> {
                         try (image) {
                             int outside = image.getPixel(0, 0);
