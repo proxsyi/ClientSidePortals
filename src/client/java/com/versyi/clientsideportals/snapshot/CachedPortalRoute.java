@@ -23,6 +23,15 @@ interface CachedPortalRoute<P> {
     boolean matches(BlockState block);
     Optional<P> opening(ClientLevel level, BlockPos pos, Vec3 eye);
     boolean active(ClientLevel level, P opening);
+    Optional<P> snapshotOpening(SnapshotRegion region, BlockPos pos, Vec3 eye);
+    PreparedNested prepareNested(Path directory, P opening, Codec<PalettedContainer<BlockState>> codec) throws IOException;
+
+    record PreparedNested(PortalOpening nether, EndPortalPatch end, SnapshotRegion.EndArrival arrival,
+                          SnapshotRegion region, SnapshotBlockLight light) {}
+
+    default Optional<Sighting<P>> snapshotSight(SnapshotRegion region, BlockPos pos, Vec3 eye) {
+        return snapshotOpening(region, pos, eye).map(opening -> new Sighting<>(this, opening));
+    }
 
     /** Worker thread: use only the confirmed opening, local cache and snapshot codec. */
     Activation prepare(Path directory, P opening, Codec<PalettedContainer<BlockState>> codec) throws IOException;
@@ -43,6 +52,10 @@ interface CachedPortalRoute<P> {
     }
 
     record Sighting<P>(CachedPortalRoute<P> route, P opening) {
+        PreparedNested prepareNested(Path directory, Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            return route.prepareNested(directory, opening, codec);
+        }
+
         boolean active(ClientLevel level) { return route.active(level, opening); }
 
         Activation prepare(Path directory, Codec<PalettedContainer<BlockState>> codec) throws IOException {
@@ -55,6 +68,18 @@ interface CachedPortalRoute<P> {
 
         @Override public Optional<PortalOpening> opening(ClientLevel level, BlockPos pos, Vec3 eye) {
             return PortalOpening.at(level, pos);
+        }
+
+        @Override public Optional<PortalOpening> snapshotOpening(SnapshotRegion region, BlockPos pos, Vec3 eye) {
+            return PortalOpening.at(region.destinationDimension(), pos, region::blockState, true);
+        }
+
+        @Override public PreparedNested prepareNested(Path directory, PortalOpening opening,
+                Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            Path file = NetherSnapshots.fileFor(directory, opening);
+            if (!Files.isRegularFile(file)) return null;
+            var region = SnapshotRegion.read(file, opening, codec);
+            return new PreparedNested(opening, null, null, region, SnapshotBlockLight.rebuild(region));
         }
 
         @Override public boolean active(ClientLevel level, PortalOpening opening) {
@@ -90,6 +115,19 @@ interface CachedPortalRoute<P> {
         @Override public Optional<EndPortalPatch> opening(ClientLevel level, BlockPos pos, Vec3 eye) {
             return EndPortalPatch.at(level, pos)
                     .filter(opening -> eye.y > EndViewTransform.center(opening).y + 0.025);
+        }
+
+        @Override public Optional<EndPortalPatch> snapshotOpening(SnapshotRegion region, BlockPos pos, Vec3 eye) {
+            return EndPortalPatch.at(region.destinationDimension(), pos, region::blockState)
+                    .filter(opening -> eye.y > EndViewTransform.center(opening).y + 0.025);
+        }
+
+        @Override public PreparedNested prepareNested(Path directory, EndPortalPatch opening,
+                Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            Path file = NetherSnapshots.fileFor(directory.resolve("end-routes"), opening.key());
+            if (!Files.isRegularFile(file)) return null;
+            var arrival = SnapshotRegion.readEnd(file, opening, codec);
+            return new PreparedNested(null, opening, arrival, arrival.region(), SnapshotBlockLight.rebuild(arrival.region()));
         }
 
         @Override public boolean active(ClientLevel level, EndPortalPatch opening) {

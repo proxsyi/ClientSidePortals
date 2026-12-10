@@ -12,6 +12,7 @@ import java.util.Properties;
 public final class PortalSettings {
     private static final String SNAPSHOT_ARRIVAL = "snapshotArrival";
     private static final String DESTINATION_PRECIPITATION = "destinationPrecipitation";
+    private static final String NESTED_PORTAL_PREVIEWS = "nestedPortalPreviews";
 
     /** Keep disk I/O separate from Fabric initialization for isolated settings tests. */
     private static final class ClientConfig {
@@ -19,7 +20,7 @@ public final class PortalSettings {
         static Values values = read(FILE);
     }
 
-    record Values(boolean snapshotArrival, boolean destinationPrecipitation) {}
+    record Values(boolean snapshotArrival, boolean destinationPrecipitation, boolean nestedPortalPreviews) {}
 
     private PortalSettings() {}
 
@@ -35,6 +36,12 @@ public final class PortalSettings {
         return ClientConfig.values.destinationPrecipitation();
     }
 
+    public static boolean nestedPortalPreviews() {
+        String fixture = System.getProperty("clientSidePortals.testNestedPortalPreviews");
+        return fixture != null && FabricLoader.getInstance().isDevelopmentEnvironment()
+                ? Boolean.parseBoolean(fixture) : ClientConfig.values.nestedPortalPreviews();
+    }
+
     public static boolean legacyTransitionTest() {
         return FabricLoader.getInstance().isDevelopmentEnvironment()
                 && Boolean.getBoolean("clientSidePortals.testLegacyTransition");
@@ -42,9 +49,10 @@ public final class PortalSettings {
 
     static Values read(Path file) {
         var settings = readProperties(file);
-        // Keep snapshot arrival and destination weather on unless explicitly configured.
+        // Missing keys in existing configs preserve the defaults.
         return new Values(!"false".equalsIgnoreCase(settings.getProperty(SNAPSHOT_ARRIVAL)),
-                Boolean.parseBoolean(settings.getProperty(DESTINATION_PRECIPITATION, "true")));
+                Boolean.parseBoolean(settings.getProperty(DESTINATION_PRECIPITATION, "true")),
+                Boolean.parseBoolean(settings.getProperty(NESTED_PORTAL_PREVIEWS, "true")));
     }
 
     private static Properties readProperties(Path file) {
@@ -63,13 +71,18 @@ public final class PortalSettings {
     }
 
     static void setSnapshotArrival(boolean enabled) {
-        ClientConfig.values = new Values(enabled, ClientConfig.values.destinationPrecipitation());
+        ClientConfig.values = new Values(enabled, ClientConfig.values.destinationPrecipitation(), ClientConfig.values.nestedPortalPreviews());
         save(SNAPSHOT_ARRIVAL, enabled);
     }
 
     static void setDestinationPrecipitation(boolean enabled) {
-        ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(), enabled);
+        ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(), enabled, ClientConfig.values.nestedPortalPreviews());
         save(DESTINATION_PRECIPITATION, enabled);
+    }
+
+    static void setNestedPortalPreviews(boolean enabled) {
+        ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(), destinationPrecipitation(), enabled);
+        save(NESTED_PORTAL_PREVIEWS, enabled);
     }
 
     private static void save(String key, boolean enabled) {
