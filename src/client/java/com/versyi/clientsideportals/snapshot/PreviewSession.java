@@ -143,12 +143,7 @@ final class PreviewSession {
             active = next;
             queueNearby(client, region, light);
             if (early != null) next.pendingNative.putAll(early.take(client));
-            if (confirmedReturn && client.player != null && client.gameRenderer.mainCamera() != null) {
-                var camera = client.gameRenderer.mainCamera();
-                var projection = camera.getViewRotationProjectionMatrix(new Matrix4f())
-                        .mul(camera.getViewRotationMatrix(new Matrix4f()).invert());
-                next.predictTurn(client, client.player.getEyePosition(), projection);
-            }
+            next.seedLikelyViews(client);
             next.pumpNative();
         } catch (RuntimeException failure) {
             stop();
@@ -171,6 +166,8 @@ final class PreviewSession {
         var next = new Active(level, viewer, region.destination(), null, null);
         try {
             queueNearby(next, client, region, light);
+            next.seedLikelyViews(client);
+            next.pumpNative();
             distant = next;
         } catch (RuntimeException failure) {
             next.close();
@@ -1190,6 +1187,17 @@ final class PreviewSession {
             return x * x + y * y + z * z > threshold * threshold;
         }
 
+        void seedLikelyViews(Minecraft client) {
+            if (viewer == null || client.player == null || client.gameRenderer.mainCamera() == null) return;
+            var camera = client.gameRenderer.mainCamera();
+            var projection = camera.getViewRotationProjectionMatrix(new Matrix4f())
+                    .mul(camera.getViewRotationMatrix(new Matrix4f()).invert());
+            Vec3 eye = client.player.getEyePosition();
+            predictTurn(client, eye, projection);
+            Vec3 fromCenter = eye.subtract(NetherViewTransform.center(viewer));
+            predictOpposite(client, eye, projection, viewer.axis() == Direction.Axis.X ? fromCenter.z : fromCenter.x);
+        }
+
         void predictTurn(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection) {
             if (plan == null || viewer == null) return;
             Vec3 fromCenter = sourceEye.subtract(NetherViewTransform.center(viewer));
@@ -1355,19 +1363,25 @@ final class PreviewSession {
             if (pendingNative.size() >= NATIVE_SPECULATIVE_IN_FLIGHT
                     || finishedNativePlan && exhaustedNativePlan == priority && exhaustedOppositePlan == oppositeWarmView) return;
             finishedNativePlan = false;
-            // Fill the thin guard ring before farther optional tiles. A large
-            // uniform margin can bury the next slight turn behind distant work.
-            for (int pass = 0; pass < 5; pass++) {
+            // Exact predicted apertures win over their hidden guard rings and
+            // distance alone. A far section in the likely opposite view must
+            // not wait behind an entire halo of disjoint, nearer sections.
+            // Deduplicate through pending/resident and keep the existing budgets.
+            for (int pass = 0; pass < 7; pass++) {
+                if ((pass == 0 || pass == 2 || pass == 4) && priority == null
+                        || (pass == 1 || pass == 3 || pass == 5) && oppositeWarmView == null) continue;
                 for (SectionPos section : plan.candidates) {
                     candidateChecks++;
                     if (resident.containsKey(section) || pendingNative.containsKey(section) || rejectedNative.contains(section))
                         continue;
                     boolean wanted = switch (pass) {
                         case 0 -> priority != null && priority.includes(anchor, section, false);
-                        case 1 -> priority != null && priority.includesFirstWarm(anchor, section);
-                        case 2 -> priority != null && priority.includes(anchor, section, true);
-                        case 3 -> nearEitherFace(section);
-                        default -> oppositeWarmView != null && oppositeWarmView.includes(anchor, section, true);
+                        case 1 -> oppositeWarmView != null && oppositeWarmView.includes(anchor, section, false);
+                        case 2 -> priority != null && priority.includesFirstWarm(anchor, section);
+                        case 3 -> oppositeWarmView != null && oppositeWarmView.includesFirstWarm(anchor, section);
+                        case 4 -> priority != null && priority.includes(anchor, section, true);
+                        case 5 -> oppositeWarmView != null && oppositeWarmView.includes(anchor, section, true);
+                        default -> nearEitherFace(section);
                     };
                     if (!wanted) continue;
                     var submitted = nativeMesher.submit(section);
@@ -1404,7 +1418,9 @@ final class PreviewSession {
                     if (entry.getValue().layers.isEmpty() || available.equals(anchor)
                             || priority != null && priority.includes(anchor, available, false)
                             || !visibleNow && lastCompleteView != null
-                                && lastCompleteView.includes(anchor, available, true)) continue;
+                                && lastCompleteView.includes(anchor, available, true)
+                            || !visibleNow && oppositeWarmView != null
+                                && oppositeWarmView.includesFirstWarm(anchor, available)) continue;
                     if (priority == null || !priority.includes(anchor, available, true)) {
                         if (visibleNow || !nearEitherFace(available)) { victim = available; break; }
                     }
