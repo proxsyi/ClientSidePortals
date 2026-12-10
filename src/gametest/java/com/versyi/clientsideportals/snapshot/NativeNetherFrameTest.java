@@ -85,6 +85,7 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             var stockWitness = new CompletableFuture<int[]>();
             var baseWitness = new CompletableFuture<int[]>();
             var variantWitness = new CompletableFuture<int[]>();
+            var authoredWitness = new CompletableFuture<int[]>();
             if (uvWitness) context.runOnClient(client -> {
                 var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
                 if (!"0.9.4+mc26.3".equals(loader.getModContainer("sodium").orElseThrow().getMetadata().getVersion().getFriendlyString())
@@ -149,7 +150,31 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                             PreviewTarget adjusted = uvWitness ? new PreviewTarget(w, h, region.lighting()) : null;
                             if (adjusted != null) adjusted.drawUploaded(client, encoder, diagnosticLayers, clip,
                                     new Vector4f(0, 0, 0, 1), localEye, null, atmosphere);
+                            var authored = uvWitness ? new PreviewTarget(w, h, region.lighting()) : null;
+                            if (authored != null) {
+                                var applied = SodiumMagmaPhaseProbe.authoredProjection(client);
+                                if (host.width != w || host.height != h
+                                        || host.getColorTexture().getFormat() != authored.target().getColorTexture().getFormat()
+                                        || host.getDepthTexture().getFormat() != authored.target().getDepthTexture().getFormat())
+                                    throw new AssertionError("Native and detached sampling require exact render surface format and dimensions");
+                                var state = client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
+                                var authoredEye = state.pos.subtract(0, 64, 0);
+                                applied.translate((float) -authoredEye.x, (float) -authoredEye.y, (float) -authoredEye.z);
+                                double maxCorner = SodiumMagmaPhaseProbe.cornerShift(clip, applied, w, h);
+                                LoggerFactory.getLogger("client_side_portals_test").info(
+                                        "Magma exact submitted clip vs camera helper: extent={}x{}, formats={}/{}, max corner displacement={}px, eye delta={}",
+                                        w, h, host.getColorTexture().getFormat(), host.getDepthTexture().getFormat(),
+                                        maxCorner, authoredEye.distanceTo(localEye));
+                                authored.drawUploaded(client, encoder, layers, applied,
+                                        new Vector4f(0, 0, 0, 1), authoredEye, null, atmosphere);
+                            }
                             encoder.submit();
+                            if (authored != null) {
+                                Screenshot.takeScreenshot(authored.target(), image -> {
+                                    try (image) { authoredWitness.complete(magmaNeighborhood(image, projected.get(1))); }
+                                    finally { authored.close(); }
+                                });
+                            }
                             if (adjusted != null) {
                                 // Native + unchanged detached + one-quad variant all read in this
                                 // callback. The two detached routes share the exact command encoder.
@@ -174,7 +199,8 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                 });
                 context.waitFor(client -> live.isDone() && detached.isDone(), 120);
                 if (uvWitness) {
-                    context.waitFor(client -> stockWitness.isDone() && baseWitness.isDone() && variantWitness.isDone(), 120);
+                    context.waitFor(client -> stockWitness.isDone() && baseWitness.isDone() && variantWitness.isDone()
+                            && authoredWitness.isDone(), 120);
                     var nativeTexels = stockWitness.join();
                     var base = baseWitness.join();
                     var variant = variantWitness.join();
@@ -182,6 +208,10 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                             "Magma isolated compact UV phase (11x11, stock shader/sampler retained): raw→native L1={}, packed phase→native L1={}, raw→packed L1={}",
                             SodiumMagmaPhaseProbe.l1(base, nativeTexels), SodiumMagmaPhaseProbe.l1(variant, nativeTexels),
                             SodiumMagmaPhaseProbe.l1(base, variant));
+                    var authored = authoredWitness.join();
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Magma matrix-only discriminator (same native ROI): exact-host-clip→native L1={}, camera-helper→exact-host-clip L1={}",
+                            SodiumMagmaPhaseProbe.l1(authored, nativeTexels), SodiumMagmaPhaseProbe.l1(base, authored));
                 }
             } finally {
                 context.runOnClient(client -> { if (client.gui.hud.isHidden()) client.gui.hud.toggle(); });

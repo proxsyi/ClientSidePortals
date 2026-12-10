@@ -1,7 +1,11 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+import org.joml.Vector4f;
 
 import java.nio.ByteBuffer;
 
@@ -61,6 +65,37 @@ final class SodiumMagmaPhaseProbe {
         int packed = (Math.round(uv * UV_BINS) + direction) & (UV_BINS - 1);
         double shrink = 1.0 / UV_BINS - 1.0 / (atlasExtent * (1 << subtexelBits));
         return (float) ((double) packed / UV_BINS - direction * shrink);
+    }
+
+    /**
+     * Read Sodium's actual submitted projection copy; the bytecode of pinned
+     * LevelRenderer forwards its cameraRenderState.viewRotationMatrix as modelview.
+     * This is a privileged read of a public mixin duck in a pinned fixture only.
+     */
+    static Matrix4f authoredProjection(Minecraft client) {
+        try {
+            var getter = client.gameRenderer.getClass().getMethod("sodium$getProjectionMatrix");
+            var value = (Matrix4fc) getter.invoke(client.gameRenderer);
+            var camera = client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState;
+            if (value == null || !value.isFinite() || !camera.initialized)
+                throw new AssertionError("No exact submitted Sodium projection");
+            return new Matrix4f(value).mul(camera.viewRotationMatrix);
+        } catch (ReflectiveOperationException ex) {
+            throw new AssertionError("Pinned Sodium projection witness unavailable", ex);
+        }
+    }
+
+    static double cornerShift(Matrix4fc first, Matrix4fc second, int width, int height) {
+        double maximum = 0;
+        for (int x : new int[]{7, 8}) for (int y : new int[]{3, 4}) {
+            var a = first.transform(new Vector4f(x, y, 10, 1));
+            var b = second.transform(new Vector4f(x, y, 10, 1));
+            if (!a.isFinite() || !b.isFinite() || a.w <= 0 || b.w <= 0)
+                throw new AssertionError("Magma probe did not project to visible framebuffer coordinates");
+            maximum = Math.max(maximum, Math.hypot((a.x / a.w - b.x / b.w) * width * .5,
+                    (a.y / a.w - b.y / b.w) * height * .5));
+        }
+        return maximum;
     }
 
     static long l1(int[] first, int[] second) {
