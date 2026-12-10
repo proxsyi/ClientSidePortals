@@ -99,7 +99,10 @@ With no visible or nearby match, an already-loaded, still-lit opening can
 prepare its saved terrain before the player turns toward it. A distant
 approach prioritizes a closer predicted view; the actual camera still
 governs the full-resolution draw mask and exact first-frame readiness.
-This does not discover unknown links, load chunks, or widen the draw range.
+A remembered link uses a non-rendering slot until an ordinary clear sight
+ray hits the exact local opening. It cannot draw, suppress the native portal
+outline, or coexist with another active preview. This does not discover
+unknown links, load chunks, or widen the draw range.
 
 The opt-in measurement lives on the isolated benchmark checkout at
 `822ecc5`, not in the playable build. With the pinned Sodium test JAR installed,
@@ -107,8 +110,10 @@ run `./gradlew --offline --console=plain runClientGameTest -PportalHostDrawMeasu
 there. One Apple M5 run using the same 8×6 approach and final pose reported
 520 ms to the exact 854×480 frame without remembered-link discovery and
 112 ms with it (0 versus 184 resident sections while looking away). Both
-cases drew zero off-range apertures. This is one controlled local timing,
-not a claim for first visits, reopened sessions, or shader-pack frame rates.
+cases drew zero off-range apertures. Those historical timings predate the
+non-rendering slot and do not characterize the combined build. The ordinary
+Sodium regression also checks that a remembered opening can warm behind an
+opaque wall without drawing, then draws only after removal.
 
 ## Developer beta fixtures
 
