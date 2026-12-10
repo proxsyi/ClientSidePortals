@@ -373,6 +373,7 @@ public final class SnapshotCheck {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         PipApertureIndexCheck.verify();
+        PipRetainFilesCheck.verify();
         com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
         com.versyi.clientsideportals.compat.iris.IrisOptionalAdapterCheck.verify();
         checkMaximumOpening();

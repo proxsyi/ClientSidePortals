@@ -100,7 +100,10 @@ final class PreviewSession {
     // One exact, already-drawn child may outlive its parent. Never an extra discovery slot.
     private static NestedHandoff nestedHandoff;
     private static PipHeldGraph heldPip;
-    private static long pipHeldFrames, pipLiveFrames;
+    private static long pipHeldFrames, pipLiveFrames, pipRetainFileAttempts;
+    private static PipRetainFiles.Result pipLastRetainFiles;
+    static long pipRetainFileAttempts() { return pipRetainFileAttempts; }
+    static PipRetainFiles.Result pipLastRetainFiles() { return pipLastRetainFiles; }
     private static long pipSharpenStaged, pipSharpenSwaps, pipSharpenOldRetired;
     private static List<PipIdentity> pipRenderedCrossingWitness = List.of();
     static List<PipIdentity> pipRenderedCrossingWitness() { return pipRenderedCrossingWitness; }
@@ -1131,7 +1134,7 @@ final class PreviewSession {
     private record PipLanding(String dimension, Vec3 position, Object child) {}
     private record PipPresented(PortalCacheScope scope, EndPortalPatch source, PipRevision revision, long age,
             PipBorrow root, List<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>> resources,
-            List<PipSharpenNode> topology) {}
+            List<PipSharpenNode> topology, List<PipRetainFiles.Route> routes) {}
 
     private record PipSharpenNode(PipEdge key, NestedPortalView.Geometry geometry,
                                   List<PreviewTarget.Layer> layers, List<PipBorrow> children) {}
@@ -1372,6 +1375,16 @@ final class PreviewSession {
         var opening = first.nether() == null ? first.end() : first.nether();
         var identity = new PortalLease.Identity<PortalCacheScope, Object, PipRevision>(submitted.scope, submitted.source,
                 new PipLanding(destination.dimension().identifier().toString(), landing.position(), opening), submitted.revision);
+        // A valid first-child block pattern is not evidence that the submitted
+        // grandchild still belongs to the saved route. Validate all source
+        // generations once, before acquiring any scene or target pins.
+        pipRetainFileAttempts++;
+        var exact = PipRetainFiles.current(submitted.scope, submitted.routes);
+        pipLastRetainFiles = exact;
+        if (!exact.accepted()) {
+            root.pipPresented = null;
+            return null;
+        }
         var pinned = PortalCrossingResources.retainPresented(identity, identity, submitted.resources, submitted.age, true).orElse(null);
         if (pinned == null) return null;
         if (heldPip != null) heldPip.close();
@@ -2165,16 +2178,20 @@ final class PreviewSession {
             if (scope == null) return null;
             var actual = new ArrayList<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>>();
             var topology = new ArrayList<PipSharpenNode>();
+            var routes = new ArrayList<PipRetainFiles.Route>();
             for (var entry : sorted) {
                 var edge = entry.current.view.edge;
                 var scene = edge.scene;
-                if (scene == null || edge.sceneOwner == null || scene.pipTargetOwner == null || edge.published <= 0)
+                if (scene == null || edge.sceneOwner == null || scene.pipTargetOwner == null
+                        || edge.prepared == null || edge.published <= 0)
                     return null;
                 actual.add(new PortalCrossingResources.Presented<>(edge, edge.sceneOwner, scene.pipTargetOwner));
                 topology.add(new PipSharpenNode(edge, entry.current.view.geometry, entry.current.view.layers, entry.children));
+                var opening = edge.prepared.nether() == null ? edge.prepared.end() : edge.prepared.nether();
+                routes.add(new PipRetainFiles.Route(opening, edge.prepared.stamp()));
             }
             return new PipPresented(scope, root.endOpening, pipRevision(root), worldFrames, roots.getFirst(),
-                    List.copyOf(actual), List.copyOf(topology));
+                    List.copyOf(actual), List.copyOf(topology), List.copyOf(routes));
         }
 
 
