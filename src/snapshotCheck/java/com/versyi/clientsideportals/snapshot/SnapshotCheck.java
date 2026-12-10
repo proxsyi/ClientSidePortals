@@ -234,7 +234,31 @@ public final class SnapshotCheck {
                 "absolute End destinations ignore source angle");
     }
 
+    private static void checkNestedHandoffFileIdentity() throws IOException {
+        var directory = Files.createTempDirectory("nested-link-identity");
+        var link = directory.resolve("link.nbt");
+        var replacement = directory.resolve("replacement.nbt");
+        try {
+            Files.writeString(link, "one authoritative destination");
+            var retained = CachedPortalRoute.CacheStamp.read(link);
+            if (retained.identity() != null) require(retained.current(), "unchanged nested link can carry over");
+            Files.writeString(replacement, "new authoritative destination");
+            // Keep the old timestamp on purpose so file identity, not just modified time, detects replacement.
+            Files.setLastModifiedTime(replacement, retained.modified());
+            Files.move(replacement, link, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            require(!retained.current(), "same-size, same-time replaced link cannot inherit a nested preview");
+            Files.delete(link);
+            require(!retained.current(), "removed link cannot inherit nested preview resources");
+        } finally {
+            Files.deleteIfExists(link);
+            Files.deleteIfExists(replacement);
+            Files.deleteIfExists(directory);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkMaximumOpening();
