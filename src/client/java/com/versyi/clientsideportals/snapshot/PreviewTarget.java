@@ -214,7 +214,7 @@ final class PreviewTarget implements AutoCloseable {
                         case CUTOUT -> CUTOUT;
                         case TRANSLUCENT -> TRANSLUCENT;
                     };
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
+                    pass.setPipeline(NativeArrivalPipelines.compiled(pipeline));
                     pass.setUniform("Sampler0", atlas, terrainSampler);
                     pass.setUniform("Sampler2", destinationLightmap, sample);
                     if (!bound.translucent()) pass.setIndexBuffer(sequential.getBuffer(opaqueIndices), sequential.type());

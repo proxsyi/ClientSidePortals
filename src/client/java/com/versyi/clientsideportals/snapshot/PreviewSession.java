@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import com.mojang.blaze3d.vertex.VertexSorting;
@@ -332,7 +333,7 @@ final class PreviewSession {
         List<PreviewTarget.Layer> layers = (!validate || current.hasLandingForeground(clip, bounds, eye, distance, plane))
                 ? current.select(clip, bounds, eye, distance, plane) : List.of();
         if (layers.isEmpty() && validate) return null;
-        try {
+        try (var nativePipelines = NativeArrivalPipelines.begin()) {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             current.terrainCache.invalidate();
             PreviewAnimatedSprites.markActive(client, current.visibleSprites);
@@ -450,7 +451,7 @@ final class PreviewSession {
         var host = context.gameRenderer().mainRenderTarget();
         if (camera == null || !camera.initialized || camera.isPanoramicMode || host == null || !host.hasDepth()) return;
         if (session.endOpening != null) {
-            drawEnd(context, session);
+            if (!IrisEndResolve.defer(client.level, camera, host)) drawEnd(camera, host, session);
             return;
         }
         Vec3 position = camera.pos;
@@ -582,9 +583,17 @@ final class PreviewSession {
         }
     }
 
-    private static void drawEnd(LevelRenderContext context, Active session) {
-        var camera = context.levelState().cameraRenderState;
-        var host = context.gameRenderer().mainRenderTarget();
+    static void drawDeferredEnd(ClientLevel level, CameraRenderState camera,
+                                com.mojang.blaze3d.pipeline.RenderTarget host) {
+        Active session = active;
+        var client = Minecraft.getInstance();
+        if (session == null || session.endOpening == null || session.level != level || client.level != level
+                || client.gameRenderer.mainRenderTarget() != host || !host.hasDepth()
+                || session.models != client.getModelManager().getBlockStateModelSet()) return;
+        drawEnd(camera, host, session);
+    }
+
+    private static void drawEnd(CameraRenderState camera, com.mojang.blaze3d.pipeline.RenderTarget host, Active session) {
         var opening = session.endOpening;
         Vec3 eye = camera.pos;
         Vec3 center = EndViewTransform.center(opening);

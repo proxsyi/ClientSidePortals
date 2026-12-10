@@ -49,6 +49,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
              var replay = prepareFixture(context, game, creative && snapshotEnabled
                      && Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly"))) {
             var server = game.getServer();
+            context.runOnClient(client -> IrisRouteFixture.verify());
             long firstCommit = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
             long firstFallback = context.computeOnClient(client -> PortalTransitions.instantFallbackCount());
             long firstBreak = context.computeOnClient(client -> PortalTransitions.revealFrameCount());
@@ -144,6 +145,8 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 if (context.computeOnClient(c -> PortalTransitions.instantPreviewBlendCount()) != blendFrames
                         || context.computeOnClient(c -> PortalTransitions.survivalTerrainBlendFrameCount()) != survivalBlends)
                     throw new AssertionError("Snapshot terrain faded before the live scene was ready");
+                if (Boolean.getBoolean("clientSidePortals.probeIrisArrivalRawPipeline"))
+                    context.waitFor(client -> NativeArrivalPipelines.testedSkyAndTerrain(), 40);
                 var arrival = context.computeOnClient(client -> client.player.position());
                 long movingFrames = context.computeOnClient(client -> PortalTransitions.movingSnapshotFrameCount());
                 long movingWithEffects = context.computeOnClient(client -> PortalTransitions.movingTransformedSnapshotFrameCount());

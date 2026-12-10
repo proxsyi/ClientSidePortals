@@ -138,8 +138,10 @@ fabricApi {
     }
 }
 
+def irisRoute = providers.gradleProperty('portalIrisRoute').getOrElse('')
+if (!['', 'end', 'arrival'].contains(irisRoute)) throw new GradleException('Choose end or arrival for portalIrisRoute')
 loom.runs.named('clientGameTest') {
-    runDir 'build/portal-client-test'
+    runDir irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
 }
 
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
@@ -147,13 +149,14 @@ def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').is
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
-    if (arrivalReplayIsolation || weatherFixtureOnly) {
+    inputs.property('portalIrisRoute', irisRoute)
+    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute) {
+        def route = weatherFixtureOnly ? 'DestinationWeatherTest'
+                : irisRoute == 'end' ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
         filesMatching('fabric.mod.json') {
             filter { line ->
                 line.contains('"fabric-client-gametest"')
-                        ? (weatherFixtureOnly
-                                ? '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.DestinationWeatherTest"]'
-                                : '    "fabric-client-gametest": ["com.versyi.clientsideportals.snapshot.CreativeReturnReadinessTest"]')
+                        ? "    \"fabric-client-gametest\": [\"com.versyi.clientsideportals.snapshot.${route}\"]"
                         : line
             }
         }
@@ -161,6 +164,12 @@ tasks.named('processGametestResources', ProcessResources) {
 }
 
 tasks.named('runClientGameTest', JavaExec) {
+    if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
+        systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
+    if (irisRoute)
+        systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
+    if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisArrivalRawPipeline').isPresent())
+        systemProperty 'clientSidePortals.probeIrisArrivalRawPipeline', 'true'
     if (arrivalReplayIsolation)
         systemProperty 'clientSidePortals.arrivalReplayIsolationOnly', 'true'
     if (weatherFixtureOnly || providers.gradleProperty('portalPreviewWeather').isPresent())
