@@ -144,11 +144,15 @@ final class AutomaticPreviews {
     record PreparedReturn(SnapshotRegion region, SnapshotBlockLight light) {}
 
     private record CapturePreparation(PortalOpening source, NetherSnapshots.Capture data,
-                                      CompletableFuture<PreparedReturn> result) implements Runnable {
+                                      CrossingLight lights, CompletableFuture<PreparedReturn> result) implements Runnable {
         @Override public void run() {
             try {
+                long started = System.nanoTime();
                 var region = SnapshotRegion.fromCapture(source, data);
-                result.complete(new PreparedReturn(region, SnapshotBlockLight.rebuild(region)));
+                var prepared = new PreparedReturn(region, SnapshotBlockLight.captured(region, lights));
+                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                    LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
+                result.complete(prepared);
             } catch (IOException | RuntimeException failure) {
                 result.completeExceptionally(failure);
             }
@@ -156,10 +160,10 @@ final class AutomaticPreviews {
     }
 
     /** Prepare detached source terrain while the new dimension is still loading. */
-    static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data) {
+    static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data, CrossingLight lights) {
         if (!enabled) return CompletableFuture.completedFuture(null);
         var result = new CompletableFuture<PreparedReturn>();
-        CAPTURE_WORKER.execute(new CapturePreparation(source, data, result));
+        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, result));
         return result;
     }
 
@@ -180,6 +184,8 @@ final class AutomaticPreviews {
                 LOGGER.debug("Fresh crossing unavailable; falling back to the verified cache", failure);
                 return;
             }
+            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                LOGGER.info("Turn-back binding at {} to {}", client.player == null ? null : client.player.position(), viewer);
             if (prepared == null || client.player == null
                     || PortalOpening.nearPlayer(arrived, client.player.getBoundingBox(), 5).filter(viewer::equals).isEmpty()
                     || PortalOpening.at(arrived, viewer.corner()).filter(viewer::equals).isEmpty()) return;

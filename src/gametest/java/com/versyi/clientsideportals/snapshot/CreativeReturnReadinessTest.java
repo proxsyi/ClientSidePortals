@@ -76,26 +76,18 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             }
             if (creative && snapshotEnabled && replay == null
                     && System.getProperty("clientSidePortals.expectedIrisPack") == null) {
-                server.runCommand(NETHER + "tp @a 4.5 49 7.5 0 0");
-                context.waitFor(c -> c.player != null && c.player.getZ() > 7.4 && Math.abs(c.player.getYRot()) < 1, 30);
-                long framesAway = context.computeOnClient(c -> PreviewSession.frameCount());
-                // The test client advances ticks much faster than a normal game.
-                // Measure a short physical turn-around window on the wall clock.
-                long turnAt = System.nanoTime() + 350_000_000L;
-                context.waitFor(c -> System.nanoTime() >= turnAt, 120);
-                if (!context.computeOnClient(c -> PreviewSession.isPreparedFor(c.level, NETHER_OPENING)))
-                    throw new AssertionError("Just-crossed opening did not prepare terrain while facing away");
-                if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)
-                    throw new AssertionError("Offscreen return preview submitted a draw");
-                long fallbacks = context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames());
-                server.runCommand(NETHER + "tp @a 4.5 49 7.5 180 0");
-                context.waitFor(c -> Math.abs(Math.abs(c.player.getYRot()) - 180) < 1, 20);
-                context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
-                if (context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames()) != fallbacks)
-                    throw new AssertionError("A visible turn-back frame exposed the vanilla portal before exact terrain");
-                org.slf4j.LoggerFactory.getLogger("client_side_portals_test")
-                        .info("Immediate Nether turn-back: exact preview drew after offscreen preparation");
-                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) return;
+                verifyTurnback(context, server, NETHER, "4.5 49 7.5", NETHER_OPENING);
+                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
+                    context.waitTicks(320);
+                    server.runCommand(NETHER + "tp @a 4.5 49 4.5 180 0");
+                    var overworldOpening = new PortalOpening("minecraft:overworld",
+                            new BlockPos(39, 81, 4), Direction.Axis.X, 2, 3);
+                    context.waitFor(c -> c.level != null && c.level.dimension().equals(Level.OVERWORLD)
+                            && c.player != null && c.gui.screen() == null
+                            && c.level.getBlockState(overworldOpening.corner()).is(Blocks.NETHER_PORTAL), 240);
+                    verifyTurnback(context, server, "", "39.5 81 7.5", overworldOpening);
+                    return;
+                }
             }
             if (replay == null) game.getConnection().waitForChunksRender();
             // Fabric's generic checkpoint waits for a full nominal square of FULL
@@ -254,6 +246,32 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 && Math.abs(client.player.getXRot()) < 1e-4
                 && client.level.getBlockState(new BlockPos(4, 48, 7)).is(Blocks.OBSIDIAN)
                 && PortalOpening.at(client.level, NETHER_OPENING.corner()).filter(NETHER_OPENING::equals).isPresent();
+    }
+
+    private static void verifyTurnback(ClientGameTestContext context, TestServerContext server,
+                                       String commandPrefix, String pose, PortalOpening opening) {
+        server.runCommand(commandPrefix + "tp @a " + pose + " 0 0");
+        context.waitFor(c -> c.player != null && c.player.getZ() > 7.4 && Math.abs(c.player.getYRot()) < 1, 30);
+        long framesAway = context.computeOnClient(c -> PreviewSession.frameCount());
+        // The test client advances ticks faster than a normal game.
+        long turnAt = System.nanoTime() + 350_000_000L;
+        context.waitFor(c -> System.nanoTime() >= turnAt, 120);
+        if (!context.computeOnClient(c -> PreviewSession.isPreparedFor(c.level, opening)))
+            throw new AssertionError("Just-crossed opening did not prepare terrain while facing away: "
+                    + context.computeOnClient(c -> "active=" + PreviewSession.isActiveFor(c.level, opening)
+                    + ", resident=" + PreviewSession.meshedSectionCount()));
+        if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)
+            throw new AssertionError("Offscreen return preview submitted a draw");
+        long fallbacks = context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames());
+        server.runCommand(commandPrefix + "tp @a " + pose + " 180 0");
+        context.waitFor(c -> Math.abs(Math.abs(c.player.getYRot()) - 180) < 1, 20);
+        context.waitFor(c -> PreviewSession.frameCount() > framesAway, 4);
+        if (context.computeOnClient(c -> PreviewSession.firstVisibleFallbackFrames()) != fallbacks)
+            throw new AssertionError("A visible turn-back frame exposed the vanilla portal before exact terrain");
+        org.slf4j.LoggerFactory.getLogger("client_side_portals_test")
+                .info("Immediate turn-back in {}: first visible aperture drew without vanilla fallback", opening.dimension());
+        PortalShowcaseCapture.still(context, opening.dimension().endsWith("the_nether")
+                ? "turnback-in-nether" : "turnback-in-overworld");
     }
 
     private static ArrivalReplayIsolationCheck prepareFixture(ClientGameTestContext context,

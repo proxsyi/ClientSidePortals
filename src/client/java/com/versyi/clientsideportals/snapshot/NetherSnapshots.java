@@ -77,8 +77,11 @@ public final class NetherSnapshots {
         try {
             long start = System.nanoTime();
             Capture snapshot = capture(old, player.chunkPosition(), player.getEyePosition(), minecraft.options.getEffectiveRenderDistance());
+            var bakedLight = CrossingLight.capture(old, snapshot.columns());
+            if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
+                bakedLight.verifyNear(old, origin.get().corner());
             pending = new Pending(scope, next, origin.get(), snapshot,
-                    AutomaticPreviews.prepareReturn(origin.get(), snapshot), 80);
+                    AutomaticPreviews.prepareReturn(origin.get(), snapshot, bakedLight), 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
         } catch (RuntimeException ex) {

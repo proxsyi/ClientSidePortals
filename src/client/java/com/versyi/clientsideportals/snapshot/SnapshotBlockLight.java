@@ -53,6 +53,19 @@ final class SnapshotBlockLight {
         return new SnapshotBlockLight(region, engine);
     }
 
+    static SnapshotBlockLight captured(SnapshotRegion region, CrossingLight lights) {
+        // No propagation is needed; samples already came from the native light field.
+        var engine = new LevelLightEngine(new Source(region, false), false, false) {
+            @Override public net.minecraft.world.level.lighting.LayerLightEventListener getLayerListener(LightLayer layer) {
+                return layer == LightLayer.SKY ? lights.sky() : lights.block();
+            }
+            @Override public int getRawBrightness(BlockPos pos, int skyDarken) {
+                return Math.max(lights.block().getLightValue(pos), lights.sky().getLightValue(pos) - skyDarken);
+            }
+        };
+        return new SnapshotBlockLight(region, engine);
+    }
+
     LevelLightEngine engine() {
         return engine;
     }
