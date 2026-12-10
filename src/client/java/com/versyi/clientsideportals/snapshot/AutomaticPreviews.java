@@ -187,8 +187,7 @@ final class AutomaticPreviews {
             try {
                 // Unlike a remembered link, this is the opening the player just crossed.
                 // Start the exact mesh while looking away; the renderer still applies host depth.
-                CachedPortalRoute.Nether.prepare(prepared.region(), viewer, prepared.light()).start(client, arrived,
-                        () -> enabled && generation == revision && client.level == arrived);
+                PreviewSession.startConfirmedReturn(client, arrived, viewer, prepared.region(), prepared.light());
             } catch (RuntimeException ex) {
                 LOGGER.warn("Could not activate the fresh crossing preview", ex);
             }

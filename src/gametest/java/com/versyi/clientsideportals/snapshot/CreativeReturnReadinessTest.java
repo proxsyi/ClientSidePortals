@@ -79,7 +79,10 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 server.runCommand(NETHER + "tp @a 4.5 49 7.5 0 0");
                 context.waitFor(c -> c.player != null && c.player.getZ() > 7.4 && Math.abs(c.player.getYRot()) < 1, 30);
                 long framesAway = context.computeOnClient(c -> PreviewSession.frameCount());
-                context.waitTicks(5);
+                // The test client advances ticks much faster than a normal game.
+                // Measure a short physical turn-around window on the wall clock.
+                long turnAt = System.nanoTime() + 350_000_000L;
+                context.waitFor(c -> System.nanoTime() >= turnAt, 120);
                 if (!context.computeOnClient(c -> PreviewSession.isPreparedFor(c.level, NETHER_OPENING)))
                     throw new AssertionError("Just-crossed opening did not prepare terrain while facing away");
                 if (context.computeOnClient(c -> PreviewSession.frameCount()) != framesAway)

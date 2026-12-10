@@ -69,10 +69,7 @@ interface CachedPortalRoute<P> {
         }
 
         static Activation prepare(SnapshotRegion region, PortalOpening opening) {
-            return prepare(region, opening, SnapshotBlockLight.rebuild(region));
-        }
-
-        static Activation prepare(SnapshotRegion region, PortalOpening opening, SnapshotBlockLight light) {
+            var light = SnapshotBlockLight.rebuild(region);
             return new Activation() {
                 @Override
                 public void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {

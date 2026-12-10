@@ -128,12 +128,23 @@ final class PreviewSession {
 
     static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
                                   SnapshotRegion region, SnapshotBlockLight light) {
+        startNativeNether(client, level, viewer, region, light, false);
+    }
+
+    static void startConfirmedReturn(Minecraft client, ClientLevel level, PortalOpening viewer,
+                                     SnapshotRegion region, SnapshotBlockLight light) {
+        startNativeNether(client, level, viewer, region, light, true);
+    }
+
+    private static void startNativeNether(Minecraft client, ClientLevel level, PortalOpening viewer,
+                                          SnapshotRegion region, SnapshotBlockLight light, boolean confirmedReturn) {
         Active previous = active;
         boolean established = previous != null && previous.level == level && viewer.equals(previous.viewer)
                 && region.destination().equals(previous.destination) && previous.establishedLive;
         stop();
         var next = new Active(level, viewer, region.destination(), null, null);
         next.establishedLive = established;
+        next.confirmedReturn = confirmedReturn;
         try {
             active = next;
             queueNearby(client, region, light);
@@ -916,6 +927,7 @@ final class PreviewSession {
         boolean predictiveMargin;
         SectionPos blockingSection;
         boolean firstViewShown;
+        boolean confirmedReturn;
         boolean coverageLimited;
         List<PreviewTarget.Layer> visible = List.of();
         Set<Identifier> visibleSprites = Set.of();
@@ -1339,7 +1351,9 @@ final class PreviewSession {
                 }
             }
             if (pendingNative.size() >= NATIVE_IN_FLIGHT) return;
-            var exact = turnView == null ? view : null;
+            // A confirmed arrival's predicted look-back is more useful than
+            // optional margin jobs, but still never eligible for compositing.
+            var exact = turnView == null ? view : confirmedReturn && !establishedLive ? turnView : null;
             var priority = turnView == null ? scanView : turnView;
             // The exact current aperture gets first use of freed buffers; speculative
             // scanning cannot force newly visible sections to wait behind a new batch.
