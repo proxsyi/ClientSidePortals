@@ -22,7 +22,8 @@ public final class PipTimedNetherTrace {
     private final long doneAt;
     private long liveAt, lastSerial = -1;
     private int holds, blends, lives;
-    private int selectedAlpha = -1, selectedPeel = -1;
+    private int selectedAlpha = -1, selectedPeel = -1, selectedVanilla;
+    private int maxObservedVanilla;
     private int greatestPeel = -1, lastPeel = -1, lastBlendAlpha = 255;
     private boolean filmOrder = true, fadeOrder = true;
     private View pending;
@@ -31,9 +32,10 @@ public final class PipTimedNetherTrace {
     private final ArrayList<CompletableFuture<String>> probes = new ArrayList<>();
 
     private record Overlay(RenderTarget target, int width, int height, String pose) {}
-    private record View(long serial, PipScreenMask mask, RenderTarget target, String camera) {}
-    private record Frame(long serial, String phase, int alpha, double area,
-                         List<PreviewSession.PipIdentity> identities, CompletableFuture<Integer> green) {}
+    private record View(long serial, PipScreenMask mask, RenderTarget target, String camera,
+                        CompletableFuture<PipFinalProjectionCheck.Image> nativeBeforeHud) {}
+    private record Frame(long serial, String phase, int alpha, int vanilla, double area,
+                         List<PreviewSession.PipIdentity> identities, CompletableFuture<PipFinalProjectionCheck.Score> proof) {}
 
     PipTimedNetherTrace(List<PreviewSession.PipIdentity> expected) {
         this.expected = List.copyOf(expected);
@@ -47,8 +49,8 @@ public final class PipTimedNetherTrace {
     boolean finished() { return lives >= LIVE_FRAMES || overflow || gap; }
 
     void camera(PipScreenMask aperture, RenderTarget target, long serial, String camera) {
-        if (active == this && aperture != null && target != null)
-            pending = new View(serial, aperture, target, camera);
+        if (active == this && aperture != null && target != null && Minecraft.getInstance().gui.screen() == null)
+            pending = new View(serial, aperture, target, camera, read(target));
     }
 
     public static void noteBase(int alpha, RenderTarget target, int width, int height, String pose) {
@@ -58,19 +60,21 @@ public final class PipTimedNetherTrace {
         }
     }
     public static void notePeel(int remaining) { if (active != null) active.selectedPeel = remaining; }
+    public static void noteVanilla(int opacity) { if (active != null) active.selectedVanilla = opacity; }
 
     public static void afterGameRenderer() {
         if (active != null) {
-            int alpha = active.selectedAlpha, peel = active.selectedPeel;
+            int alpha = active.selectedAlpha, peel = active.selectedPeel, vanilla = active.selectedVanilla;
             var input = active.input;
             active.selectedAlpha = -1;
             active.selectedPeel = -1;
+            active.selectedVanilla = 0;
             active.input = null;
-            active.record(alpha, peel, input);
+            active.record(alpha, peel, vanilla, input);
         }
     }
 
-    private void record(int alpha, int peel, Overlay input) {
+    private void record(int alpha, int peel, int vanilla, Overlay input) {
         var client = Minecraft.getInstance();
         if (client.level == null || !client.level.dimension().equals(Level.NETHER) || finished()) return;
         if (peel > 0) {
@@ -97,42 +101,49 @@ public final class PipTimedNetherTrace {
         if (stillHeld) holds++;
         if (blending) blends++;
         if (adopted && !blending) lives++;
-        var pixels = new CompletableFuture<Integer>();
-        trace.add(new Frame(view.serial, phase, alpha, view.mask.coverage().coveredPixels(),
-                PreviewSession.pipCrossingWitness(), pixels));
+        maxObservedVanilla = Math.max(maxObservedVanilla, vanilla);
+        var selected = input == null ? view.nativeBeforeHud : read(input.target);
+        var completed = read(view.target);
+        var paired = selected.thenCombine(view.nativeBeforeHud, (heldInput, liveInput) ->
+                List.of(heldInput, liveInput)).thenCombine(completed, (inputs, output) ->
+                PipFinalProjectionCheck.score(inputs.get(0), inputs.get(1), output, alpha, view.mask));
+        trace.add(new Frame(view.serial, phase, alpha, vanilla, view.mask.coverage().coveredPixels(),
+                PreviewSession.pipCrossingWitness(), paired));
         if (holds == 1 && stillHeld || blending && blends == 1 || adopted && lives == 1)
             capturePair(view, phase, alpha, peel, input, client.gui.hud.isHidden());
-        Screenshot.takeScreenshot(view.target, image -> {
+    }
+
+    private static CompletableFuture<PipFinalProjectionCheck.Image> read(RenderTarget target) {
+        var result = new CompletableFuture<PipFinalProjectionCheck.Image>();
+        Screenshot.takeScreenshot(target, image -> {
             try (image) {
-                int seen = 0;
-                var bounds = view.mask.coverage();
-                for (int y = (int) Math.floor(bounds.top()); y < Math.ceil(bounds.bottom()) && y < image.getHeight(); y++)
-                    for (int x = (int) Math.floor(bounds.left()); x < Math.ceil(bounds.right()) && x < image.getWidth(); x++) {
-                        if (!view.mask.containsPixel(x, y)) continue;
-                        int c = image.getPixel(x, y), r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
-                        if (g > 80 && g > r + 35 && r > b + 25) seen++;
-                    }
-                pixels.complete(seen);
-            } catch (RuntimeException failure) { pixels.completeExceptionally(failure); }
+                int w = image.getWidth(), h = image.getHeight();
+                int[] pixels = new int[w * h];
+                for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) pixels[y * w + x] = image.getPixel(x, y);
+                result.complete(new PipFinalProjectionCheck.Image(w, h, pixels));
+            } catch (RuntimeException failure) { result.completeExceptionally(failure); }
         });
+        return result;
     }
 
     void verify(ClientGameTestContext context) {
         context.waitFor(client -> finished(), 230);
         var captures = context.computeOnClient(client -> List.copyOf(trace));
-        context.waitFor(client -> captures.stream().allMatch(frame -> frame.green.isDone())
+        context.waitFor(client -> captures.stream().allMatch(frame -> frame.proof.isDone())
                 && probes.stream().allMatch(CompletableFuture::isDone), 100);
         if (overflow || gap || !filmOrder || !fadeOrder || greatestPeel <= lastPeel || lastPeel < 1
-                || holds < 3 || blends < 1 || lives < LIVE_FRAMES)
+                || holds < 3 || blends < 1 || lives < LIVE_FRAMES || maxObservedVanilla < 1)
             throw new AssertionError("Timed PIP final-frame gap/budget/phase: " + summary(captures));
         for (var frame : captures) {
-            if (frame.area < 512 || frame.green.join() < 20 || !expected.equals(frame.identities))
+            if (frame.area < 512 || !frame.proof.join().valid() || !expected.equals(frame.identities))
                 throw new AssertionError("A completed timed final frame lost exact pixels/resources at "
                         + frame.serial + ": " + summary(captures) + " / " + probes.stream().map(CompletableFuture::join).toList());
         }
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info(
-                "Timed Nether final PIP trace: {} held, {} blend, {} live, real peel {}→{}, every captured frame retained scoped resources, min pixels {}",
-                holds, blends, lives, greatestPeel, lastPeel, captures.stream().mapToInt(frame -> frame.green.join()).min().orElse(0));
+                "Timed Nether final PIP trace: {} held, {} blend, {} live, real peel {}→{}, native sprite alpha up to {}, min registered marker/edges {}/{}, no outside leak",
+                holds, blends, lives, greatestPeel, lastPeel, maxObservedVanilla,
+                captures.stream().mapToInt(frame -> frame.proof.join().marker()).min().orElse(0),
+                captures.stream().mapToInt(frame -> frame.proof.join().matchedEdges()).min().orElse(0));
     }
 
     private void capturePair(View view, String phase, int alpha, int peel, Overlay overlay, boolean hudHidden) {
@@ -178,6 +189,6 @@ public final class PipTimedNetherTrace {
         return "held=" + holds + ", blend=" + blends + ", live=" + lives + ", overflow=" + overflow + ", gap=" + gap + ", film="
                 + greatestPeel + "→" + lastPeel + ", monotone=" + filmOrder + "/" + fadeOrder
                 + ", trace=" + frames.stream().map(frame -> frame.serial + ":" + frame.phase + "(" + frame.alpha + "):"
-                + (frame.green.isDone() ? frame.green.join() : "pending") + "px/" + frame.identities.size()).toList();
+                + (frame.proof.isDone() ? frame.proof.join() : "pending") + "/native " + frame.vanilla + "/" + frame.identities.size()).toList();
     }
 }
