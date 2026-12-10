@@ -196,6 +196,10 @@ def mutePortalFixture = tasks.register('mutePortalFixture') {
 }
 
 def turnbackFixtureOnly = providers.gradleProperty('portalTurnbackFixtureOnly').isPresent()
+def timedArrivalFixtureOnly = providers.gradleProperty('portalTimedArrivalFixture').isPresent()
+if (timedArrivalFixtureOnly && (turnbackFixtureOnly || irisRoute == 'end'))
+    throw new GradleException('Run the timed arrival fixture separately from End and quick turn-back.')
+
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
 def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFixtureOnly').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
@@ -206,6 +210,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalNestedFixtureOnly', nestedFixtureOnly)
     inputs.property('portalArrivalReplayIsolationOnly', arrivalReplayIsolation)
     inputs.property('portalTurnbackFixtureOnly', turnbackFixtureOnly)
+    inputs.property('portalTimedArrivalFixture', timedArrivalFixtureOnly)
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
     inputs.property('portalEndFixtureOnly', endFixtureOnly)
     inputs.property('portalNativeFallbackFixtureOnly', nativeFallbackFixtureOnly)
@@ -215,10 +220,10 @@ tasks.named('processGametestResources', ProcessResources) {
         throw new GradleException('Run the Nether aperture prop fixture independently.')
     if ((endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly) &&
             [endFixtureOnly, nativeFallbackFixtureOnly, nestedFixtureOnly, arrivalReplayIsolation,
-                    weatherFixtureOnly, !!irisRoute, netherPropsFixtureOnly, turnbackFixtureOnly].count(true) > 1)
+                    weatherFixtureOnly, !!irisRoute, netherPropsFixtureOnly, turnbackFixtureOnly, timedArrivalFixtureOnly].count(true) > 1)
         throw new GradleException('Run the focused End, native fallback and nested fixtures independently.')
     if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
-            || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly) {
+            || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly) {
         def route = nativeFallbackFixtureOnly ? 'NativeVisibilityFallbackTest'
                 : nestedFixtureOnly ? 'NestedPortalTest'
                 : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
@@ -236,6 +241,8 @@ tasks.named('processGametestResources', ProcessResources) {
 
 tasks.named('runClientGameTest', JavaExec) {
     dependsOn mutePortalFixture
+    if (timedArrivalFixtureOnly)
+        systemProperty 'clientSidePortals.testTimedArrivalOnly', 'true'
     if (turnbackFixtureOnly) {
         systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
         if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())
