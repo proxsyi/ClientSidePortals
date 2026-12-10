@@ -90,6 +90,7 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
             // Confirm a totally fresh route doesn't create meshes or choose the stock Overworld/End
             // just because the type and location are identifiable in the source level.
             context.waitTicks(45);
+            PortalShowcaseCapture.still(context, "custom-unvisited-vanilla");
             context.runOnClient(client -> {
                 if (PreviewSession.isActiveFor(client.level, entry))
                     throw new AssertionError("Unvisited custom portal unexpectedly presented destination data");
@@ -139,6 +140,9 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
                     && PreviewSession.remainingEndCoverage() == 0 && PreviewSession.activeTarget() != null, 440);
             context.waitTicks(8);
+            PortalShowcaseCapture.still(context, "custom-observed-return");
+            PortalShowcaseCapture.still(context, "custom-observed-return-target",
+                    client -> PreviewSession.activeTarget().target());
             var pixels = new CompletableFuture<Integer>();
             context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
                 try (image) {
