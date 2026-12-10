@@ -60,6 +60,12 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 server.runCommand("gamerule minecraft:players_nether_portal_default_delay " + (timedReturn ? 20 : 0));
                 server.runCommand("gamemode survival @a");
             } else server.runCommand("gamemode creative @a");
+            if (Boolean.getBoolean("clientSidePortals.testApproachWarmFixture")) {
+                // This fixture exercises a separate case: normal approach lead time.
+                // It is never substituted for the cold no-delay gate.
+                long approachTime = System.nanoTime() + 650_000_000L;
+                context.waitFor(c -> System.nanoTime() >= approachTime, 160);
+            }
             server.runCommand("tp @a 39.5 81 4.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
                     && client.player != null && client.player.isCreative() == creative && client.gui.screen() == null

@@ -145,6 +145,7 @@ final class AutomaticPreviews {
 
     private record CapturePreparation(PortalOpening source, NetherSnapshots.Capture data,
                                       CrossingLight lights, java.util.Map<Long, int[]> skySources, CrossingLight.Layer block,
+                                      NetherSnapshots.PreparedLight prewarmed,
                                       CompletableFuture<PreparedReturn> result) implements Runnable {
         @Override public void run() {
             try {
@@ -152,8 +153,11 @@ final class AutomaticPreviews {
                 var region = SnapshotRegion.fromCapture(source, data);
                 // Rebuild all actual block/sky light in the detached world.
                 // Only the full-height skylight source heights are copied to avoid rescanning the same blocks.
-                var prepared = new PreparedReturn(region, lights == null
+                boolean hit = prewarmed != null && NetherSnapshots.sameLightInputs(prewarmed.capture(), data, source);
+                var prepared = new PreparedReturn(region, hit ? prewarmed.light() : lights == null
                         ? SnapshotBlockLight.rebuild(region, skySources, block) : SnapshotBlockLight.captured(region, lights));
+                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly") && lights == null)
+                    LOGGER.info("Turn-back approach light available={}, exact={}", prewarmed != null, hit);
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
                 result.complete(prepared);
@@ -166,10 +170,10 @@ final class AutomaticPreviews {
     /** Prepare detached source terrain while the new dimension is still loading. */
     static CompletableFuture<PreparedReturn> prepareReturn(PortalOpening source, NetherSnapshots.Capture data,
                                                                CrossingLight lights, java.util.Map<Long, int[]> skySources,
-                                                               CrossingLight.Layer block) {
+                                                               CrossingLight.Layer block, NetherSnapshots.PreparedLight prewarmed) {
         if (!enabled) return CompletableFuture.completedFuture(null);
         var result = new CompletableFuture<PreparedReturn>();
-        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, skySources, block, result));
+        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, skySources, block, prewarmed, result));
         return result;
     }
 

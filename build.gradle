@@ -172,6 +172,8 @@ tasks.named('processGametestResources', ProcessResources) {
 
 tasks.named('runClientGameTest', JavaExec) {
     if (turnbackFixtureOnly) systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
+    if (providers.gradleProperty('portalApproachWarmFixture').isPresent())
+        systemProperty 'clientSidePortals.testApproachWarmFixture', 'true'
     if (irisRoute == 'end' && providers.gradleProperty('portalIrisEndPostResolve').isPresent())
         systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
     if (irisRoute)
