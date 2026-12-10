@@ -115,6 +115,22 @@ final class SnapshotRegion {
         return result;
     }
 
+    /** A detached, bounded input for light propagation only; never a render region. */
+    SnapshotRegion lightGuard(int radius) {
+        int cx = destinationAnchor.getX() >> 4, cz = destinationAnchor.getZ() >> 4;
+        Set<Long> covered = new HashSet<>();
+        for (long key : columns) {
+            ChunkPos column = ChunkPos.unpack(key);
+            if (Math.abs(column.x() - cx) <= radius && Math.abs(column.z() - cz) <= radius) covered.add(key);
+        }
+        Map<SectionKey, PalettedContainer<BlockState>> selected = new HashMap<>();
+        blocks.forEach((key, value) -> {
+            if (covered.contains(ChunkPos.pack(key.x(), key.z()))) selected.put(key, value);
+        });
+        return new SnapshotRegion(destination, destinationDimension, destinationAnchor, minY, maxY,
+                covered, selected, Map.of(), decor, atmosphere, lighting, skyLight, cardinalLight, weather);
+    }
+
     private void validateDestinationOpening() throws IOException {
         // Detect a missing/invalid destination portal rather than reading an unlinked scene.
         BlockPos p = destination.corner();

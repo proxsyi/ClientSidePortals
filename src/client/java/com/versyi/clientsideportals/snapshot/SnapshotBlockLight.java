@@ -91,6 +91,32 @@ final class SnapshotBlockLight {
         return new SnapshotBlockLight(region, engine);
     }
 
+    /** Compare every sample in the protected 3×3 interior, including air. */
+    static long[] protectedDifferences(SnapshotBlockLight candidate, SnapshotBlockLight reference, BlockPos anchor) {
+        long different = 0, checked = 0;
+        int cx = anchor.getX() >> 4, cz = anchor.getZ() >> 4;
+        var point = new BlockPos.MutableBlockPos();
+        for (var channel : LightLayer.values()) {
+            var actual = candidate.engine.getLayerListener(channel);
+            var expected = reference.engine.getLayerListener(channel);
+            for (int cx0 = cx - 1; cx0 <= cx + 1; cx0++) {
+                for (int cz0 = cz - 1; cz0 <= cz + 1; cz0++) {
+                    if (!reference.region.columns().contains(ChunkPos.pack(cx0, cz0))) continue;
+                    for (int y = reference.region.minBlockY(); y < reference.region.minBlockY() + reference.region.height(); y++) {
+                        for (int x = cx0 * 16; x < cx0 * 16 + 16; x++) {
+                            for (int z = cz0 * 16; z < cz0 * 16 + 16; z++) {
+                                point.set(x, y, z);
+                                checked++;
+                                if (actual.getLightValue(point) != expected.getLightValue(point)) different++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return new long[]{different, checked};
+    }
+
     LevelLightEngine engine() {
         return engine;
     }

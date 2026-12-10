@@ -151,16 +151,20 @@ final class AutomaticPreviews {
             try {
                 long started = System.nanoTime();
                 var region = SnapshotRegion.fromCapture(source, data);
-                // Rebuild all actual block/sky light in the detached world.
-                // Only the full-height skylight source heights are copied to avoid rescanning the same blocks.
-                boolean hit = prewarmed != null && NetherSnapshots.sameLightInputs(prewarmed.capture(), data, source);
-                var prepared = new PreparedReturn(region, hit ? prewarmed.light() : lights == null
+                var prepared = new PreparedReturn(region, lights == null
                         ? SnapshotBlockLight.rebuild(region, skySources, block) : SnapshotBlockLight.captured(region, lights));
-                if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly") && lights == null)
-                    LOGGER.info("Turn-back approach light available={}, exact={}", prewarmed != null, hit);
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
                 result.complete(prepared);
+                // Fixture diagnostic only. Never render with the limited field until its
+                // protected interior passes comparison with the full departing snapshot.
+                if (prewarmed != null && lights == null
+                        && NetherSnapshots.sameLightInputs(prewarmed.capture(), data, source, true)) {
+                    var reference = SnapshotBlockLight.rebuild(region);
+                    var differences = SnapshotBlockLight.protectedDifferences(prewarmed.light(), reference, source.corner());
+                    LOGGER.info("Protected approach parity after full capture: {} of {} differing block/sky light samples",
+                            differences[0], differences[1]);
+                }
             } catch (IOException | RuntimeException failure) {
                 result.completeExceptionally(failure);
             }

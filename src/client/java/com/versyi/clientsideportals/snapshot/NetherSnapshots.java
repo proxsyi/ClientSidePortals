@@ -136,7 +136,12 @@ public final class NetherSnapshots {
                 java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                     try {
                         var region = SnapshotRegion.fromCapture(opening.get(), snapshot);
-                        return new PreparedLight(snapshot, SnapshotBlockLight.rebuild(region));
+                        var guarded = region.lightGuard(2);
+                        long start = System.nanoTime();
+                        var light = SnapshotBlockLight.rebuild(guarded);
+                        LOGGER.info("Protected approach light: {} columns prepared in {} ms",
+                                guarded.columns().size(), (System.nanoTime() - start) / 1_000_000);
+                        return new PreparedLight(snapshot, light);
                     } catch (IOException | RuntimeException e) {
                         return null;
                     }
@@ -156,7 +161,7 @@ public final class NetherSnapshots {
         return sameLightInputs(first, second, opening, false);
     }
 
-    private static boolean sameLightInputs(Capture first, Capture second, PortalOpening opening, boolean guardOnly) {
+    static boolean sameLightInputs(Capture first, Capture second, PortalOpening opening, boolean guardOnly) {
         var origin = opening.corner();
         java.util.function.Predicate<ChunkPos> guard = column ->
                 Math.abs(column.x() - (origin.getX() >> 4)) <= 2
