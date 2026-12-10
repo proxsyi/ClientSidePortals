@@ -5,6 +5,7 @@ import org.joml.Matrix4fc;
 import org.joml.Vector3d;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
+import org.joml.Vector4fc;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +40,29 @@ final class PipScreenMask {
     }
 
     PortalPixelPolicy.Mask coverage() { return coverage; }
+
+    /** Test the physical pixel center, preserving holes between native aperture tiles. */
+    boolean containsPixel(int x, int y) {
+        double px = x + 0.5, py = y + 0.5;
+        if (px < coverage.left() || px > coverage.right() || py < coverage.top() || py > coverage.bottom())
+            return false;
+        for (var polygon : polygons) {
+            double area = signedArea(polygon);
+            if (Math.abs(area) <= EPSILON) continue;
+            double sign = Math.copySign(1, area);
+            boolean inside = true;
+            for (int i = 0; i < polygon.size(); i++) {
+                var a = polygon.get(i);
+                var b = polygon.get((i + 1) % polygon.size());
+                if (sign * ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) < -EPSILON) {
+                    inside = false;
+                    break;
+                }
+            }
+            if (inside) return true;
+        }
+        return false;
+    }
 
     @Override public boolean equals(Object other) {
         return other instanceof PipScreenMask mask && polygons.equals(mask.polygons);
@@ -78,10 +102,17 @@ final class PipScreenMask {
     static PipScreenMask projectTiles(Matrix4fc clip, List<? extends List<? extends Vector3fc>> quads,
                                       PortalPixelPolicy.Framebuffer frame, PipScreenMask previous,
                                       PipProjectiveWindow window) {
+        return projectTiles(clip, quads, frame, previous, window, null);
+    }
+
+    /** Optional eye-relative destination exit plane; a straddling aperture is clipped, not dropped. */
+    static PipScreenMask projectTiles(Matrix4fc clip, List<? extends List<? extends Vector3fc>> quads,
+                                      PortalPixelPolicy.Framebuffer frame, PipScreenMask previous,
+                                      PipProjectiveWindow window, Vector4fc exit) {
         var fragments = new ArrayList<List<Point>>();
         int work = 0;
         for (var quad : quads) {
-            var projected = projectTile(clip, quad, frame, window);
+            var projected = projectTile(clip, quad, frame, window, exit);
             if (projected.size() < 3) continue;
             if (previous == null) {
                 fragments.add(List.copyOf(projected));
@@ -98,13 +129,14 @@ final class PipScreenMask {
     }
 
     private static List<Point> projectTile(Matrix4fc clip, List<? extends Vector3fc> quad,
-                                           PortalPixelPolicy.Framebuffer frame, PipProjectiveWindow window) {
+                                           PortalPixelPolicy.Framebuffer frame, PipProjectiveWindow window, Vector4fc exit) {
         if (quad.size() != 4) return List.of();
         List<Vector4f> local = new ArrayList<>(4);
-        for (var vertex : quad) {
-            var projected = new Vector4f(vertex, 1).mul(clip);
+        for (var vertex : quad) local.add(new Vector4f(vertex, 1));
+        if (exit != null) local = clipPolygon(local, v -> v.dot(exit), PipScreenMask::mixClip);
+        for (var projected : local) {
+            projected.mul(clip);
             if (!projected.isFinite()) return List.of();
-            local.add(projected);
         }
         // Match the host's camera/near planes; the renderer owns backend far-depth.
         local = clipPolygon(local, v -> v.w - EPSILON, PipScreenMask::mixClip);

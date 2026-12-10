@@ -371,6 +371,7 @@ public final class SnapshotCheck {
         checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        PipApertureIndexCheck.verify();
         com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
         com.versyi.clientsideportals.compat.iris.IrisOptionalAdapterCheck.verify();
         checkMaximumOpening();

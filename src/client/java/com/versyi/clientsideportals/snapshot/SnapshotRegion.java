@@ -379,6 +379,27 @@ final class SnapshotRegion {
         if (palette != null) palette.getAll(each);
     }
 
+    /**
+     * Visit only captured coordinates whose palette can contain a requested block. A false
+     * visitor result stops enumeration; omitted sections and unknown columns are never loaded.
+     */
+    boolean findCapturedBlocks(java.util.function.Predicate<BlockState> matches,
+                               java.util.function.BiPredicate<BlockPos, BlockState> visit) {
+        var ordered = blocks.keySet().stream().sorted(java.util.Comparator.comparingInt(SectionKey::x)
+                .thenComparingInt(SectionKey::y).thenComparingInt(SectionKey::z)).toList();
+        for (var section : ordered) {
+            var palette = blocks.get(section);
+            if (!palette.maybeHas(matches)) continue;
+            for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                var state = palette.get(x, y, z);
+                if (matches.test(state)
+                        && !visit.test(new BlockPos((section.x() << 4) + x, (section.y() << 4) + y,
+                        (section.z() << 4) + z), state)) return false;
+            }
+        }
+        return true;
+    }
+
     boolean hasLeaves(net.minecraft.core.SectionPos section) {
         var palette = blocks.get(new SectionKey(section.x(), section.y(), section.z()));
         return palette != null && palette.maybeHas(
