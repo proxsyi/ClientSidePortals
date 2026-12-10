@@ -183,26 +183,56 @@ public final class PipVerticalTest implements FabricClientGameTest {
     }
 
     private static void assertForeground(ClientGameTestContext context, TestServerContext server) {
-        server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:snow_block");
-        context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 152, 0))
-                .is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK), 100);
-        context.waitTicks(8);
-        var center = new CompletableFuture<Integer>();
+        boolean alreadyHidden = context.computeOnClient(client -> client.gui.hud.isHidden());
+        if (!alreadyHidden) context.runOnClient(client -> client.gui.hud.toggle());
+        try {
+            // Do not count the in-game crosshair as corrupt terrain pixels.
+            context.waitTicks(4);
+            var before = sampleCenter(context);
+            if (before.lime < 75) throw new AssertionError("Expected the deepest green landmark in the control: " + before);
+            server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:snow_block");
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 152, 0))
+                    .is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK), 100);
+            context.waitTicks(8);
+            var blocked = sampleCenter(context);
+            if (blocked.white < 75 || blocked.portalPalette != 0)
+                throw new AssertionError("Deep PIP pixels covered opaque nearer host terrain: " + blocked);
+            server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:air");
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 152, 0)).isAir(), 90);
+            context.waitTicks(5);
+            var revealed = sampleCenter(context);
+            if (revealed.lime < 75) throw new AssertionError("Deep PIP did not resume after removing near terrain: " + revealed);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "PIP host depth witness: {} deepest pixels before, {} opaque host pixels with {} leaked palette pixels, {} deepest pixels restored",
+                    before.lime, blocked.white, blocked.portalPalette, revealed.lime);
+        } finally {
+            if (!alreadyHidden) context.runOnClient(client -> client.gui.hud.toggle());
+        }
+    }
+
+    private record CenterPixels(int white, int lime, int portalPalette) {}
+
+    private static CenterPixels sampleCenter(ClientGameTestContext context) {
+        var result = new CompletableFuture<CenterPixels>();
         context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
-                int opaqueHost = 0;
+                int white = 0, lime = 0, colored = 0;
                 int x0 = image.getWidth() / 2, y0 = image.getHeight() / 2;
                 for (int y = y0 - 4; y <= y0 + 4; y++) for (int x = x0 - 4; x <= x0 + 4; x++) {
                     int rgb = image.getPixel(x, y);
                     int r = rgb >>> 16 & 255, g = rgb >>> 8 & 255, b = rgb & 255;
-                    if (r > 100 && Math.abs(r - g) < 15 && Math.abs(g - b) < 15) opaqueHost++;
+                    if (r > 100 && Math.abs(r - g) < 15 && Math.abs(g - b) < 15) white++;
+                    if (g >= 75 && g > r * 1.4 && g > b * 1.7) lime++;
+                    if (r >= 75 && r > g * 1.9 && r > b * 1.8
+                            || b >= 75 && b > r * 1.7 && b > g * 1.65
+                            || r >= 75 && g >= 61 && r > b * 1.8 && g > b * 1.65 && r > g * .87
+                            || g >= 75 && g > r * 1.4 && g > b * 1.7) colored++;
                 }
-                center.complete(opaqueHost);
-            } catch (RuntimeException failure) { center.completeExceptionally(failure); }
+                result.complete(new CenterPixels(white, lime, colored));
+            } catch (RuntimeException failure) { result.completeExceptionally(failure); }
         }));
-        context.waitFor(client -> center.isDone(), 100);
-        if (center.join() < 75) throw new AssertionError("Deep PIP pixels covered opaque nearer host terrain: " + center.join());
-        server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:air");
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
     }
 
     private static int[] colors(ClientGameTestContext context) {
