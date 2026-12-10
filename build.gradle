@@ -309,6 +309,12 @@ tasks.named('runClientGameTest', JavaExec) {
     if (pipMixedFixtureOnly)
         systemProperty 'clientSidePortals.testPipMixed', 'true'
     def pipPerf = providers.gradleProperty('portalPipPerf')
+    if (providers.gradleProperty('portalPipCropDetachedWitness').isPresent()) {
+        if (!pipBranchFixtureOnly || pipPerf.getOrElse('') != 'branch'
+                || !providers.gradleProperty('portalPipCrop').isPresent())
+            throw new GradleException('Detached crop witness requires the matched cropped branch fixture.')
+        systemProperty 'clientSidePortals.testPipCropDetachedWitness', 'true'
+    }
     def cropProof = providers.gradleProperty('portalPipCropProof').getOrElse('')
     if (cropProof) {
         if (!pipBranchFixtureOnly || pipPerf.getOrElse('') != 'branch' || !file(cropProof).isAbsolute())

@@ -224,6 +224,11 @@ public final class PipBranchTest implements FabricClientGameTest {
             int minimum = height <= 480 ? 5 : 20;
             if (Arrays.stream(colors(context, left, right, deep)).anyMatch(n -> n < minimum))
                 throw new AssertionError("PIP recorded coverage without valid branch pixels");
+            if (PipDetachedCropWitness.ENABLED) {
+                context.waitTicks(35);
+                diagnoseDetached(context);
+                return;
+            }
             boolean crop = Boolean.getBoolean("clientSidePortals.testPipBranchCrop");
             if (!crop) context.runOnClient(client -> logFixtureFootprints(requested));
             var proofFile = System.getProperty("clientSidePortals.testPipCropProof");
@@ -258,6 +263,66 @@ public final class PipBranchTest implements FabricClientGameTest {
                     mode, width, height, chosen.drawable(), Runtime.getRuntime().availableProcessors(), rootDraw,
                     PreviewSession.pipDrawCount() - drawStart[1], pacing, samples, PreviewTiming.startOrRead());
         });
+    }
+
+    private record Readback(int width, int height, int[] rgba) {}
+
+    private static java.util.concurrent.CompletableFuture<Readback> readDetached(
+            com.mojang.blaze3d.pipeline.RenderTarget target) {
+        var result = new java.util.concurrent.CompletableFuture<Readback>();
+        Screenshot.takeScreenshot(target, image -> {
+            try (image) {
+                int w = image.getWidth(), h = image.getHeight();
+                var color = new int[w * h];
+                for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) color[y * w + x] = image.getPixel(x, y);
+                result.complete(new Readback(w, h, color));
+            } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+        });
+        return result;
+    }
+
+    private static void diagnoseDetached(ClientGameTestContext context) {
+        context.runOnClient(client -> PipDetachedCropWitness.request());
+        context.waitFor(client -> PipDetachedCropWitness.ready(), 100);
+        var pair = context.computeOnClient(client -> PipDetachedCropWitness.take());
+        try {
+            var full = context.computeOnClient(client -> readDetached(pair.full().target()));
+            var crop = context.computeOnClient(client -> readDetached(pair.cropped().target()));
+            context.waitFor(client -> full.isDone() && crop.isDone(), 100);
+            var expected = full.join();
+            var actual = crop.join();
+            var origin = pair.crop().source();
+            if (expected.width != pair.crop().reference().width() || expected.height != pair.crop().reference().height()
+                    || actual.width != origin.extent().width() || actual.height != origin.extent().height())
+                throw new AssertionError("Detached crop witness dimensions did not match their exact source lattices");
+            int mismatch = 0, differentLime = 0, limePixels = 0, maxChannel = 0;
+            // Keep guard out of the diagnostic count; it only protects the touched cells.
+            for (int y = 2; y < actual.height - 2; y++) for (int x = 2; x < actual.width - 2; x++) {
+                int a = expected.rgba[(y + origin.y()) * expected.width + x + origin.x()];
+                int b = actual.rgba[y * actual.width + x];
+                if (a != b) {
+                    mismatch++;
+                    for (int shift = 0; shift <= 16; shift += 8)
+                        maxChannel = Math.max(maxChannel, Math.abs((a >>> shift & 255) - (b >>> shift & 255)));
+                }
+                boolean fullLime = isLime(a), croppedLime = isLime(b);
+                if (fullLime || croppedLime) limePixels++;
+                if (fullLime != croppedLime) differentLime++;
+            }
+            if (limePixels < 100) throw new AssertionError("Detached source was blank or lacked the diagnostic marker");
+            int area = (actual.width - 4) * (actual.height - 4);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "PIP SAME-ENCODER detached terrain only (before parent): pixels={} exactRGBAChanged={} maxRGBDelta={} limeMarkerChanged={}/{}",
+                    area, mismatch, maxChannel, differentLime, limePixels);
+            // This result isolates stage; it does not replace the normal strict parity gate.
+        } finally {
+            context.runOnClient(client -> com.mojang.blaze3d.systems.RenderSystem.queueFencedTask(pair::close));
+        }
+    }
+
+    private static boolean isLime(int color) {
+        int r = color >>> 16 & 255, g = color >>> 8 & 255, b = color & 255;
+        return g > 60 && g > b * 1.7 && g > r * 1.35;
     }
 
     private record Coverage(byte[] classes, int gold, int red, int cyan, int lime) {

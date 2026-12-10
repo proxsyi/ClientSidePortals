@@ -1817,6 +1817,17 @@ final class PreviewSession {
                     edge.branchCrop = crop;
                     edge.published = ++pipDraws;
                 }
+                if (PipDetachedCropWitness.ENABLED && crop != null && draw.current.depth == 3 && draw.children.isEmpty()) {
+                    var geometry = view.geometry;
+                    var oldScissor = PortalRasterWindow.fromMask(geometry.source(), geometry.points(),
+                            crop.reference().width(), crop.reference().height());
+                    var dynamics = draw.current.paint.dynamics;
+                    // Identical static leaf terrain and environment recorded on the same encoder,
+                    // before any parent compositing. Diagnostic scratch targets are never borrowed.
+                    PipDetachedCropWitness.observe(client, encoder, view.layers, crop, geometry.target(),
+                            cropProjection(geometry.target(), crop), geometry.exit(), geometry.eye(),
+                            oldScissor, dynamics.atmosphere(), dynamics.lighting());
+                }
                 proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
                         view.edge.prepared.nether() == null ? view.edge.prepared.end() : view.edge.prepared.nether(),
                         view.clip, scene.target.target(), edge.published));

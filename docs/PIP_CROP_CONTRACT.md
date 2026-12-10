@@ -73,3 +73,22 @@ onto the local raster instead of recalculating guard tiles in a different
 viewport. The stock path still uses its unchanged nearest shader. The pure UV
 affine helper remains useful for a future stable perspective path, not proof
 that End sampling has been qualified.
+
+Optional fault isolation: add `-PportalPipCropDetachedWitness` to the same
+cropped branch fixture, without the A/B proof path. After the fixture sees
+and settles the same three branches, it draws one matched full/cropped copy of
+the static depth-three leaf terrain into scratch attachments on the **same
+encoder**, with the identical mesh list, appearance and camera. The readback
+compares the same texel lattice before any parent composition, excluding two
+guard texels, and reports exact RGBA plus lime-marker changes. The diagnostic
+does not include detached props or any parent stage, changes no default
+path, does not run the A/B parity gate, and cannot report useful timings or
+memory savings (the duplicate buffers are intentional).
+
+If the leaf discrepancy reproduces there, inspect homogeneous transforms,
+clip-generated triangles, interpolated depth, and legacy section sampling.
+If native leaf texels agree, examine parent compositor depth, masks/stencil,
+texel remapping, nested content or cross-run fixture drift. In both cases
+keep the validated full-view/scissor renderer in the beta. Physical crop is
+experimental even where it saves allocation bytes; no shipping feature
+depends on these scratch passes.
