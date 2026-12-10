@@ -274,7 +274,7 @@ final class PreviewSession {
         }
     }
 
-    // The ordinary discovery ray validated this exact opening on this tick.
+    // Current physical discovery and scoped cache version were verified; transfer existing ownership.
     static void promoteDistant() {
         if (active != null || distant == null) return;
         active = distant;
