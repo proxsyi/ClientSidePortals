@@ -1,10 +1,8 @@
 package com.versyi.clientsideportals.snapshot;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -18,6 +16,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
+import org.lwjgl.system.MemoryUtil;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -92,8 +91,13 @@ final class PortalFrameCaps {
         boolean alongX = frame.axis() == Direction.Axis.X;
         CardinalLighting lighting = frame.dimension().equals("minecraft:the_nether")
                 ? CardinalLighting.NETHER : CardinalLighting.DEFAULT;
-        try (var storage = new ByteBufferBuilder(faces.size() * 4 * ChunkSectionLayer.SOLID.vertexFormat().getVertexSize())) {
-            var builder = new BufferBuilder(storage, PrimitiveTopology.QUADS, ChunkSectionLayer.SOLID.vertexFormat());
+        // The detached terrain shader accepts the vanilla BLOCK layout only. A
+        // host BufferBuilder can be extended by Iris mid-pass; never ask it to
+        // reinterpret this procedural strip as shader-pack terrain.
+        var format = ChunkSectionLayer.SOLID.vertexFormat();
+        if (!DefaultVertexFormat.BLOCK.equals(format) || format.getVertexSize() != 28) return null;
+        var data = MemoryUtil.memAlloc(Math.multiplyExact(faces.size(), 4 * format.getVertexSize()));
+        try {
             for (var face : faces) {
                 var block = face.block();
                 var d = face.inward();
@@ -122,16 +126,18 @@ final class PortalFrameCaps {
                     }
                     float u = switch (d) { case NORTH -> 1 - x; case WEST -> z; case EAST -> 1 - z; default -> x; };
                     float v = switch (d) { case UP -> z; case DOWN -> 1 - z; default -> 1 - y; };
-                    builder.addVertex((float) (block.getX() - origin.x) + x,
-                                    (float) (block.getY() - origin.y) + y, (float) (block.getZ() - origin.z) + z)
-                            .setColor(shade, shade, shade, 255).setUv(tile.getU(u), tile.getV(v))
-                            .setUv2(face.blockLight() << 4, face.skyLight() << 4);
+                    data.putFloat((float) (block.getX() - origin.x) + x)
+                            .putFloat((float) (block.getY() - origin.y) + y)
+                            .putFloat((float) (block.getZ() - origin.z) + z)
+                            .put((byte) shade).put((byte) shade).put((byte) shade).put((byte) 255)
+                            .putFloat(tile.getU(u)).putFloat(tile.getV(v))
+                            .putShort((short) (face.blockLight() << 4)).putShort((short) (face.skyLight() << 4));
                 }
             }
-            try (var mesh = builder.buildOrThrow()) {
-                var vertices = encoder.transientMemory().uploadGpu(mesh.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX);
-                return new PreviewTarget.Layer(vertices, mesh.drawState().indexCount(), 0, 0, 0, null, true);
-            }
+            var vertices = encoder.transientMemory().uploadGpu(data.flip(), 16, GpuBuffer.USAGE_VERTEX);
+            return new PreviewTarget.Layer(vertices, Math.multiplyExact(faces.size(), 6), 0, 0, 0, null, true);
+        } finally {
+            MemoryUtil.memFree(data);
         }
     }
 
