@@ -429,6 +429,22 @@ final class PreviewSession {
                 || adoptedHandoff(level, portal);
     }
 
+    /** Bounded diagnostics for an offscreen, immutable cached route only. */
+    static TurnCoverage nearbyTurnCoverage(ClientLevel level, PortalOpening portal) {
+        var session = active;
+        if (session == null || session.level != level || !portal.equals(session.viewer)
+                || session.plan == null || !session.nearbyStandingTurn || session.turnView == null) return null;
+        int needed = 0, missing = 0;
+        for (var section : session.plan.candidates) {
+            if (!session.turnView.includes(session.anchor, section, false)) continue;
+            needed++;
+            if (!session.resident.containsKey(section)) missing++;
+        }
+        return new TurnCoverage(needed, missing, session.pendingNative.size());
+    }
+
+    record TurnCoverage(int needed, int missing, int pending) {}
+
     static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
         return active != null && active.level == level && portal.equals(active.endOpening)
                 || adoptedHandoff(level, portal);
@@ -2350,6 +2366,7 @@ final class PreviewSession {
         long lastVisibleNs;
         Selection scanView;
         Selection turnView;
+        boolean nearbyStandingTurn;
         Vec3 turnEye;
         Vec3 scanEye;
         Vec3 lastSelectedEye;
@@ -2606,7 +2623,13 @@ final class PreviewSession {
             // the same side and bearing, then apply the existing strict queue
             // and visibility budgets. Only real camera data ever reaches draw.
             double signed = viewer.axis() == Direction.Axis.X ? fromCenter.z : fromCenter.x;
-            if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
+            var straight = unequal() ? NetherViewTransform.nearStandingTurn(viewer, sourceEye) : null;
+            nearbyStandingTurn = straight != null;
+            if (nearbyStandingTurn) {
+                // Center-aim tilts/crops a wide close portal even when a standing turn
+                // looks straight through it. Predict that exact, near level frustum.
+                turnView = predictFacingOpening(client, sourceEye, projection, fromCenter, straight);
+            } else if (fromCenter.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE && Math.abs(signed) > 6) {
                 var approaching = fromCenter.scale(6 / Math.abs(signed));
                 turnView = predictFacingOpening(client,
                         NetherViewTransform.center(viewer).add(approaching), projection, approaching);
@@ -2633,11 +2656,15 @@ final class PreviewSession {
         }
 
         private Selection predictFacingOpening(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection, Vec3 fromCenter) {
+            return predictFacingOpening(client, sourceEye, projection, fromCenter, fromCenter.reverse().normalize());
+        }
+
+        private Selection predictFacingOpening(Minecraft client, Vec3 sourceEye, org.joml.Matrix4fc projection,
+                                               Vec3 fromCenter, Vec3 direction) {
             boolean normalZ = viewer.axis() == Direction.Axis.X;
             double signed = normalZ ? fromCenter.z : fromCenter.x;
             if (Math.abs(signed) < 0.3) return null; // avoid ambiguous side inside film
             double sign = Math.copySign(1, signed);
-            Vec3 direction = fromCenter.reverse().normalize();
             var source = new Matrix4f(projection).lookAt(0, 0, 0,
                     (float) direction.x, (float) direction.y, (float) direction.z, 0, 1, 0);
             var mapping = new NetherViewTransform(viewer, destination);
@@ -2745,7 +2772,10 @@ final class PreviewSession {
             if (pendingNative.size() >= inFlightLimit) return;
             // A confirmed arrival's predicted look-back is more useful than
             // optional margin jobs, but still never eligible for compositing.
-            var exact = turnView == null ? view : confirmedReturn && !establishedLive ? turnView : null;
+            // A nearby standing turn with exact cached geometry can use the already
+            // reserved top-level visible slots, but never grows the in-flight cap.
+            boolean urgentTurn = !nested && (nearbyStandingTurn || confirmedReturn && !establishedLive);
+            var exact = turnView == null ? view : urgentTurn ? turnView : null;
             var priority = turnView == null ? scanView : turnView;
             // The exact current aperture gets first use of freed buffers; speculative
             // scanning cannot force newly visible sections to wait behind a new batch.
@@ -2753,7 +2783,8 @@ final class PreviewSession {
                     || verifiedCoverageRevision != geometryRevision)) {
                 for (SectionPos section : plan.candidates) {
                     if (resident.containsKey(section) || pendingNative.containsKey(section)
-                            || rejectedExact.contains(section) || !exact.includes(anchor, section, false)) continue;
+                            || (turnView != null ? rejectedNative : rejectedExact).contains(section)
+                            || !exact.includes(anchor, section, false)) continue;
                     var nativeJob = nativeMesher.submit(section);
                     if (nativeJob == null) return;
                     pendingNative.put(section, nativeJob);

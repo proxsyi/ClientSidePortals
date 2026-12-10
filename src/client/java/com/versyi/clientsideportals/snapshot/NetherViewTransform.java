@@ -38,6 +38,18 @@ record NetherViewTransform(PortalOpening viewer, PortalOpening destination) {
         return targetView;
     }
 
+    /** A standing eye within the opening footprint may look straight through on turning back. */
+    static Vec3 nearStandingTurn(PortalOpening opening, Vec3 eye) {
+        var corner = opening.corner();
+        boolean normalZ = opening.axis() == Direction.Axis.X;
+        double normal = normalZ ? eye.z - corner.getZ() - .5 : eye.x - corner.getX() - .5;
+        double across = normalZ ? eye.x - corner.getX() : eye.z - corner.getZ();
+        double vertical = eye.y - corner.getY();
+        if (Math.abs(normal) < .3 || Math.abs(normal) > 6 || across < 0 || across >= opening.width()
+                || vertical < 0 || vertical >= opening.height()) return null;
+        return normalZ ? new Vec3(0, 0, -Math.signum(normal)) : new Vec3(-Math.signum(normal), 0, 0);
+    }
+
     static Vec3 center(PortalOpening portal) {
         boolean normalZ = portal.axis() == Direction.Axis.X;
         var p = portal.corner();
