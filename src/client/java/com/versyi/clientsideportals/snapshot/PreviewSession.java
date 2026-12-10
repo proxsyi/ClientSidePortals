@@ -1,5 +1,7 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.pip.PortalPixelPolicy;
+import com.versyi.clientsideportals.pip.PortalViewGraph;
 import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.versyi.clientsideportals.render.PortalDrawRequest;
 import com.versyi.clientsideportals.render.PortalRasterWindow;
@@ -54,6 +56,17 @@ final class PreviewSession {
     private static final double PORTAL_FACE = 0.125;
     private static final double PORTAL_DEPTH_BIAS = 0.001;
     private static Active active;
+    private static final boolean PIP_VERTICAL_FIXTURE = net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment()
+            && Boolean.getBoolean("clientSidePortals.testPipVertical");
+    private static final int PIP_DISCOVERY_WORK = 16;
+    private static long pipDraws;
+    private static long pipIndexedLinks;
+    private static List<PipDepth> pipLastDraw = List.of();
+
+    record PipDepth(int depth, int width, int height) {}
+    static long pipDrawCount() { return pipDraws; }
+    static long pipIndexedLinkCount() { return pipIndexedLinks; }
+    static List<PipDepth> pipLastDraw() { return pipLastDraw; }
     // One exact, already-drawn child may outlive its parent. Never an extra discovery slot.
     private static NestedHandoff nestedHandoff;
     private static long heldChildFrames;
@@ -116,6 +129,7 @@ final class PreviewSession {
                 }
             }
             session.pumpNested();
+            if (session.pip != null) session.pip.pump();
         });
     }
 
@@ -1166,6 +1180,229 @@ final class PreviewSession {
         }
     }
 
+    private record PipWork(Object binding, Matrix4f projection, Vector4f plane, Vec3 eye, TextCameraAngles angles,
+                           PipScreenMask screen) {}
+
+    private record PipParent(Active scene, Matrix4f clip, Vector4f exit, Vec3 eye,
+                             ApertureSectionCull.Bounds bounds, TextCameraAngles angles, PipScreenMask inherited) {}
+
+    private record PipView(PipEdge edge, NestedPortalView.Geometry geometry, PipScreenMask clip,
+                           List<PreviewTarget.Layer> layers) {}
+
+    private record PipPaint(PipWork work, PortalPixelPolicy.Target extent, long revision) {}
+
+    private record PipDirty(PipPaint paint, long childRevision) {}
+
+    /** The fixture uses the standard snapshot reader, but materializes one sightline per parent. */
+    private static final class PipChain {
+        final ArrayList<PipEdge> edges = new ArrayList<>();
+        final java.util.Map<PortalOpening, CachedPortalRoute.PreparedNested> index = new java.util.HashMap<>();
+        PortalCacheScope indexedScope;
+
+        PipFrame prepare(Minecraft client, Active root, Matrix4f clip, Vector4f exit, Vec3 eye, Matrix4f source,
+                         List<? extends Vector3fc> mask, TextCameraAngles angles, long now) {
+            var scope = PortalCacheScope.current(client);
+            var output = client.gameRenderer.mainRenderTarget();
+            if (!Objects.equals(scope, indexedScope)) {
+                closeTail(0);
+                index.clear();
+                indexedScope = scope;
+            }
+            if (scope == null || output == null) return null;
+            var frame = new PortalPixelPolicy.Framebuffer(output.width, output.height);
+            // The test uses a rectangular straight-on outer film. Both stock faces
+            // project to nested rectangles; use the larger (front) mask, never sum them.
+            PipScreenMask outer = null;
+            for (int i = 0; i + 4 <= mask.size(); i += 4) {
+                var projected = PipScreenMask.project(source, mask.subList(i, i + 4), frame, null);
+                if (outer == null || projected.coverage().coveredPixels() > outer.coverage().coveredPixels()) outer = projected;
+            }
+            var bounds = ApertureSectionCull.fromVisibleMask(source, mask);
+            if (outer == null || bounds == null || !outer.coverage().onScreen()) return null;
+            var start = new PipWork(root, new Matrix4f(clip), new Vector4f(exit), eye, angles, outer);
+            var first = new PipParent(root, clip, exit, eye, bounds, angles, outer);
+            var available = new java.util.HashMap<PipWork, PipView>();
+            long pixels = (long) frame.width() * frame.height();
+            var graph = PortalViewGraph.build(frame, new PortalViewGraph.Budget(pixels * 4, PIP_DISCOVERY_WORK),
+                    List.of(new PortalViewGraph.Projection<>(start, outer.coverage(), PortalViewGraph.Availability.RESIDENT)),
+                    occurrence -> {
+                        var chosen = available.get(occurrence.view().work());
+                        PipParent parent = occurrence.depth() == 1 ? first : new PipParent(chosen.edge.scene,
+                                chosen.geometry.target(), chosen.geometry.exit(), chosen.geometry.eye(),
+                                chosen.geometry.bounds(), chosen.geometry.textCamera(), chosen.clip);
+                        var next = project(client, scope, parent, occurrence.depth() - 1, frame, now);
+                        if (next == null) return List.of();
+                        var key = new PipWork(next.edge.prepared.region(), next.geometry.target(), next.geometry.exit(),
+                                next.geometry.eye(), next.geometry.textCamera(), next.clip);
+                        available.putIfAbsent(key, next);
+                        var state = !next.layers.isEmpty() && next.edge.scene.nestedReady()
+                                ? PortalViewGraph.Availability.RESIDENT : PortalViewGraph.Availability.PREPARING;
+                        return List.of(new PortalViewGraph.Projection<>(key, next.clip.coverage(), state));
+                    });
+            // Scissored area is the policy's paint charge, not the attachment allocation.
+            // Budget the full normalized targets separately and never admit an orphaned child.
+            var activeExtents = new java.util.HashMap<Integer, PortalPixelPolicy.Target>();
+            long allocated = 0;
+            for (var item : graph.occurrences()) {
+                if (item.decision() != PortalViewGraph.Decision.RENDER
+                        || item.parent() >= 0 && !activeExtents.containsKey(item.parent())) continue;
+                var extent = fullExtent(frame, item.target(), item.view().mask(), item.depth());
+                if (extent.pixels() > pixels * 4 - allocated) continue;
+                activeExtents.put(item.id(), extent);
+                allocated += extent.pixels();
+            }
+            var order = new ArrayList<PipRenderable>();
+            for (var item : graph.renderOrder()) {
+                var extent = activeExtents.get(item.id());
+                if (item.depth() == 1 || extent == null) continue;
+                var scene = available.get(item.view().work());
+                order.add(new PipRenderable(scene, item.depth(), new PipPaint(item.view().work(), extent,
+                        scene.edge.scene.geometryRevision)));
+            }
+            return order.isEmpty() ? null : new PipFrame(List.copyOf(order),
+                    new PipDepth(1, frame.width(), frame.height()));
+        }
+
+        private PipView project(Minecraft client, PortalCacheScope scope, PipParent parent, int depth,
+                                PortalPixelPolicy.Framebuffer frame, long now) {
+            if (edges.size() <= depth) edges.add(new PipEdge(parent.scene));
+            PipEdge edge = edges.get(depth);
+            if (edge.owner != parent.scene) {
+                closeTail(depth);
+                edge = new PipEdge(parent.scene);
+                edges.add(edge);
+            }
+            var origin = sectionOrigin(parent.scene.anchor);
+            var candidate = edge.reader.find(parent.scene.snapshotForDisplay, parent.scene.destination, origin,
+                    parent.eye, parent.clip, parent.exit, parent.bounds, now);
+            if (candidate == null || !(candidate.sighting().opening() instanceof PortalOpening opening)) return null;
+            if (edge.reader.setRequest(scope, parent.scene.snapshotForDisplay, candidate, now)) {
+                edge.release();
+                closeTail(depth + 1);
+            }
+            if (edge.scene == null) {
+                var prepared = index.get(opening);
+                if (prepared == null) {
+                    edge.reader.start(now);
+                    prepared = edge.reader.takeReady(now);
+                    if (prepared == null || prepared.nether() == null) return null;
+                    index.put(opening, prepared);
+                    pipIndexedLinks++;
+                }
+                if (parent.scene.reversesParent(prepared)) return null;
+                var scene = new Active(parent.scene.level, prepared.nether(), prepared.region().destination(), null, null);
+                scene.nested = true;
+                try {
+                    queueNearby(scene, client, prepared.region(), prepared.light());
+                    edge.scene = scene;
+                    edge.prepared = prepared;
+                } catch (RuntimeException unavailable) {
+                    scene.close();
+                    return null;
+                }
+            }
+            var geometry = NestedPortalView.geometry(edge.prepared, origin, edge.scene.anchor, parent.eye,
+                    parent.clip, parent.exit, parent.bounds, parent.angles, client.options.fov().get(),
+                    client.options.getEffectiveRenderDistance() * 64f);
+            if (geometry == null || geometry.aperture() != null || geometry.quads().size() != 1) return null;
+            var pixels = PipScreenMask.project(geometry.source(), geometry.quads().getFirst(), frame, parent.inherited);
+            if (!pixels.coverage().onScreen()) return new PipView(edge, geometry, pixels, List.of());
+            edge.visible = now;
+            var layers = edge.scene.select(geometry.target(), geometry.bounds(), geometry.eye(),
+                    client.options.getEffectiveRenderDistance(), geometry.exit());
+            return new PipView(edge, geometry, pixels, layers);
+        }
+
+        private static PortalPixelPolicy.Target fullExtent(PortalPixelPolicy.Framebuffer frame,
+                PortalPixelPolicy.Target effective, PortalPixelPolicy.Mask mask, int depth) {
+            if (depth <= 2) return new PortalPixelPolicy.Target(frame.width(), frame.height());
+            double width = Math.ceil(mask.right()) - Math.floor(mask.left());
+            double height = Math.ceil(mask.bottom()) - Math.floor(mask.top());
+            double density = Math.min(1d, Math.min(effective.width() / width, effective.height() / height));
+            return new PortalPixelPolicy.Target(Math.max(1, (int) Math.floor(density * frame.width())),
+                    Math.max(1, (int) Math.floor(density * frame.height())));
+        }
+
+        void pump() {
+            long start = System.nanoTime();
+            for (int i = 0; i < edges.size(); i++) {
+                if (System.nanoTime() - start >= 700_000L) break;
+                var edge = edges.get(i);
+                if (edge.scene == null || start - edge.visible >= 200_000_000L) continue;
+                try { edge.scene.pumpNative(); }
+                catch (RuntimeException unavailable) { closeTail(i); break; }
+            }
+        }
+
+        void closeTail(int from) {
+            while (edges.size() > from) {
+                var removed = edges.removeLast();
+                removed.reader.discard();
+                removed.release();
+            }
+        }
+    }
+
+    private static final class PipEdge {
+        final Active owner;
+        final NestedPortalView reader = new NestedPortalView();
+        Active scene;
+        CachedPortalRoute.PreparedNested prepared;
+        PipDirty dirty;
+        long visible;
+        long published;
+
+        PipEdge(Active owner) { this.owner = owner; }
+        void release() {
+            if (scene != null) RenderSystem.queueFencedTask(scene::close);
+            scene = null;
+            prepared = null;
+            dirty = null;
+            published = 0;
+        }
+    }
+
+    private record PipRenderable(PipView view, int depth, PipPaint paint) {
+        void copyTo(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                    com.mojang.blaze3d.pipeline.RenderTarget target) {
+            var geometry = view.geometry;
+            DetachedPortalRenderer.compose(encoder, PortalDrawRequest.screen(view.edge.scene.target.target(),
+                    target, geometry.source(), geometry.quads(), 0));
+        }
+    }
+
+    private record PipFrame(List<PipRenderable> sorted, PipDepth outer) {
+        List<PipPaint> paint() { return sorted.stream().map(PipRenderable::paint).toList(); }
+
+        void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                  com.mojang.blaze3d.pipeline.RenderTarget outerTarget) {
+            PipRenderable child = null;
+            var sizes = new ArrayList<PipDepth>();
+            for (var current : sorted) {
+                var edge = current.view.edge;
+                var scene = edge.scene;
+                var extent = current.paint.extent;
+                var state = new PipDirty(current.paint, child == null ? 0 : child.view.edge.published);
+                if (!state.equals(edge.dirty)) {
+                    var geometry = current.view.geometry;
+                    scene.target(extent.width(), extent.height());
+                    // Reinitialise depth before compositing a differently painted child.
+                    scene.terrainCache.invalidate();
+                    scene.terrain(client, encoder, current.view.layers, geometry.target(), geometry.exit(),
+                            geometry.eye(), geometry.source(), geometry.points(), geometry.textCamera());
+                    if (child != null) child.copyTo(encoder, scene.target.target());
+                    edge.dirty = state;
+                    edge.published = ++pipDraws;
+                }
+                child = current;
+                sizes.add(new PipDepth(current.depth, extent.width(), extent.height()));
+            }
+            if (child != null) child.copyTo(encoder, outerTarget);
+            sizes.add(outer);
+            pipLastDraw = List.copyOf(sizes.reversed());
+        }
+    }
+
     private static final class Active implements AutoCloseable {
         int arrivalReferences;
         boolean detached;
@@ -1212,6 +1449,8 @@ final class PreviewSession {
         SectionPos blockingSection;
         boolean confirmedReturn;
         boolean nested;
+        PipChain pip;
+        List<PipPaint> lastPipPaint = List.of();
         NestedPortalView nestedView;
         CachedPortalRoute.PreparedNested nestedPrepared;
         Active nestedChild;
@@ -1816,10 +2055,18 @@ final class PreviewSession {
             var drawAtmosphere = terrainAtmosphere(client, eye, clock);
             var drawLighting = clock == null ? lighting : clock.lighting();
             var weather = weatherFor(client);
-            var child = nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
+            PipFrame pipFrame = null;
+            boolean fixture = PIP_VERTICAL_FIXTURE && !nested && viewer != null && nestedHandoff == null
+                    && snapshotForDisplay != null && !mask.isEmpty();
+            if (fixture) {
+                if (pip == null) pip = new PipChain();
+                pipFrame = pip.prepare(client, this, clip, plane, eye, sourceClip, mask, textCamera, now);
+            }
+            var pipPaint = pipFrame == null ? List.<PipPaint>of() : pipFrame.paint();
+            var child = fixture ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
             boolean sameNested = child == null ? lastCompositedNested == null
                     : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
-            if (sameNested && !movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
+            if (sameNested && lastPipPaint.equals(pipPaint) && !movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
                     && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
                     && Objects.equals(drawAtmosphere, lastDrawnAtmosphere)
@@ -1842,6 +2089,11 @@ final class PreviewSession {
             }
             target.drawUploaded(client, encoder, drawLayers, clip, plane, eye, window, drawAtmosphere);
             lastCompositedNested = null;
+            lastPipPaint = List.of();
+            if (pipFrame != null) {
+                pipFrame.draw(client, encoder, target.target());
+                lastPipPaint = pipPaint;
+            }
             if (child != null) {
                 try {
                     child.draw(client, encoder, target.target());
@@ -2017,6 +2269,7 @@ final class PreviewSession {
 
         @Override public void close() {
             discardNested();
+            if (pip != null) pip.closeTail(0);
             finishPlan();
             resident.values().forEach(Resident::close);
             if (target != null) target.close();

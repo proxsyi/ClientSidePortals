@@ -257,7 +257,27 @@ public final class SnapshotCheck {
         }
     }
 
+    private static void checkPipClip() {
+        var frame = new com.versyi.clientsideportals.pip.PortalPixelPolicy.Framebuffer(100, 100);
+        var matrix = new org.joml.Matrix4f();
+        var diamond = PipScreenMask.project(matrix, java.util.List.of(
+                new org.joml.Vector3f(0, -.8f, .5f), new org.joml.Vector3f(.8f, 0, .5f),
+                new org.joml.Vector3f(0, .8f, .5f), new org.joml.Vector3f(-.8f, 0, .5f)), frame, null);
+        var rectangle = java.util.List.of(new org.joml.Vector3f(.3f, .3f, .5f),
+                new org.joml.Vector3f(.7f, .3f, .5f), new org.joml.Vector3f(.7f, .7f, .5f),
+                new org.joml.Vector3f(.3f, .7f, .5f));
+        var unclipped = PipScreenMask.project(matrix, rectangle, frame, null).coverage();
+        var clipped = PipScreenMask.project(matrix, rectangle, frame, diamond).coverage();
+        require(clipped.coveredPixels() > 40 && clipped.coveredPixels() < unclipped.coveredPixels() / 2,
+                "PIP polygon intersection, not its bounding rectangle, gates candidate pixels");
+        var behind = PipScreenMask.project(matrix, java.util.List.of(
+                new org.joml.Vector3f(0, 0, 2), new org.joml.Vector3f(.9f, 0, 2),
+                new org.joml.Vector3f(.9f, .9f, 2), new org.joml.Vector3f(0, .9f, 2)), frame, diamond);
+        require(!behind.coverage().onScreen(), "PIP clips rejected homogenous depth before dividing");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkPipClip();
         checkNestedHandoffFileIdentity();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
