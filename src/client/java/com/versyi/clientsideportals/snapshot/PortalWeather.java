@@ -55,6 +55,12 @@ final class PortalWeather {
     // Only the CPU geometry helper is used. Never call native prepare/render,
     // which allocate live-weather buffers and bind the active level's lightmap.
     private static WeatherPreviewAccess nativeGeometry;
+    private static long renderedPasses;
+
+    // Game tests read this on the render thread to verify the real crossing render path.
+    static long renderedPasses() {
+        return renderedPasses;
+    }
 
     private PortalWeather() {}
 
@@ -100,6 +106,7 @@ final class PortalWeather {
         GpuBufferSlice uniforms = sceneUniforms(client, encoder, clip, exitPlane, eye, atmosphere);
         drawColumns(client, encoder, target, rain, RAIN, worldEye, 1, radius, weather.strength(), window, uniforms);
         drawColumns(client, encoder, target, snow, SNOW, worldEye, 0.8f, radius, weather.strength(), window, uniforms);
+        renderedPasses++;
         return rain.size() + snow.size();
     }
 

@@ -42,9 +42,9 @@ public final class PortalSettings {
 
     static Values read(Path file) {
         var settings = readProperties(file);
-        // For old files preserve the original snapshot-arrival defaults.
+        // Keep snapshot arrival and destination weather on unless explicitly configured.
         return new Values(!"false".equalsIgnoreCase(settings.getProperty(SNAPSHOT_ARRIVAL)),
-                Boolean.parseBoolean(settings.getProperty(DESTINATION_PRECIPITATION)));
+                Boolean.parseBoolean(settings.getProperty(DESTINATION_PRECIPITATION, "true")));
     }
 
     private static Properties readProperties(Path file) {

@@ -5,7 +5,11 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -22,6 +26,10 @@ import java.util.concurrent.CompletableFuture;
 
 @SuppressWarnings("UnstableApiUsage")
 public final class DestinationWeatherTest implements FabricClientGameTest {
+    private static final String FOCUSED = "clientSidePortals.testDestinationPrecipitation";
+    private static final String NETHER = "execute in minecraft:the_nether run ";
+    private static final PortalOpening NETHER_PORTAL = new PortalOpening("minecraft:the_nether",
+            new BlockPos(4, 49, 4), Direction.Axis.X, 2, 3);
     private static final Vec3 ORIGIN = new Vec3(0, 80, 0);
     private static final Vec3 EYE = new Vec3(0.5, 2.62, 0.5);
     private static final int W = 192;
@@ -34,7 +42,12 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        if (!SnapshotWeather.developmentOverride()) return;
+        boolean focused = Boolean.getBoolean(FOCUSED);
+        if (!focused && !SnapshotWeather.developmentOverride()) return;
+        if (focused && !context.computeOnClient(client -> SnapshotWeather.enabled()
+                && !SnapshotWeather.developmentOverride())) {
+            throw new AssertionError("The isolated weather fixture must use the ordinary on-by-default setting");
+        }
         try (var game = context.worldBuilder().create()) {
             var server = game.getServer();
             var connection = game.getConnection();
@@ -86,10 +99,44 @@ public final class DestinationWeatherTest implements FabricClientGameTest {
                 LoggerFactory.getLogger("client_side_portals_test").info(
                         "Destination weather passed: {} rain and {} snow pixels, {} animated; dry, daylight and exit clip unchanged",
                         rainPixels, snowPixels, movingPixels);
+                if (focused) verifyWetReturnPreview(context, server);
             } finally {
                 context.runOnClient(client -> client.options.weatherRadius().set(oldRadius));
             }
         }
+    }
+
+    private static void verifyWetReturnPreview(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        server.runCommand("forceload add 16 -16 64 16");
+        server.runCommand(NETHER + "forceload add -16 -16 16 16");
+        context.waitTicks(32);
+        server.runCommand("fill 28 81 -12 50 89 12 minecraft:air");
+        server.runCommand("fill 28 80 -12 50 80 12 minecraft:stone");
+        server.runCommand("fillbiome 28 64 -12 50 111 12 minecraft:plains");
+        server.runCommand("fill 38 80 4 41 84 4 minecraft:obsidian");
+        server.runCommand("fill 39 81 4 40 83 4 minecraft:air");
+        server.runCommand("setblock 39 81 4 minecraft:fire");
+        server.runCommand(NETHER + "fill 0 49 -3 11 56 9 minecraft:air");
+        server.runCommand(NETHER + "fill 0 48 -3 11 48 9 minecraft:obsidian");
+        server.runCommand(NETHER + "fill 3 48 4 6 52 4 minecraft:obsidian");
+        server.runCommand(NETHER + "fill 4 49 4 5 51 4 minecraft:air");
+        server.runCommand(NETHER + "setblock 4 49 4 minecraft:fire");
+        server.runCommand("gamemode creative @a");
+        server.runCommand("tp @a 39.5 81 7.5 180 0");
+        context.waitFor(client -> client.player != null && client.player.getX() > 39
+                && client.level.getRainLevel(1) > 0.9f
+                && client.level.getBlockState(new BlockPos(39, 81, 4)).is(Blocks.NETHER_PORTAL), 120);
+        long before = context.computeOnClient(client -> PortalWeather.renderedPasses());
+        server.runCommand("tp @a 39.5 81 4.5 180 0");
+        context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
+                && client.player != null && client.gui.screen() == null
+                && client.level.getBlockState(NETHER_PORTAL.corner()).is(Blocks.NETHER_PORTAL), 240);
+        server.runCommand(NETHER + "tp @a 4.5 49 7.5 180 0");
+        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, NETHER_PORTAL)
+                && PreviewSession.activeTarget() != null && PortalWeather.renderedPasses() > before, 240);
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "Real Nether return aperture drew captured Overworld precipitation with the default setting");
     }
 
     private static SnapshotWeather capture(Minecraft client) {
