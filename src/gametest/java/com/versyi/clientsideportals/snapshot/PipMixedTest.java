@@ -177,21 +177,28 @@ public final class PipMixedTest implements FabricClientGameTest {
 
     private static int[] pixels(ClientGameTestContext context) {
         var result = new CompletableFuture<int[]>();
-        context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+        context.runOnClient(client -> {
+            var masks = PreviewSession.pipLastMasks();
+            if (masks.size() != 3) throw new AssertionError("Missing exact root-space masks: " + masks.size());
+            Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
                 var counts = new int[3];
                 for (int y = image.getHeight() / 5; y < image.getHeight() * 4 / 5; y++) {
                     for (int x = image.getWidth() / 5; x < image.getWidth() * 4 / 5; x++) {
                         int c = image.getPixel(x, y);
                         int r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
-                        if (r > 60 && r > g * 1.8 && r > b * 1.75) counts[0]++;
-                        else if (g > 45 && b > 45 && g > r * 1.45 && b > r * 1.45) counts[1]++;
-                        else if (g > 60 && g > b * 1.7 && g > r * 1.35) counts[2]++;
+                        if (!masks.get(0).containsPixel(x, y)) continue;
+                        if (!masks.get(1).containsPixel(x, y)) {
+                            if (r > 60 && r > g * 1.8 && r > b * 1.75) counts[0]++;
+                        } else if (!masks.get(2).containsPixel(x, y)) {
+                            if (g > 45 && b > 45 && g > r * 1.45 && b > r * 1.45) counts[1]++;
+                        } else if (g > 60 && g > b * 1.7 && g > r * 1.35) counts[2]++;
                     }
                 }
                 result.complete(counts);
             } catch (RuntimeException failure) { result.completeExceptionally(failure); }
-        }));
+            });
+        });
         context.waitFor(client -> result.isDone(), 100);
         return result.join();
     }
