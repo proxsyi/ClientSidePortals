@@ -286,9 +286,19 @@ public final class EndRouteTest implements FabricClientGameTest {
         int[] first = sampleCenter(context), stock = sampleCenter(context);
         PortalShowcaseCapture.still(context, "iris-end-foreground-stock");
         long frames = context.computeOnClient(c -> PreviewSession.endFrameCount());
+        // Discover the physical opening with normal sight first. A center blocker
+        // deliberately prevents cold discovery; that is not a compositor failure.
+        server.runCommand("setblock 4 85 4 minecraft:air");
+        context.waitFor(c -> c.level.getBlockState(blocker).isAir(), 80);
         context.runOnClient(c -> AutomaticPreviews.enable(true));
         context.waitFor(c -> PreviewSession.isActiveFor(c.level, entrance)
                 && PreviewSession.endFrameCount() > frames + 3 && PreviewSession.remainingEndCoverage() == 0, 480);
+        long beforeBlock = context.computeOnClient(c -> PreviewSession.endFrameCount());
+        server.runCommand("setblock 4 85 4 minecraft:iron_block");
+        context.waitFor(c -> c.level.getBlockState(blocker).is(Blocks.IRON_BLOCK)
+                && c.levelRenderer.isSectionCompiledAndVisible(blocker, 0L)
+                && PreviewSession.endFrameCount() > beforeBlock + 5, 160);
+        context.waitTicks(12);
         int[] preview = sampleCenter(context);
         PortalShowcaseCapture.still(context, "iris-end-foreground-preview");
         int idle = compatiblePixels(first, stock), covered = compatiblePixels(stock, preview);
