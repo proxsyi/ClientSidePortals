@@ -123,7 +123,7 @@ public final class NetherSnapshots {
         if (origin.isEmpty()) return;
         try {
             long start = System.nanoTime();
-            Capture snapshot = capture(old, player.chunkPosition(), player.getEyePosition(), minecraft.options.getEffectiveRenderDistance());
+            Capture snapshot = capture(old, player.chunkPosition(), player.getEyePosition(), minecraft.options.renderDistance().get());
             var bakedLight = old.dimension().equals(Level.NETHER) ? CrossingLight.capture(old, snapshot.columns()) : null;
             if (bakedLight != null && Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 bakedLight.verifyNear(old, origin.get().corner());
@@ -166,7 +166,13 @@ public final class NetherSnapshots {
                 && entry.opening().equals(opening.get())) return;
         discardEntry();
         var source = opening.get();
-        var snapshot = capture(level, player.chunkPosition(), player.getEyePosition(), client.options.getEffectiveRenderDistance());
+        // Capture only chunks already present, across the player's configured
+        // view distance. A just-updated server distance can lag the loaded client
+        // columns; it is not the authoritative list of this departure's source.
+        var snapshot = capture(level, player.chunkPosition(), player.getEyePosition(), client.options.renderDistance().get());
+        if (Boolean.getBoolean("clientSidePortals.testPortalResidency"))
+            LOGGER.info("Entry coverage: {} columns around {}; configured radius {}, effective radius {}", snapshot.columns().size(),
+                    player.chunkPosition(), client.options.renderDistance().get(), client.options.getEffectiveRenderDistance());
         var baked = level.dimension().equals(Level.NETHER) ? CrossingLight.capture(level, snapshot.columns()) : null;
         var prewarmed = approach != null && approach.level() == level && scope.equals(approach.scope())
                 && approach.opening().equals(source) ? approach.future().getNow(null) : null;
