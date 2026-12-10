@@ -1,0 +1,43 @@
+# Pinned Sodium 0.9.4 texture-phase isolation
+
+The exact 26.3 default (Texture Filtering **None**) is not raw nearest.
+Sodium forwards Minecraft's terrain sampler unchanged: CLAMP/LINEAR min and
+mag, anisotropy 1, no mip cap. Its block texture view is
+`TextureAtlas.LOCATION_BLOCKS`, the same array/atlas resources sampled by
+the mod. Both default fragments use the same derivative-adjusted
+`sampleNearest` before `textureGrad`. Turning all detached draws into raw
+nearest would replace stock behavior and risk the previous plant shimmer.
+RGSS selection and anisotropic settings are separate parity topics.
+
+Sodium's compact terrain vertices encode X/Y/Z in 20 bits and atlas UVs in
+15 magnitude bits plus quad-direction bias. The normal detached pass uses
+Minecraft's float vertex layout. Sodium divides the UV by 32768 and uses
+native atlas dimensions for subtexel correction. On macOS the pinned bytecode
+uses four subtexel bits; with the observed 2048px atlas, the compensation is
+zero, so the one-bin inset remains. Including normal UV rounding, the
+per-component discrepancy is at most ~0.094 atlas texel away from wrapped
+atlas edges; at 3–4 framebuffer pixels/texel that can move a mixture's phase
+by ~0.28–0.38 framebuffer px without moving the whole image by one pixel.
+It does not imply that every band of blended colors is inherent to Sodium.
+
+`-PportalSodiumMagmaUvWitness` is a disposable fixture only. Within the
+existing nice matched Nether pose it copies one exact front magma quad
+into a test-only staging buffer and substitutes **only** the two UV values
+with the decoded pinned compact values. It draws both detached targets on
+the same command encoder using the same existing shaders and draw API,
+with the same mesh/clock/lighting/scene, then queues native, raw detached,
+and adjusted detached screenshot ROI copies together. The stock result
+is the last completed host render; the test does not modify its atlas
+animation or resource pack. An isolated compact-phase effect is possible
+when the raw→adjusted change trends toward the pinned stock ROI; no claim
+follows if the result improves only a corner or moves farther away.
+No corrective effect is enabled anywhere.
+
+If the phase knob does not materially improve the mismatch, inspect UBO
+modes/actual derivative phase and final viewport projection, not global UV
+quantization or per-material color overrides. A fit on one magma plate
+cannot cover other opaque blocks, resource packs, texture res, geometry,
+cutouts, translucent layers, or vanilla/Iris differences. Keep the previous
+qualified sampling and unchanged image gate until broad compatibility is
+measured. The added diagnostic reports L1 errors, not pass/fail based on
+improvement, and does not relax the existing channel threshold.

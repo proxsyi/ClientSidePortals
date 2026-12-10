@@ -81,6 +81,19 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                         && lighting.getLightValue(litFloor) == 9;
             }, 180);
             game.getConnection().waitForChunksRender();
+            boolean uvWitness = Boolean.getBoolean("clientSidePortals.testSodiumMagmaUvWitness");
+            var stockWitness = new CompletableFuture<int[]>();
+            var baseWitness = new CompletableFuture<int[]>();
+            var variantWitness = new CompletableFuture<int[]>();
+            if (uvWitness) context.runOnClient(client -> {
+                var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
+                if (!"0.9.4+mc26.3".equals(loader.getModContainer("sodium").orElseThrow().getMetadata().getVersion().getFriendlyString())
+                        || loader.isModLoaded("iris") || !System.getProperty("os.name").startsWith("Mac")
+                        || !"OpenGL".equalsIgnoreCase(RenderSystem.getDevice().getDeviceInfo().backendName())
+                        || client.options.textureFiltering().get() != net.minecraft.client.TextureFilteringMethod.NONE
+                        || client.options.getSoundSourceVolume(net.minecraft.sounds.SoundSource.MASTER) != 0f)
+                    throw new AssertionError("Use pinned muted 26.3 Sodium 0.9.4, macOS OpenGL, and Texture Filtering None");
+            });
             var live = new CompletableFuture<int[]>();
             var detached = new CompletableFuture<int[]>();
             var projected = new ArrayList<int[]>();
@@ -114,20 +127,45 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                         PreviewMeshProbe.compile(client, client.level, region, light, mesh -> {
                             var encoder = RenderSystem.getDevice().createCommandEncoder();
                             var layers = new ArrayList<PreviewTarget.Layer>();
+                            var diagnosticLayers = new ArrayList<PreviewTarget.Layer>();
+                            var atlas = client.getTextureManager().getTexture(
+                                    net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).getTextureView();
                             for (var kind : ChunkSectionLayer.values()) {
                                 var data = mesh.renderedLayers.get(kind);
                                 if (data == null) continue;
                                 var gpu = encoder.transientMemory().uploadGpu(data.vertexBuffer(), 16, GpuBuffer.USAGE_VERTEX);
                                 layers.add(new PreviewTarget.Layer(gpu, data.drawState().indexCount(), 0, 0, 0,
                                         kind.translucent() ? mesh.transparencyState : null, false, kind));
+                                if (uvWitness) {
+                                    var localCopy = SodiumMagmaPhaseProbe.variant(kind, data.vertexBuffer(), atlas.getWidth(0), atlas.getHeight(0));
+                                    diagnosticLayers.add(localCopy == null ? layers.getLast()
+                                            : new PreviewTarget.Layer(encoder.transientMemory().uploadGpu(localCopy, 16, GpuBuffer.USAGE_VERTEX),
+                                                    data.drawState().indexCount(), 0, 0, 0, null, false, kind));
+                                }
                             }
                             var target = new PreviewTarget(w, h, region.lighting());
                             target.drawUploaded(client, encoder, layers, clip, new Vector4f(0, 0, 0, 1), localEye,
                                     null, atmosphere);
+                            PreviewTarget adjusted = uvWitness ? new PreviewTarget(w, h, region.lighting()) : null;
+                            if (adjusted != null) adjusted.drawUploaded(client, encoder, diagnosticLayers, clip,
+                                    new Vector4f(0, 0, 0, 1), localEye, null, atmosphere);
                             encoder.submit();
+                            if (adjusted != null) {
+                                // Native + unchanged detached + one-quad variant all read in this
+                                // callback. The two detached routes share the exact command encoder.
+                                Screenshot.takeScreenshot(host, image -> {
+                                    try (image) { stockWitness.complete(magmaNeighborhood(image, projected.get(1))); }
+                                });
+                                Screenshot.takeScreenshot(adjusted.target(), image -> {
+                                    try (image) { variantWitness.complete(magmaNeighborhood(image, projected.get(1))); }
+                                    finally { adjusted.close(); }
+                                });
+                            }
                             Screenshot.takeScreenshot(target.target(), image -> {
-                                try (image) { detached.complete(samples(image, projected)); }
-                                finally { target.close(); }
+                                try (image) {
+                                    if (uvWitness) baseWitness.complete(magmaNeighborhood(image, projected.get(1)));
+                                    detached.complete(samples(image, projected));
+                                } finally { target.close(); }
                             });
                         });
                     } catch (java.io.IOException failure) {
@@ -135,6 +173,16 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
                     }
                 });
                 context.waitFor(client -> live.isDone() && detached.isDone(), 120);
+                if (uvWitness) {
+                    context.waitFor(client -> stockWitness.isDone() && baseWitness.isDone() && variantWitness.isDone(), 120);
+                    var nativeTexels = stockWitness.join();
+                    var base = baseWitness.join();
+                    var variant = variantWitness.join();
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Magma isolated compact UV phase (11x11, stock shader/sampler retained): raw→native L1={}, packed phase→native L1={}, raw→packed L1={}",
+                            SodiumMagmaPhaseProbe.l1(base, nativeTexels), SodiumMagmaPhaseProbe.l1(variant, nativeTexels),
+                            SodiumMagmaPhaseProbe.l1(base, variant));
+                }
             } finally {
                 context.runOnClient(client -> { if (client.gui.hud.isHidden()) client.gui.hud.toggle(); });
             }
@@ -159,6 +207,13 @@ public final class NativeNetherFrameTest implements FabricClientGameTest {
             log.info("Matched Nether probe {} at {}: native light block/sky={}/{}, rebuilt={}/{}",
                     probe.name, pos, liveBlock, liveSky, blockLight.getLightValue(pos), skyLight.getLightValue(pos));
         }
+    }
+
+    private static int[] magmaNeighborhood(com.mojang.blaze3d.platform.NativeImage image, int[] point) {
+        var pixels = new int[11 * 11];
+        for (int y = -5; y <= 5; y++) for (int x = -5; x <= 5; x++)
+            pixels[(y + 5) * 11 + x + 5] = image.getPixel(point[0] + x, point[1] + y);
+        return pixels;
     }
 
     private static int[] samples(com.mojang.blaze3d.platform.NativeImage image, List<int[]> centers) {

@@ -210,6 +210,7 @@ if (timedArrivalFixtureOnly && (turnbackFixtureOnly || irisRoute == 'end'))
 
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
 def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFixtureOnly').isPresent()
+def sodiumMagmaUvWitness = providers.gradleProperty('portalSodiumMagmaUvWitness').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
 def endFixtureOnly = providers.gradleProperty('portalEndFixtureOnly').isPresent()
 def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixtureOnly').isPresent()
@@ -260,6 +261,13 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalWeatherFixtureOnly', weatherFixtureOnly)
     inputs.property('portalEndFixtureOnly', endFixtureOnly)
     inputs.property('portalNativeFallbackFixtureOnly', nativeFallbackFixtureOnly)
+    inputs.property('portalSodiumMagmaUvWitness', sodiumMagmaUvWitness)
+    if (sodiumMagmaUvWitness && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+            || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || endFixtureOnly
+            || nestedHandoffFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+            || contentFixturesOnly || irisRoute || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly
+            || pipLoopFixtureOnly || pipEndCrossingFixtureOnly))
+        throw new GradleException('Run the Sodium magma UV witness independently.')
     inputs.property('portalIrisRoute', irisRoute)
     inputs.property('portalIrisDiagnostic', irisDiagnostic)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
@@ -284,10 +292,11 @@ tasks.named('processGametestResources', ProcessResources) {
                     ? "    \"fabric-client-gametest\": [${entrypoints}]" : line }
         }
     }
-    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
+    if (sodiumMagmaUvWitness || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
             || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
-        def route = pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
+        def route = sodiumMagmaUvWitness ? 'NativeNetherFrameTest'
+                : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
                 : pipMixedFixtureOnly ? 'PipMixedTest'
@@ -313,6 +322,8 @@ tasks.named('processGametestResources', ProcessResources) {
 
 tasks.named('runClientGameTest', JavaExec) {
     dependsOn mutePortalFixture
+    if (sodiumMagmaUvWitness)
+        systemProperty 'clientSidePortals.testSodiumMagmaUvWitness', 'true'
     if (pipVerticalFixtureOnly)
         systemProperty 'clientSidePortals.testPipVertical', 'true'
     if (pipMixedFixtureOnly)
