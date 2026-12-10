@@ -84,7 +84,10 @@ public final class InstantParityCapture {
                     for (int y = cy - 8; y <= cy + 8; y++)
                         for (int x = cx - 8; x <= cx + 8; x++) {
                             int pix = image.getPixel(x, y), r = pix >>> 16 & 255, g = pix >>> 8 & 255, b = pix & 255;
-                            if (g > r + 20 && b > r + 20) counts[side]++;
+                            boolean cyan = ArrivalAtmosphereTrace.WET
+                                    ? b >= g + 6 && b >= r + 20
+                                    : g > r + 20 && b > r + 20;
+                            if (cyan) counts[side]++;
                             // Low sun attenuates brightness; in atmosphere-only controls use
                             // gold chroma, not a daylight-only fixed brightness gap.
                             boolean gold = ArrivalAtmosphereTrace.ENABLED
@@ -137,6 +140,7 @@ public final class InstantParityCapture {
             var anchor = samples[0];
             // A bicolor off-center target proves the visual pair and same camera,
             // even if general loading/frame counters happen to report success.
+            AssertionError geometry = null;
             for (int i = 0; i < frames; i++) {
                 var frame = samples[i];
                 boolean cyanLeft = frame.leftCyan >= AREA * 3/4 && frame.rightGold >= AREA * 3/4;
@@ -144,11 +148,21 @@ public final class InstantParityCapture {
                 boolean originalCyanLeft = anchor.leftCyan >= AREA * 3/4;
                 if (frame.serial != anchor.serial + i || !frame.world || frame.eye.distanceToSqr(anchor.eye) > 0.0001
                         || Math.abs(Mth.wrapDegrees(frame.yaw + 90)) > .1f || Math.abs(frame.pitch) > .1f
-                        || !(originalCyanLeft ? cyanLeft : cyanRight)) {
-                    throw new AssertionError(label + " lost pose or destination in consecutive frame " + i + ": " + frame + "; anchor=" + anchor);
+                        || !(originalCyanLeft ? cyanLeft : cyanRight)
+                        || ArrivalAtmosphereTrace.WET && frame.atmosphere.wallEdgeRows() < 8) {
+                    geometry = new AssertionError(label + " lost pose, color identity, or stationary wall edge at frame "
+                            + i + ": " + frame + "; anchor=" + anchor);
+                    break;
                 }
             }
-            if (ArrivalAtmosphereTrace.ENABLED) verifyAtmosphere();
+            if (ArrivalAtmosphereTrace.ENABLED) {
+                try { verifyAtmosphere(); }
+                catch (AssertionError control) {
+                    if (geometry == null) throw control;
+                    geometry.addSuppressed(control);
+                }
+            }
+            if (geometry != null) throw geometry;
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "{}: {} consecutive final renders retained the same paired offcenter destination landmarks ({} live)",
                     label, frames, liveFrames);
@@ -169,6 +183,10 @@ public final class InstantParityCapture {
         int[] heldDelta = new int[9], blendDelta = new int[9], liveDelta = new int[9];
         var prior = samples[0].atmosphere.rgb();
         int firstBlend = -1, firstLive = -1, nativeDiscFrames = 0;
+        int matchedFrames = 0;
+        long priorMatched = start.matchedWeatherDraws();
+        boolean expectMatchingTime = ArrivalAtmosphereTrace.WET
+                && Boolean.getBoolean("clientSidePortals.testNativeArrivalWeatherTime");
         for (int i = 0; i < frames; i++) {
             var sample = samples[i];
             var input = sample.atmosphere.input();
@@ -190,6 +208,14 @@ public final class InstantParityCapture {
                 delta[r] = Math.max(delta[r], maxChannelDifference(prior[r], sample.atmosphere.rgb()[r]));
             prior = sample.atmosphere.rgb();
             if (input.weatherPasses() > start.weatherPasses()) sawWeather = true;
+            if (input.matchedWeatherDraws() > priorMatched) {
+                var observed = input.matchedWeatherTime();
+                if (observed == null || observed.gameTick() != input.actualWeatherGameTick()
+                        || Math.abs(observed.partial() - input.actualWeatherPartial()) > 1e-6)
+                    throw new AssertionError("Actual emitted precipitation used a different time than native: " + input);
+                matchedFrames++;
+            }
+            priorMatched = input.matchedWeatherDraws();
         }
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "{} atmosphere {}: first blend {}, first live {}, max per-channel consecutive deltas held {}, blend (incl. first live) {}, live {}",
@@ -197,6 +223,10 @@ public final class InstantParityCapture {
                 java.util.Arrays.toString(heldDelta), java.util.Arrays.toString(blendDelta), java.util.Arrays.toString(liveDelta));
         if (Boolean.getBoolean("clientSidePortals.testNativeArrivalSky") != (nativeDiscFrames > 0))
             throw new AssertionError("Selected stock disc did not match trace: native frames=" + nativeDiscFrames);
+        if (expectMatchingTime ? matchedFrames < Math.max(1, firstLive - 2) : matchedFrames != 0)
+            throw new AssertionError("Unexpected number of phase-matched precipitation draws: " + matchedFrames
+                    + " across " + firstLive + " held/blend renders");
+        LoggerFactory.getLogger("client_side_portals_test").info("{} matched-weather renders: {}", label, matchedFrames);
         verifyOpenRain(firstBlend, firstLive);
         if (!sawPartial || sawWeather != ArrivalAtmosphereTrace.WET)
             throw new AssertionError("No real fade or wrong detached precipitation control, partial=" + sawPartial

@@ -66,8 +66,9 @@ public final class ArrivalAtmosphereTrace {
 
     record Inputs(int alpha, SnapshotAtmosphere detached, boolean nativeDisc, long clock, float rain, float thunder,
                    String nativeSky, String nativeFog, float nativeFogEnd, float sunAngle,
-                   float sunriseAlpha, long weatherPasses) {}
-    record Frame(Inputs input, int[] rgb, int rainArea, BitSet openRain) {
+                   float sunriseAlpha, long weatherPasses, long actualWeatherGameTick,
+                   float actualWeatherPartial, long matchedWeatherDraws, PortalWeather.Timing matchedWeatherTime) {}
+    record Frame(Inputs input, int[] rgb, int wallEdgeRows, int rainArea, BitSet openRain) {
         int openRainCount() { return openRain.cardinality(); }
         int rainMotion(Frame previous) {
             var changed = (BitSet) openRain.clone();
@@ -76,7 +77,7 @@ public final class ArrivalAtmosphereTrace {
         }
         @Override public String toString() {
             return input.toString() + " rgb=" + Arrays.toString(Arrays.stream(rgb)
-                    .mapToObj(n -> String.format("%06x", n)).toArray()) + " openRain=" + openRainCount() + "/" + rainArea
+                    .mapToObj(n -> String.format("%06x", n)).toArray()) + " wallEdgeRows=" + wallEdgeRows + " openRain=" + openRainCount() + "/" + rainArea
                     + " openRainSignature=" + openRain.hashCode();
         }
     }
@@ -91,7 +92,8 @@ public final class ArrivalAtmosphereTrace {
                 probe.getValue(EnvironmentAttributes.SKY_FOG_END_DISTANCE, partial),
                 probe.getValue(EnvironmentAttributes.SUN_ANGLE, partial),
                 probe.getValue(EnvironmentAttributes.SUNRISE_SUNSET_COLOR, partial).w(),
-                PreviewSession.arrivalWeatherPassCount());
+                PreviewSession.arrivalWeatherPassCount(), client.level.getGameTime(), partial,
+                PortalWeather.matchedTimeDraws(), PortalWeather.lastMatchedTime());
         alpha = 0;
         shown = null;
         return result;
@@ -122,7 +124,24 @@ public final class ArrivalAtmosphereTrace {
                 int r = rgbValue >>> 16 & 255, g = rgbValue >>> 8 & 255, b = rgbValue & 255;
                 if (b >= g + 9 && b >= r + 8) open.set((y - top) * (right - left) + x - left);
             }
-        return new Frame(inputs, rgb, (right - left) * (bottom - top), open);
+        // The literal centered projection of the cyan/gold split is a
+        // stationary edge: require opposed color sign well either side, then
+        // require the transition in the same 5-pixel bin, across distinct rows.
+        // Rain fog can warm cyan without changing this signed channel contrast.
+        int edgeRows = 0, centerX = image.getWidth() / 2;
+        for (int row : new int[]{136, 152, 168, 184, 200, 216, 256, 272, 288}) {
+            int y = row * image.getHeight() / 480;
+            if (redMinusBlue(image.getPixel(centerX - 12, y)) > -20
+                    || redMinusBlue(image.getPixel(centerX + 12, y)) < 20) continue;
+            for (int x = centerX - 2; x <= centerX + 2; x++) {
+                if (redMinusBlue(image.getPixel(x-1,y)) < 0 && redMinusBlue(image.getPixel(x,y)) >= 0) {
+                    edgeRows++;
+                    break;
+                }
+            }
+        }
+        return new Frame(inputs, rgb, edgeRows, (right - left) * (bottom - top), open);
     }
 
+    private static int redMinusBlue(int pixel) { return (pixel >>> 16 & 255) - (pixel & 255); }
 }
