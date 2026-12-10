@@ -338,6 +338,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testInstantParity', 'true'
     if (providers.gradleProperty('portalNativeArrivalSky').isPresent())
         systemProperty 'clientSidePortals.testNativeArrivalSky', 'true'
+    if (providers.gradleProperty('portalNativeArrivalWeatherTime').isPresent())
+        systemProperty 'clientSidePortals.testNativeArrivalWeatherTime', 'true'
     if (instantAtmosphere) {
         systemProperty 'clientSidePortals.testInstantAtmosphere', instantAtmosphere
         systemProperty 'clientSidePortals.testInstantAtmosphereClock', instantAtmosphereClock

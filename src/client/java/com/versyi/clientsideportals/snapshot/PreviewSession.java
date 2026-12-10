@@ -592,7 +592,11 @@ final class PreviewSession {
                     drawAtmosphere);
             // Use the same destination sample and animation clock as the aperture.
             // The arrival projection has no exit/aperture clip, but still uses scene depth.
-            if (current.drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, null, now) > 0
+            // Prepared/source aperture paths keep their established clock.
+            // Only confirmed held arrivals may match the actual destination render phase.
+            var weatherTime = !validate ? PortalWeather.matchingArrivalTime(client,
+                    current.snapshotForDisplay.destinationDimension()) : null;
+            if (current.drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, null, now, weatherTime) > 0
                     && !validate) arrivalWeatherPasses++;
             if (!validate) UnreadySections.draw(encoder, current.target.target(), current.anchor,
                     current.visibleMissingSections(), clip, plane, null);
@@ -2874,10 +2878,16 @@ final class PreviewSession {
         int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                         SnapshotAtmosphere atmosphere, Vec3 eye, Matrix4f clip, Vector4f plane,
                         PortalRasterWindow window, long now) {
+            return drawWeather(client, encoder, atmosphere, eye, clip, plane, window, now, null);
+        }
+
+        private int drawWeather(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                        SnapshotAtmosphere atmosphere, Vec3 eye, Matrix4f clip, Vector4f plane,
+                        PortalRasterWindow window, long now, PortalWeather.Timing matchingTime) {
             var weather = weatherFor(client);
             if (!weather.wet()) return 0;
             return PortalWeather.draw(client, encoder, target, weather, atmosphere,
-                    sectionOrigin(anchor), eye, clip, plane, window, now);
+                    sectionOrigin(anchor), eye, clip, plane, window, now, matchingTime);
         }
 
         void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
