@@ -33,8 +33,8 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
     private static final PortalOpening OUTER = opening("minecraft:overworld", 62, 85, 2);
     private static final PortalOpening LANDING = opening("minecraft:the_nether", 6, 65, 0);
     private static final PortalOpening CHILD = opening("minecraft:the_nether", 6, 65, 8);
-    private static final PortalOpening CHILD_EXIT = opening("minecraft:overworld", 62, 85, 68);
-    private static final PortalOpening DEEP = opening("minecraft:overworld", 62, 85, 93);
+    private static final PortalOpening CHILD_EXIT = opening("minecraft:overworld", 62, 65, 68);
+    private static final PortalOpening DEEP = opening("minecraft:overworld", 62, 65, 93);
     private static final PortalOpening DEEP_EXIT = opening("minecraft:the_nether", 6, 92, 12);
     private static final BlockPos LIME = new BlockPos(8, 95, 22);
 
@@ -63,8 +63,8 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
             context.waitTicks(38);
             server.runCommand(OW + "fill 55 85 -9 74 97 16 minecraft:air");
             server.runCommand(OW + "fill 55 84 -9 74 84 16 minecraft:stone");
-            server.runCommand(OW + "fill 55 85 56 74 97 108 minecraft:air");
-            server.runCommand(OW + "fill 55 84 56 74 84 108 minecraft:stone");
+            server.runCommand(OW + "fill 55 65 56 74 77 108 minecraft:air");
+            server.runCommand(OW + "fill 55 64 56 74 64 108 minecraft:stone");
             server.runCommand(N + "fill 1 65 -8 14 77 25 minecraft:air");
             server.runCommand(N + "fill 1 64 -8 14 64 25 minecraft:polished_blackstone_bricks");
             // The deep destination is vertically separate; its lime wall is
@@ -86,7 +86,10 @@ public final class PipNetherCrossingTest implements FabricClientGameTest {
                     DEEP_EXIT, DEEP, codec);
             if (!finalRecord.blockState(LIME).orElseThrow().is(Blocks.CONCRETE.lime()))
                 throw new AssertionError("Actual deepest destination failed to capture its lime marker");
-            var firstChild = teach(context, ready::waitForChunksRender, server, cache, OW, "64.5 85 65", "64.5 85 68.5",
+            // Vanilla's candidate search considers Y as well as scaled X/Z.
+            // Match this close first pair in altitude, while keeping the visible
+            // deeper Nether marker high enough to be absent from the direct view.
+            var firstChild = teach(context, ready::waitForChunksRender, server, cache, OW, "64.5 65 65", "64.5 65 68.5",
                     CHILD_EXIT, CHILD, codec);
             if (PortalOpening.at("minecraft:overworld", DEEP.corner(), firstChild::blockState, true).filter(DEEP::equals).isEmpty())
                 throw new AssertionError("Actual child's cache lacks the exact deep opening");
