@@ -257,6 +257,8 @@ tasks.named('runClientGameTest', JavaExec) {
         if (!(count ==~ /[1-9][0-9]?/)) throw new GradleException('Choose 1–99 JVM processors for the fixture.')
         jvmArgs "-XX:ActiveProcessorCount=${count}"
     }
+    if (maximumPortalFixtureOnly && providers.gradleProperty('portalMaximumRotated').isPresent())
+        systemProperty 'clientSidePortals.testMaximumRotated', 'true'
     if (turnbackFixtureOnly) {
         systemProperty 'clientSidePortals.testTurnbackOnly', 'true'
         if (providers.gradleProperty('portalTurnbackWithoutApproachPreload').isPresent())

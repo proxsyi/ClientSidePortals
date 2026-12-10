@@ -51,8 +51,16 @@ not establish GPU savings or support on old hardware.
 `./gradlew --offline -PportalMaximumFixtureOnly runClientGameTest` uses
 Minecraft's native maximum interior size, 21×21 in 26.3 (23×23 including the
 frame), lights the openings with real fire, and measures native GPU output in
-both dimensions. `-PportalFixtureProcessors=2` limits processor count visible
+both dimensions. Add `-PportalMaximumRotated` to use X and Z openings in the
+same pair. It checks the destination color in four projected corner tiles and
+the center, with two outside controls, and logs stationary on/off/on wall
+frame pacing without a hardware performance threshold.
+`-PportalFixtureProcessors=2` limits processor count visible
 to the JVM to make its worker selection reproducible; it does not emulate an
 older CPU or GPU. The same switch applies to focused first-visible return
-runs. Use the pinned Sodium artifact and mute disposable clients as in
+runs. For the no-approach-preloading cold return in both directions, use
+`-PportalTurnbackFixtureOnly -PportalTurnbackWithoutApproachPreload`; it rejects
+vanilla-fallback frames and requires a compositor draw within four client
+ticks. The separate residency fixture checks the exact first directed render
+callback. Use the pinned Sodium artifact and mute disposable clients as in
 [the development guide](DEV_ENV.md).
