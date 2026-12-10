@@ -168,6 +168,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.probeIrisEndPostResolve', 'true'
     if (irisRoute)
         systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
+    if (irisRoute == 'arrival' && providers.gradleProperty('portalArrivalTiming').isPresent())
+        systemProperty 'clientSidePortals.traceArrivalTiming', 'true'
     if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisArrivalRawPipeline').isPresent())
         systemProperty 'clientSidePortals.probeIrisArrivalRawPipeline', 'true'
     if (arrivalReplayIsolation)

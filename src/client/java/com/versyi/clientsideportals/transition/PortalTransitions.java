@@ -23,6 +23,9 @@ import net.minecraft.resources.Identifier;
 /** Developer-only destination view; never changes the server teleport or collision state. */
 public final class PortalTransitions {
     private static final long TIMED_PEEL_NS = 220_000_000L;
+    private static final boolean TRACE_ARRIVAL = FabricLoader.getInstance().isDevelopmentEnvironment()
+            && Boolean.getBoolean("clientSidePortals.traceArrivalTiming");
+    private static long tracedArrivalDisplays;
     private static final boolean RETIME_PINNED_IRIS = com.versyi.clientsideportals.compat.IrisArrivalMixinGate.arrivalEnabled();
     private static final long DISSOLVE_NS = 480_000_000L;
     private static final long TIMEOUT_NS = 30_000_000_000L;
@@ -78,15 +81,21 @@ public final class PortalTransitions {
             Crossing state = crossing;
             if (state == null || state.destination != client.level) return;
             state.frame = null;
+            if (TRACE_ARRIVAL && state.timing != null && state.timing.firstWorld == 0)
+                state.timing.firstWorld = System.nanoTime();
             var camera = context.levelState().cameraRenderState;
             if (camera == null || !camera.initialized || camera.blockPos == null || client.player == null) return;
             if (state.snapshot != null && state.confirmed && camera.isFirstPerson && !camera.isPanoramicMode) {
+                if (TRACE_ARRIVAL && state.timing != null && state.timing.firstEligible == 0)
+                    state.timing.firstEligible = System.nanoTime();
                 try {
                     // GameRenderer applies native view bob and screen effects after extracting the raw camera
                     // projection. Match the live render during the overlap rather than doubling its edges.
                     var projection = HostProjection.copyEffective(camera.projectionMatrix);
                     state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, projection);
                     if (state.frame != null) {
+                        if (TRACE_ARRIVAL && state.timing != null && state.timing.firstSubmitted == 0)
+                            state.timing.firstSubmitted = System.nanoTime();
                         snapshotFrames++;
                         if (state.lastSnapshotEye != null && state.lastSnapshotEye.distanceToSqr(camera.pos) > 1e-6) {
                             movingSnapshotFrames++;
@@ -115,7 +124,7 @@ public final class PortalTransitions {
             if (state.instant || state.snapshot != null) {
                 if (!readyToReveal(state, client, camera, withinTerrain, cameraReady, now)) return;
             } else if (!cameraReady) return;
-            confirmPosition(state, client);
+            confirmPosition(state, client, false);
             state.ready = now;
         });
         HudElementRegistry.addFirst(Identifier.fromNamespaceAndPath("client_side_portals", "nether_dissolve"),
@@ -146,6 +155,7 @@ public final class PortalTransitions {
         if (snapshot == null) return false;
         var state = new Crossing(destination, committed, expected, instant);
         state.snapshot = snapshot;
+        if (TRACE_ARRIVAL) state.timing = new ArrivalTimingTrace();
         replace(state);
         if (instant) {
             instantCommits++;
@@ -170,7 +180,11 @@ public final class PortalTransitions {
     private static void replace(Crossing following) {
         Crossing previous = crossing;
         crossing = following;
-        if (previous != null && previous.snapshot != null) previous.snapshot.close();
+        if (previous != null && previous.snapshot != null) {
+            if (TRACE_ARRIVAL && previous.timing != null && !previous.timing.reported)
+                previous.timing.report(previous, "not-shown");
+            previous.snapshot.close();
+        }
     }
 
     private static boolean readyToReveal(Crossing state, Minecraft client, CameraRenderState camera,
@@ -338,10 +352,10 @@ public final class PortalTransitions {
     public static void onServerPosition(Minecraft client) {
         Crossing state = crossing;
         if (state != null && state.destination == client.level && state.ready == 0 && !state.confirmed
-                && !state.rejectPreview && client.player != null) confirmPosition(state, client);
+                && !state.rejectPreview && client.player != null) confirmPosition(state, client, true);
     }
 
-    private static void confirmPosition(Crossing state, Minecraft client) {
+    private static void confirmPosition(Crossing state, Minecraft client, boolean positionPacket) {
         // Authentication describes the original landing, not the position after the
         // player starts to move. Rechecking at reveal would abandon valid walking
         // arrivals and abruptly replace the snapshot instead of fading it.
@@ -357,6 +371,9 @@ public final class PortalTransitions {
         } else {
             state.confirmed = true;
             state.firstAuthoritative = System.nanoTime();
+            if (TRACE_ARRIVAL && state.timing != null) {
+                state.timing.authority = positionPacket ? "server-position-packet" : "render-ready-confirmation";
+            }
         }
     }
 
@@ -424,6 +441,12 @@ public final class PortalTransitions {
 
     private static void drawSnapshot(Crossing state, GuiGraphicsExtractor graphics, int alpha, long now) {
         ArrivalOverlay.draw(state.frame, graphics, alpha);
+        if (TRACE_ARRIVAL && state.timing != null && !state.timing.reported) {
+            state.timing.firstUi = System.nanoTime();
+            state.timing.report(state, Minecraft.getInstance().gui.screen() instanceof LevelLoadingScreen
+                    ? "loading-ui-overlay-enqueued" : "hud-overlay-enqueued");
+            tracedArrivalDisplays++;
+        }
         if (state.instant) return;
         if (RETIME_PINNED_IRIS && state.firstPresentedTimedFrame == 0) {
             state.firstPresentedTimedFrame = now;
@@ -504,6 +527,30 @@ public final class PortalTransitions {
     public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
     public static long movingTransformedSnapshotFrameCount() { return movingTransformedSnapshotFrames; }
 
+    public static long tracedArrivalDisplayCount() { return tracedArrivalDisplays; }
+
+    private static final class ArrivalTimingTrace {
+        final long leaseReady = System.nanoTime();
+        final boolean held = Boolean.getBoolean("clientSidePortals.testHoldLevelReadiness")
+                || Boolean.getBoolean("clientSidePortals.testHoldCreativeArrivalScene")
+                || Boolean.getBoolean("clientSidePortals.testHoldArrivalSectionCallback");
+        long firstWorld, firstEligible, firstSubmitted, firstUi;
+        String authority = "none";
+        boolean reported;
+
+        void report(Crossing state, String outcome) {
+            reported = true;
+            LoggerFactory.getLogger("client_side_portals").info(
+                    "Arrival timing (ms from commit; -1 = unreached) instant={} held={} outcome={} lease={} authority={} at={} firstDestinationMain={} firstEligibleMain={} drawSubmitted={} uiEnqueued={}",
+                    state.instant, held, outcome, millis(state, leaseReady), authority, millis(state, state.firstAuthoritative),
+                    millis(state, firstWorld), millis(state, firstEligible), millis(state, firstSubmitted), millis(state, firstUi));
+        }
+
+        private static long millis(Crossing state, long time) {
+            return time == 0 ? -1 : (time - state.committed) / 1_000_000L;
+        }
+    }
+
     private static final class Crossing {
         final ClientLevel destination;
         final long committed;
@@ -522,6 +569,7 @@ public final class PortalTransitions {
         long ready;
         int[] pixels;
         SnapshotArrival snapshot;
+        ArrivalTimingTrace timing;
         final ArrivalBlend blend = new ArrivalBlend();
         RenderTarget frame;
         Vec3 lastSnapshotEye;

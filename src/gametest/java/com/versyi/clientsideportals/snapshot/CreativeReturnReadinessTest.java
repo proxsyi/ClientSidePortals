@@ -33,18 +33,21 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
-            runFixture(context, true, true, false);
+            runFixture(context, true, true, false, false);
             if (Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly")) return;
-            runFixture(context, false, true, false);
-            runFixture(context, false, true, true);
+            runFixture(context, false, true, false, false);
+            runFixture(context, false, true, true, false);
+            if (Boolean.getBoolean("clientSidePortals.traceArrivalTiming"))
+                runFixture(context, false, true, true, true);
             System.setProperty(setting, "false");
-            runFixture(context, true, false, false);
+            runFixture(context, true, false, false, false);
         } finally {
             System.clearProperty(setting);
         }
     }
 
-    private static void runFixture(ClientGameTestContext context, boolean creative, boolean snapshotEnabled, boolean timedReturn) {
+    private static void runFixture(ClientGameTestContext context, boolean creative, boolean snapshotEnabled,
+                                   boolean timedReturn, boolean unheldTiming) {
         try (var game = context.worldBuilder().create();
              var replay = prepareFixture(context, game, creative && snapshotEnabled
                      && Boolean.getBoolean("clientSidePortals.arrivalReplayIsolationOnly"))) {
@@ -90,6 +93,15 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                 // Align half a block outside the lit opening; forward input enters it.
                 server.runCommand(NETHER + "tp @a 4.5 49 5.075 180 0");
                 context.waitFor(client -> client.player.getZ() > 5.03 && client.player.getZ() < 5.1, 30);
+            }
+
+            if (unheldTiming) {
+                long displays = context.computeOnClient(client -> PortalTransitions.tracedArrivalDisplayCount());
+                context.getInput().holdKeyFor(options -> options.keyUp, 6);
+                context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD)
+                        && client.gui.screen() == null, 240);
+                context.waitFor(client -> PortalTransitions.tracedArrivalDisplayCount() > displays, 60);
+                return;
             }
 
             long committed = context.computeOnClient(client -> PortalTransitions.instantCommitCount());
