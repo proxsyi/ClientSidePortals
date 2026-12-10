@@ -281,7 +281,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
                     net.minecraft.world.level.chunk.Strategy.createForBlockStates(
                             net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
             var source = SnapshotRegion.read(NetherSnapshots.fileFor(cache, NETHER_OPENING), NETHER_OPENING, codec);
-            var bounded = SnapshotBlockLight.rebuildNear(source).engine();
+            var hints = SnapshotBlockLight.latestFixtureHints();
+            if (hints.isEmpty()) throw new AssertionError("Fixture did not capture any live sky-source heights");
+            var bounded = SnapshotBlockLight.rebuildNear(source, hints).engine();
             var full = SnapshotBlockLight.rebuild(source).engine();
             var root = source.destination().corner();
             int cx = root.getX() >> 4, cz = root.getZ() >> 4;

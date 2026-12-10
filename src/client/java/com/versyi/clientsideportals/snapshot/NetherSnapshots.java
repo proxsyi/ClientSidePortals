@@ -82,12 +82,29 @@ public final class NetherSnapshots {
             if (bakedLight != null && Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                 bakedLight.verifyNear(old, origin.get().corner());
             pending = new Pending(scope, next, origin.get(), snapshot,
-                    AutomaticPreviews.prepareReturn(minecraft, next, origin.get(), snapshot, bakedLight), 80);
+                    AutomaticPreviews.prepareReturn(minecraft, next, origin.get(), snapshot, bakedLight,
+                            Boolean.getBoolean("clientSidePortals.testTurnbackOnly") && bakedLight == null
+                                    ? captureSkySourceHints(old, snapshot.columns(), origin.get().corner()) : java.util.Map.of()), 80);
             LOGGER.info("Captured {} loaded chunks and {} nonempty sections in {} ms (awaiting exit portal)",
                     snapshot.columns().size(), snapshot.sections().size(), (System.nanoTime() - start) / 1_000_000);
         } catch (RuntimeException ex) {
             LOGGER.warn("Could not capture the departing level; keeping vanilla portal rendering", ex);
         }
+    }
+
+    private static java.util.Map<Long, int[]> captureSkySourceHints(ClientLevel level, List<ChunkPos> columns, BlockPos origin) {
+        var result = new HashMap<Long, int[]>();
+        for (ChunkPos pos : columns) {
+            if (Math.abs(pos.x() - (origin.getX() >> 4)) > 2 || Math.abs(pos.z() - (origin.getZ() >> 4)) > 2) continue;
+            var chunk = level.getChunkSource().getChunk(pos.x(), pos.z(), ChunkStatus.FULL, false);
+            if (chunk == null) continue;
+            var values = new int[256];
+            var nativeSky = chunk.getSkyLightSources();
+            for (int x = 0; x < 16; x++)
+                for (int z = 0; z < 16; z++) values[x * 16 + z] = nativeSky.getLowestSourceY(x, z);
+            result.put(pos.pack(), values);
+        }
+        return result;
     }
 
     public static void tick(Minecraft minecraft) {

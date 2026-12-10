@@ -27,6 +27,11 @@ final class SnapshotBlockLight {
                 thread.setDaemon(true);
                 return thread;
             });
+    // Fixture evidence only. The ordinary planner never consumes live-source hints.
+    private static volatile java.util.Map<Long, int[]> lastFixtureHints = java.util.Map.of();
+
+    static java.util.Map<Long, int[]> latestFixtureHints() { return lastFixtureHints; }
+
     private final SnapshotRegion region;
     private final LevelLightEngine engine;
 
@@ -36,11 +41,15 @@ final class SnapshotBlockLight {
     }
 
     static SnapshotBlockLight rebuild(SnapshotRegion region) {
-        return rebuild(region, region.columns());
+        return rebuild(region, region.columns(), java.util.Map.of());
     }
 
     // Experiment: full-height native rebuild of a smaller lighting domain.
     static SnapshotBlockLight rebuildNear(SnapshotRegion region) {
+        return rebuildNear(region, java.util.Map.of());
+    }
+
+    static SnapshotBlockLight rebuildNear(SnapshotRegion region, java.util.Map<Long, int[]> skyHints) {
         var root = region.destination().corner();
         var columns = new java.util.HashSet<Long>();
         for (long key : region.columns()) {
@@ -48,13 +57,15 @@ final class SnapshotBlockLight {
             if (Math.abs(column.x() - (root.getX() >> 4)) <= 2
                     && Math.abs(column.z() - (root.getZ() >> 4)) <= 2) columns.add(key);
         }
-        return rebuild(region, columns);
+        return rebuild(region, columns, skyHints);
     }
 
-    private static SnapshotBlockLight rebuild(SnapshotRegion region, java.util.Set<Long> columns) {
+    private static SnapshotBlockLight rebuild(SnapshotRegion region, java.util.Set<Long> columns,
+                                              java.util.Map<Long, int[]> skyHints) {
         long started = System.nanoTime();
         boolean skylight = region.hasSkyLight();
-        var source = new Source(region, skylight, columns);
+        if (!skyHints.isEmpty()) lastFixtureHints = skyHints;
+        var source = new Source(region, skylight, columns, skyHints);
         long sourcesReady = System.nanoTime();
         var engine = new LevelLightEngine(source, true, skylight);
         for (long key : columns) {
@@ -115,12 +126,13 @@ final class SnapshotBlockLight {
         private final Map<Long, Column> columns = new HashMap<>();
 
         Source(SnapshotRegion region, boolean skylight) {
-            this(region, skylight, region.columns());
+            this(region, skylight, region.columns(), java.util.Map.of());
         }
 
-        Source(SnapshotRegion region, boolean skylight, java.util.Set<Long> domain) {
+        Source(SnapshotRegion region, boolean skylight, java.util.Set<Long> domain,
+               java.util.Map<Long, int[]> skyHints) {
             this.region = region;
-            if (skylight && domain.size() < region.columns().size()
+            if (skylight && skyHints.isEmpty() && domain.size() < region.columns().size()
                     && Boolean.getBoolean("clientSidePortals.testTurnbackOnly")) {
                 // Fixture only: each height scan owns its own mutable positions and light sources.
                 // The engine's propagation still runs serially after all columns are prepared.
@@ -132,14 +144,14 @@ final class SnapshotBlockLight {
                         var part = new java.util.HashMap<Long, Column>();
                         for (int i = start; i < ordered.size(); i += 3) {
                             long key = ordered.get(i);
-                            part.put(key, new Column(ChunkPos.unpack(key), true, true));
+                            part.put(key, new Column(ChunkPos.unpack(key), true, true, null));
                         }
                         return part;
                     }, SKY_COLUMNS));
                 }
                 for (var part : build) columns.putAll(part.join());
             } else for (long key : domain) {
-                columns.put(key, new Column(ChunkPos.unpack(key), skylight, false));
+                columns.put(key, new Column(ChunkPos.unpack(key), skylight, !skyHints.isEmpty(), skyHints.get(key)));
             }
         }
 
@@ -160,8 +172,19 @@ final class SnapshotBlockLight {
             private final ChunkPos pos;
             private final ChunkSkyLightSources sky;
 
-            Column(ChunkPos pos, boolean skylight, boolean fastScan) {
+            Column(ChunkPos pos, boolean skylight, boolean fastScan, int[] copied) {
                 this.pos = pos;
+                if (skylight && copied != null && copied.length == 256
+                        && java.util.Arrays.stream(copied).allMatch(y -> y == ChunkSkyLightSources.NEGATIVE_INFINITY
+                                || (y >= getMinY() && y <= getMinY() + getHeight()))) {
+                    var data = copied.clone();
+                    final int highest = java.util.Arrays.stream(data).max().orElse(ChunkSkyLightSources.NEGATIVE_INFINITY);
+                    sky = new ChunkSkyLightSources(this) {
+                        @Override public int getLowestSourceY(int x, int z) { return data[x * 16 + z]; }
+                        @Override public int getHighestLowestSourceY() { return highest; }
+                    };
+                    return;
+                }
                 sky = new ChunkSkyLightSources(this);
                 if (!skylight) return;
 

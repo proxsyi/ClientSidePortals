@@ -197,7 +197,8 @@ final class AutomaticPreviews {
     }
 
     private record CapturePreparation(PortalOpening source, NetherSnapshots.Capture data,
-                                      CrossingLight lights, CompletableFuture<PreparedReturn> result) implements Runnable {
+                                      CrossingLight lights, java.util.Map<Long, int[]> skyHints,
+                                      CompletableFuture<PreparedReturn> result) implements Runnable {
         @Override public void run() {
             try {
                 long started = System.nanoTime();
@@ -206,7 +207,7 @@ final class AutomaticPreviews {
                 // retain the established native detached-light behavior.
                 var prepared = new PreparedReturn(region, lights == null
                         ? (Boolean.getBoolean("clientSidePortals.testTurnbackOnly")
-                            ? SnapshotBlockLight.rebuildNear(region) : SnapshotBlockLight.rebuild(region))
+                            ? SnapshotBlockLight.rebuildNear(region, skyHints) : SnapshotBlockLight.rebuild(region))
                         : SnapshotBlockLight.captured(region, lights));
                 if (Boolean.getBoolean("clientSidePortals.testTurnbackOnly"))
                     LOGGER.info("Turn-back preparation took {} ms", (System.nanoTime() - started) / 1_000_000);
@@ -219,7 +220,8 @@ final class AutomaticPreviews {
 
     /** Prepare detached source terrain while the new dimension is still loading. */
     static ReturnPreparation prepareReturn(Minecraft client, ClientLevel next, PortalOpening source,
-                                           NetherSnapshots.Capture data, CrossingLight lights) {
+                                           NetherSnapshots.Capture data, CrossingLight lights,
+                                           java.util.Map<Long, int[]> skyHints) {
         if (!enabled) return new ReturnPreparation(CompletableFuture.completedFuture(null),
                 CompletableFuture.completedFuture(null));
         var result = new CompletableFuture<PreparedReturn>();
@@ -228,7 +230,7 @@ final class AutomaticPreviews {
         CompletableFuture<EarlyReturnMeshes> staged = inputs != null
                 ? result.thenApply(prepared -> new EarlyReturnMeshes(client, next, prepared, inputs))
                 : CompletableFuture.completedFuture(null);
-        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, result));
+        CAPTURE_WORKER.execute(new CapturePreparation(source, data, lights, skyHints, result));
         return new ReturnPreparation(result, staged);
     }
 
