@@ -155,7 +155,7 @@ public final class PortalTransitions {
         if (snapshot == null) return false;
         var state = new Crossing(destination, committed, expected, instant);
         state.snapshot = snapshot;
-        if (TRACE_ARRIVAL) state.timing = new ArrivalTimingTrace();
+        if (TRACE_ARRIVAL) state.timing = new ArrivalTimingTrace(RELOAD_PACKET.get());
         replace(state);
         if (instant) {
             instantCommits++;
@@ -527,27 +527,58 @@ public final class PortalTransitions {
     public static long movingSnapshotFrameCount() { return movingSnapshotFrames; }
     public static long movingTransformedSnapshotFrameCount() { return movingTransformedSnapshotFrames; }
 
-    public enum ReloadStage { SET_LEVEL, IRIS_DESTROY, IRIS_PREPARE, SECTION_INVALIDATION }
+    public enum ReloadStage { SET_LEVEL, IRIS_DESTROY, IRIS_PREPARE, GL_PROGRAM_LINK, GL_PROGRAM_STATUS, SECTION_INVALIDATION }
 
-    /** Invoked exclusively by the pinned trace mixins; it never blocks any render or packet. */
+    private static final ThreadLocal<ReloadPacketTrace> RELOAD_PACKET = new ThreadLocal<>();
+    private static long verifiedReloadTraces;
+
+    public static void traceClientRespawnBegin() {
+        var client = Minecraft.getInstance();
+        if (!TRACE_ARRIVAL || !client.isSameThread()) return;
+        RELOAD_PACKET.remove();
+        if (client.level != null && client.getSingleplayerServer() != null && !client.getSingleplayerServer().isPublished())
+            RELOAD_PACKET.set(new ReloadPacketTrace());
+    }
+
+    /** Separate packet scope exists before the retained snapshot is created. */
     public static void traceReloadStage(ReloadStage stage, boolean entering) {
-        Crossing state = crossing;
-        if (!TRACE_ARRIVAL || state == null || state.timing == null || state.timing.reported) return;
-        var trace = state.timing;
+        var trace = RELOAD_PACKET.get();
+        if (trace == null) return;
         int slot = stage.ordinal();
         if (entering) {
-            if (trace.reloadDepth[slot]++ == 0) trace.reloadStarts[slot] = System.nanoTime();
-        } else if (trace.reloadDepth[slot] > 0 && --trace.reloadDepth[slot] == 0) {
-            trace.reloadCalls[slot]++;
-            trace.reloadNanos[slot] += System.nanoTime() - trace.reloadStarts[slot];
+            if (trace.depth[slot]++ == 0) trace.starts[slot] = System.nanoTime();
+        } else if (trace.depth[slot] > 0 && --trace.depth[slot] == 0) {
+            trace.calls[slot]++;
+            trace.nanos[slot] += System.nanoTime() - trace.starts[slot];
         }
     }
 
     public static void traceClientRespawnEnd() {
-        Crossing state = crossing;
-        if (TRACE_ARRIVAL && state != null && state.timing != null && !state.timing.reported
-                && state.destination == Minecraft.getInstance().level && state.timing.respawnFinished == 0)
-            state.timing.respawnFinished = System.nanoTime();
+        var trace = RELOAD_PACKET.get();
+        if (trace == null) return;
+        trace.finished = System.nanoTime();
+        RELOAD_PACKET.remove();
+    }
+
+    public static long verifiedArrivalReloadTraceCount() { return verifiedReloadTraces; }
+
+    private static final class ReloadPacketTrace {
+        final long begin = System.nanoTime();
+        final long[] starts = new long[ReloadStage.values().length];
+        final long[] nanos = new long[starts.length];
+        final int[] depth = new int[starts.length];
+        final int[] calls = new int[starts.length];
+        long finished;
+
+        boolean has(ReloadStage stage) {
+            int slot = stage.ordinal();
+            return calls[slot] > 0 && nanos[slot] > 0;
+        }
+
+        String span(ReloadStage stage) {
+            int slot = stage.ordinal();
+            return String.format(java.util.Locale.ROOT, "%.2f ms / %d", nanos[slot] / 1_000_000.0, calls[slot]);
+        }
     }
 
     public static long tracedArrivalDisplayCount() { return tracedArrivalDisplays; }
@@ -557,13 +588,12 @@ public final class PortalTransitions {
         final boolean held = Boolean.getBoolean("clientSidePortals.testHoldLevelReadiness")
                 || Boolean.getBoolean("clientSidePortals.testHoldCreativeArrivalScene")
                 || Boolean.getBoolean("clientSidePortals.testHoldArrivalSectionCallback");
-        long firstWorld, firstEligible, firstSubmitted, firstUi, respawnFinished;
-        final long[] reloadStarts = new long[ReloadStage.values().length];
-        final long[] reloadNanos = new long[reloadStarts.length];
-        final int[] reloadDepth = new int[reloadStarts.length];
-        final int[] reloadCalls = new int[reloadStarts.length];
+        long firstWorld, firstEligible, firstSubmitted, firstUi;
+        final ReloadPacketTrace reload;
         String authority = "none";
         boolean reported;
+
+        ArrivalTimingTrace(ReloadPacketTrace reload) { this.reload = reload; }
 
         void report(Crossing state, String outcome) {
             reported = true;
@@ -571,17 +601,17 @@ public final class PortalTransitions {
                     "Arrival timing (ms from commit; -1 = unreached) instant={} held={} outcome={} lease={} authority={} at={} firstDestinationMain={} firstEligibleMain={} drawSubmitted={} uiEnqueued={}",
                     state.instant, held, outcome, millis(state, leaseReady), authority, millis(state, state.firstAuthoritative),
                     millis(state, firstWorld), millis(state, firstEligible), millis(state, firstSubmitted), millis(state, firstUi));
-            if (reloadCalls[ReloadStage.SET_LEVEL.ordinal()] > 0) {
+            if (reload != null) {
                 LoggerFactory.getLogger("client_side_portals").info(
-                        "Arrival reload spans (nested; not additive) setLevel={} irisDestroy={} irisPrepare={} nativeSectionInvalidation={} respawnHandlerEnd={} ms from commit",
-                        span(ReloadStage.SET_LEVEL), span(ReloadStage.IRIS_DESTROY), span(ReloadStage.IRIS_PREPARE),
-                        span(ReloadStage.SECTION_INVALIDATION), millis(state, respawnFinished));
+                        "Arrival reload spans (nested; not additive) packetStart={} ms from commit, setLevel={}, irisDestroy={}, irisPrepare={}, driverProgramLink={}, driverProgramStatus={}, nativeSectionInvalidation={}, respawnEnd={} ms from commit",
+                        millis(state, reload.begin), reload.span(ReloadStage.SET_LEVEL), reload.span(ReloadStage.IRIS_DESTROY),
+                        reload.span(ReloadStage.IRIS_PREPARE), reload.span(ReloadStage.GL_PROGRAM_LINK),
+                        reload.span(ReloadStage.GL_PROGRAM_STATUS), reload.span(ReloadStage.SECTION_INVALIDATION), millis(state, reload.finished));
+                if (reload.finished > 0 && reload.has(ReloadStage.SET_LEVEL) && reload.has(ReloadStage.IRIS_PREPARE)
+                        && reload.has(ReloadStage.GL_PROGRAM_LINK)) verifiedReloadTraces++;
+            } else if (Boolean.getBoolean("clientSidePortals.traceArrivalReload")) {
+                LoggerFactory.getLogger("client_side_portals").warn("No synchronized packet trace was attached to this retained arrival");
             }
-        }
-
-        private String span(ReloadStage stage) {
-            int slot = stage.ordinal();
-            return String.format(java.util.Locale.ROOT, "%.2f ms / %d", reloadNanos[slot] / 1_000_000.0, reloadCalls[slot]);
         }
 
         private static long millis(Crossing state, long time) {

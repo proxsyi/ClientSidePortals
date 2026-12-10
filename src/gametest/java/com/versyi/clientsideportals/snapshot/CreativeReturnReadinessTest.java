@@ -30,6 +30,7 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
         ArrivalBlendCheck.verify();
+        var verifiedTraces = context.computeOnClient(client -> PortalTransitions.verifiedArrivalReloadTraceCount());
         String setting = "clientSidePortals.testSnapshotArrival";
         try {
             System.setProperty(setting, "true");
@@ -39,6 +40,9 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
             runFixture(context, false, true, true, false);
             if (Boolean.getBoolean("clientSidePortals.traceArrivalTiming"))
                 runFixture(context, false, true, true, true);
+            if (Boolean.getBoolean("clientSidePortals.traceArrivalReload")
+                    && context.computeOnClient(client -> PortalTransitions.verifiedArrivalReloadTraceCount()) < verifiedTraces + 4)
+                throw new AssertionError("Pinned shader reload trace missing nonzero setLevel, Iris prepare, or actual GL link spans");
             System.setProperty(setting, "false");
             runFixture(context, true, false, false, false);
         } finally {
