@@ -424,15 +424,26 @@ public final class PortalTransitions {
     private static void drawSnapshot(Crossing state, GuiGraphicsExtractor graphics, int alpha, long now) {
         ArrivalOverlay.draw(state.frame, graphics, alpha);
         if (state.instant) return;
-        int remaining = timedPeelRemaining(state.committed, now);
+        if (state.firstPresentedTimedFrame == 0) {
+            state.firstPresentedTimedFrame = now;
+            if (Boolean.getBoolean("clientSidePortals.testHoldLevelReadiness")) {
+                org.slf4j.LoggerFactory.getLogger("client_side_portals").info(
+                        "Timed arrival's first drawable snapshot was {} ms after commit; old clock remaining {}",
+                        (now - state.committed) / 1_000_000, timedPeelRemaining(state.committed, now));
+            }
+        }
+        // Start on the first visible destination snapshot, not while Iris / the
+        // renderer still has no usable frame. The retained frame stays continuous
+        // across loading → HUD; neither screen restart nor input renews the film.
+        int remaining = timedPeelRemaining(state.firstPresentedTimedFrame, now);
         if (remaining > 0) {
             ArrivalOverlay.drawTimedPixels(state.frame, graphics, remaining);
             if (state.ready == 0) survivalPixelFadeFrames++;
         }
     }
 
-    static int timedPeelRemaining(long committed, long now) {
-        long elapsed = Math.clamp(now - committed, 0, TIMED_PEEL_NS);
+    static int timedPeelRemaining(long start, long now) {
+        long elapsed = Math.clamp(now - start, 0, TIMED_PEEL_NS);
         return (int) ((TIMED_PEEL_NS - elapsed) * 255 / TIMED_PEEL_NS);
     }
 
@@ -500,6 +511,7 @@ public final class PortalTransitions {
         long firstHudFrame;
         long firstAuthoritative;
         long firstInteractive;
+        long firstPresentedTimedFrame;
         long lastNearbyArrival;
         int completeSceneFrames;
         boolean stillRendering;
