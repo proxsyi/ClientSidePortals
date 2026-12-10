@@ -76,7 +76,7 @@ final class PreviewSession {
                 + ", native frames=" + frames;
         return "active=" + current.viewer + ", native frames=" + frames + ", indexed=" + pipIndexedLinks
                 + ", last sizes=" + pipLastDraw + ", root=" + current.pip.proof + ", stages=" + current.pip.edges.stream()
-                .map(edge -> edge.scene == null ? "unprepared" : edge.scene.viewer + ":resident=" + edge.scene.resident.size()
+                .map(edge -> edge.scene == null ? edge.proof : edge.proof + ":resident=" + edge.scene.resident.size()
                         + ", visible=" + edge.scene.visible.size() + ", exact missing=" + edge.scene.visibleMissingSections().size()
                         + ", pending=" + edge.scene.pendingNative.size()).toList();
     }
@@ -1332,8 +1332,13 @@ final class PreviewSession {
             var origin = sectionOrigin(parent.scene.anchor);
             var candidate = edge.reader.find(parent.scene.snapshotForDisplay, parent.scene.destination, origin,
                     parent.eye, parent.clip, parent.exit, parent.bounds, now);
-            if (candidate == null) return null;
+            if (candidate == null) {
+                edge.proof = "no visible cached opening, origin=" + origin + ", eye=" + origin.add(parent.eye)
+                        + ", clip=" + parent.clip + ", exit=" + parent.exit + ", bounds=" + parent.bounds;
+                return null;
+            }
             var opening = candidate.sighting().opening();
+            edge.proof = "visible " + opening + " via " + candidate.witness();
             if (!(opening instanceof PortalOpening) && !(opening instanceof EndPortalPatch)) return null;
             if (edge.reader.setRequest(scope, parent.scene.snapshotForDisplay, candidate, now)) {
                 edge.release();
@@ -1344,11 +1349,11 @@ final class PreviewSession {
                 if (prepared == null) {
                     edge.reader.start(now);
                     prepared = edge.reader.takeReady(now);
-                    if (prepared == null) return null;
+                    if (prepared == null) { edge.proof += " (awaiting valid cache)"; return null; }
                     index.put(opening, prepared);
                     pipIndexedLinks++;
                 }
-                if (parent.scene.reversesParent(prepared)) return null;
+                if (parent.scene.reversesParent(prepared)) { edge.proof += " (reverse suppressed)"; return null; }
                 var scene = new Active(parent.scene.level, prepared.nether(), prepared.region().destination(),
                         prepared.end(), prepared.arrival());
                 scene.nested = true;
@@ -1364,15 +1369,16 @@ final class PreviewSession {
             var geometry = NestedPortalView.geometry(edge.prepared, origin, edge.scene.anchor, parent.eye,
                     parent.clip, parent.exit, parent.bounds, parent.angles, client.options.fov().get(),
                     client.options.getEffectiveRenderDistance() * 64f);
-            if (geometry == null) return null;
+            if (geometry == null) { edge.proof += " (no native geometry)"; return null; }
             var pixels = PipScreenMask.projectTiles(geometry.source(), geometry.quads(), frame, parent.inherited, parent.window);
-            if (pixels == null) return null; // Work-budget deferral, never pretend an unknown clip is empty.
+            if (pixels == null) { edge.proof += " (clip budget deferred)"; return null; }
+            edge.proof += ", coverage=" + pixels.coverage();
             var window = parent.window;
             var viewport = parent.logicalViewport;
             var aperture = geometry.aperture();
             if (aperture != null) {
                 window = window.throughEnd(geometry.source(), aperture, origin.add(parent.eye));
-                if (window == null) return null;
+                if (window == null) { edge.proof += " (singular End mapping)"; return null; }
                 viewport = new PortalPixelPolicy.Framebuffer(aperture.width(frame.width(), frame.height()),
                         aperture.height(frame.width(), frame.height()));
             }
@@ -1424,6 +1430,7 @@ final class PreviewSession {
         Set<SectionPos> checkedFilmSections;
         PortalOpening checkedChildFilm;
         boolean uncoveredFilm;
+        String proof = "unprepared";
 
         boolean uncoveredFilm(PortalOpening paintedChild) {
             var sections = scene.selectedNativeSections;
