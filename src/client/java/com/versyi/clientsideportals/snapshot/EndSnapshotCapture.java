@@ -114,6 +114,7 @@ public final class EndSnapshotCapture {
         DISK.execute(() -> {
             try {
                 write(state, capture, dir);
+                client.execute(() -> AutomaticPreviews.rememberEnd(client, state.scope, state.patch));
                 completed++;
                 LOGGER.info("Stored {} End portal tiles linked to an observed {} arrival",
                         state.patch.tiles().size(), state.target.dimension().identifier());

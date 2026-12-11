@@ -45,7 +45,7 @@ import java.util.Objects;
 
 /** Developer-only live pass for bounded captured regions and confirmed portal routes. */
 final class PreviewSession {
-    private static final double MAX_DISTANCE = 20;
+    static final double MAX_DISTANCE = 20;
     // Hysteresis past the draw cutoff: looking away never releases this scene.
     private static final double RESIDENCY_DISTANCE = 26;
     private static final int MAX_NATIVE_SECTIONS = 960;

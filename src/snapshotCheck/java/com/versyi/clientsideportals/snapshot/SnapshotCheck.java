@@ -365,6 +365,7 @@ public final class SnapshotCheck {
     }
 
     public static void main(String[] args) throws Exception {
+        RememberedEndOpeningsCheck.run();
         checkPipClip();
         PipProjectiveCheck.verify();
         com.versyi.clientsideportals.pip.PortalCrossingResourcesCheck.verify();

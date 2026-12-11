@@ -2,6 +2,7 @@ package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.pip.PortalPixelPolicy;
 import org.joml.Matrix4fc;
+import org.joml.Vector2d;
 import org.joml.Vector3d;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
@@ -40,6 +41,17 @@ final class PipScreenMask {
     }
 
     PortalPixelPolicy.Mask coverage() { return coverage; }
+
+    /** Sample the interior of one genuine non-degenerate clipped fragment. */
+    Vector2d interiorSample() {
+        for (var polygon : polygons) {
+            if (Math.abs(signedArea(polygon)) <= EPSILON) continue;
+            var point = new Vector2d();
+            for (var vertex : polygon) point.add(vertex.x, vertex.y);
+            return point.div(polygon.size());
+        }
+        return null;
+    }
 
     /** Test the physical pixel center, preserving holes between native aperture tiles. */
     boolean containsPixel(int x, int y) {

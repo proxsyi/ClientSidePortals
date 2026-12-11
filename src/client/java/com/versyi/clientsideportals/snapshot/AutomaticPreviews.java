@@ -14,6 +14,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.joml.Vector4f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,6 +61,7 @@ final class AutomaticPreviews {
                         if (!executor.isShutdown()) executor.execute(job);
                     });
     private static final DistantPortalWarmup DISTANT_WARMUP = new DistantPortalWarmup();
+    private static final RememberedEndOpenings END_OPENINGS = new RememberedEndOpenings();
     private static FreshCapture fresh;
     private static boolean enabled = true;
     private static boolean busy;
@@ -100,6 +102,10 @@ final class AutomaticPreviews {
         PreviewSession.stopDistant();
     }
 
+    static void rememberEnd(Minecraft client, PortalCacheScope scope, EndPortalPatch opening) {
+        if (scope.equals(PortalCacheScope.current(client))) END_OPENINGS.confirm(scope, opening);
+    }
+
     private static void tick(Minecraft client) {
         if (++tick % 4 != 0 || !enabled()) return;
         ClientLevel level = client.level;
@@ -109,6 +115,7 @@ final class AutomaticPreviews {
             wantedLevel = null;
             fresh = null;
             DISTANT_WARMUP.clear();
+            if (scope == null) END_OPENINGS.clear();
             clearDistantTicket();
             return;
         }
@@ -179,6 +186,7 @@ final class AutomaticPreviews {
             if (prepared == null || PreviewSession.keepsNearbyReturn(client, level)
                     || !next.equals(sight(client, level, scope))) return;
             if (next.route.opening() instanceof PortalOpening opening) DISTANT_WARMUP.confirm(scope, opening);
+            if (next.route.opening() instanceof EndPortalPatch opening) rememberEnd(client, scope, opening);
             try {
                 var current = (java.util.function.BooleanSupplier) () -> enabled && generation == started && client.level == level;
                 if (next.kind == Discovery.DISTANT) {
@@ -398,22 +406,25 @@ final class AutomaticPreviews {
         if (camera == null) return null;
         Vec3 eye = camera.position();
         var inverse = camera.getViewRotationProjectionMatrix(new Matrix4f()).invert();
-        for (float[] sample : SAMPLES) {
-            var far = new Vector4f(sample[0], sample[1], 0.01f, 1f).mul(inverse);
-            Vec3 direction = new Vec3(far.x, far.y, far.z).normalize();
+        for (int i = 0; i < discoverySampleCount(); i++) {
+            Vec3 direction = discoveryDirection(inverse, i);
             if (direction.lengthSqr() < 0.5 || !Double.isFinite(direction.lengthSqr())) continue;
-            RayHit result = BlockGetter.traverseBlocks(eye, eye.add(direction.scale(DISTANCE)), level,
-                    (world, pos) -> {
-                        if (!world.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return OCCLUDED;
-                        var state = world.getBlockState(pos);
-                        for (var route : CachedPortalRoute.VANILLA)
-                            if (route.matches(state)) return new RayHit(route, pos.immutable());
-                        return state.isSolidRender() ? OCCLUDED : null;
-                    }, ignored -> OCCLUDED);
+            RayHit result = trace(level, eye, eye.add(direction.scale(DISTANCE)));
             if (result.route != null) {
                 var sighting = result.route.sight(level, result.pos, eye);
                 if (sighting.isPresent()) return new Observed(sighting.get(), Discovery.DIRECT);
             }
+        }
+        // A narrow horizontal aperture can lie between every ordinary view sample.
+        // For a previously confirmed route only, aim through an exact projected
+        // tile and demand the same loaded-world occlusion check as a regular ray.
+        if (END_OPENINGS.has(scope)) {
+            var source = camera.getViewRotationProjectionMatrix(new Matrix4f());
+            var rememberedEnd = END_OPENINGS.sighting(scope, level, eye, source, inverse, end -> {
+                var hit = trace(level, eye, end);
+                return hit.route == CachedPortalRoute.END ? hit.pos : null;
+            });
+            if (rememberedEnd != null) return new Observed(rememberedEnd, Discovery.DIRECT);
         }
         // Read and warm a close loaded Nether opening before a turn exposes it.
         // Prefer the actual view above; no fog/geometry is drawn on this fallback.
@@ -425,6 +436,24 @@ final class AutomaticPreviews {
         // directly seen portal always has priority over an offscreen one.
         var distant = DISTANT_WARMUP.sighting(scope, level, eye);
         return distant == null ? null : new Observed(distant, Discovery.DISTANT);
+    }
+
+    private static RayHit trace(ClientLevel level, Vec3 eye, Vec3 end) {
+        return BlockGetter.traverseBlocks(eye, end, level, (world, pos) -> {
+            if (!world.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return OCCLUDED;
+            var state = world.getBlockState(pos);
+            for (var route : CachedPortalRoute.VANILLA)
+                if (route.matches(state)) return new RayHit(route, pos.immutable());
+            return state.isSolidRender() ? OCCLUDED : null;
+        }, ignored -> OCCLUDED);
+    }
+
+    static int discoverySampleCount() { return SAMPLES.length; }
+
+    static Vec3 discoveryDirection(Matrix4fc inverse, int index) {
+        float[] sample = SAMPLES[index];
+        var far = new Vector4f(sample[0], sample[1], 0.01f, 1f).mul(inverse);
+        return new Vec3(far.x, far.y, far.z).normalize();
     }
 
     private record RayHit(CachedPortalRoute<?> route, BlockPos pos) {}

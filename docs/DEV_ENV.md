@@ -80,6 +80,21 @@ It allows only the synthetic test player, uses a disposable world under `build/`
 
 Use `-PportalMediaDir=run/showcase` with the isolated client gametest to record actual PNG frames for short clips. The capture is off by default and must never be pointed at a personal save. The optional pixel effect now shares the preview submission; `/cspmesh stats` distinguishes CPU figures with and without it.
 
+### Known End aperture discovery
+
+The ordinary sparse sight rays remain the first path. When they miss,
+the developer client can use up to sixteen confirmed End openings in
+the current exact cache scope. It only checks already loaded, matching
+tiles above the portal plane and within the existing 20-block draw range.
+An exact clipped tile supplies an aimed witness ray; loaded-world terrain
+occlusion and the complete current opening must agree before the existing
+cache reader is used. This fallback projects at most 36 tiles and traces
+at most four witness rays per discovery pass, with no new worker, mesh
+budget, or draw mode. Fresh sessions without a witnessed opening still use
+normal discovery. A cold destination may still wait for its existing
+mesh coverage guard; this does not certify first-frame rendering or
+change the facing, crossing transition, or normal launcher behavior.
+
 ### Snapshot decorations
 
 Cached drops with available item-atlas sprites render as bounded, depth-tested billboards. The preview does not instantiate or tick any entity. Captured block entities retain only type and position. A regular single chest with a matching saved block state uses the native closed model and atlas texture. Dynamic models, open lids, inventories, and text are not restored. Unknown item models fall back to omission rather than invented geometry. The Survival return fixture verifies live apple/chest capture and offscreen readbacks verify the apple and native closed chest pixels.

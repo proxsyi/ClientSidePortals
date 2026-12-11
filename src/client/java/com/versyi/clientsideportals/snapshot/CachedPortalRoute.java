@@ -18,7 +18,8 @@ import java.util.Optional;
 /** Internal extension point for confirmed portal types; detection, cache reads and drawing stay separate. */
 interface CachedPortalRoute<P> {
     CachedPortalRoute<PortalOpening> NETHER = new Nether();
-    List<CachedPortalRoute<?>> VANILLA = List.of(NETHER, new End());
+    CachedPortalRoute<EndPortalPatch> END = new End();
+    List<CachedPortalRoute<?>> VANILLA = List.of(NETHER, END);
 
     boolean matches(BlockState block);
     Optional<P> opening(ClientLevel level, BlockPos pos, Vec3 eye);
