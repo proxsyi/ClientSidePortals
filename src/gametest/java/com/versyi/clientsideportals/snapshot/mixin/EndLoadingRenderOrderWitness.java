@@ -18,6 +18,6 @@ abstract class EndLoadingRenderOrderWitness {
 
     @Inject(method = "render", at = @At("TAIL"))
     private void clientSidePortals$endRender(CallbackInfo ci) {
-        EndLoadingWitness.afterRender();
+        EndLoadingWitness.afterRender(((GameRenderer) (Object) this).mainRenderTarget());
     }
 }

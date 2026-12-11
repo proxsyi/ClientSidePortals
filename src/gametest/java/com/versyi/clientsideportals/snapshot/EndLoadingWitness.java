@@ -2,12 +2,15 @@ package com.versyi.clientsideportals.snapshot;
 
 import com.versyi.clientsideportals.transition.PortalTransitions;
 import com.versyi.clientsideportals.transition.PortalTransitions.EndLoadingPhase;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.minecraft.client.Screenshot;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /** Records the first real extraction decisions; never changes native readiness or timing. */
 public final class EndLoadingWitness {
@@ -19,7 +22,10 @@ public final class EndLoadingWitness {
     private static int mismatches;
     private static long commitsAtStart, rejectedAtStart, framesAtStart;
     private static long cycle, framesBeforeExtraction, firstProductionCycle;
-    private static long firstLoadingCycle, firstWaitingForFrameCycle, firstCoveredCycle;
+    private static long firstLoadingCycle, firstWaitingForFrameCycle, firstCoveredCycle, firstBridgeCycle;
+    private static long copyAtStart, presentationsAtStart;
+    private static EndLoadingPhase backgroundInCycle;
+    private static CompletableFuture<int[]> lastRealSource, firstBridge, firstCovered;
 
     private EndLoadingWitness() {}
 
@@ -32,24 +38,61 @@ public final class EndLoadingWitness {
         commitsAtStart = PortalTransitions.endSnapshotCommitCount();
         rejectedAtStart = PortalTransitions.rejectedArrivalCount();
         framesAtStart = PortalTransitions.endSnapshotFrameCount();
+        copyAtStart = PortalTransitions.endSourceBridgeCopyCount();
+        presentationsAtStart = PortalTransitions.endSourceBridgePresentationCount();
+        lastRealSource = firstBridge = firstCovered = null;
+        backgroundInCycle = null;
         cycle = 0;
         framesBeforeExtraction = framesAtStart;
-        firstProductionCycle = firstLoadingCycle = firstWaitingForFrameCycle = firstCoveredCycle = -1;
+        firstProductionCycle = firstLoadingCycle = firstWaitingForFrameCycle = firstCoveredCycle = firstBridgeCycle = -1;
     }
 
     /** Separate GUI extraction from the later world render of the same cycle. */
     public static synchronized void beforeExtraction() {
         if (destination == null) return;
         cycle++;
+        backgroundInCycle = null;
         framesBeforeExtraction = PortalTransitions.endSnapshotFrameCount();
     }
 
-    public static synchronized void afterRender() {
-        if (destination == null || firstProductionCycle >= 0
-                || PortalTransitions.endSnapshotFrameCount() <= framesBeforeExtraction) return;
+    public static synchronized void afterRender(RenderTarget renderedHost) {
+        if (destination == null) return;
+        if (lastRealSource != null && backgroundInCycle == EndLoadingPhase.SOURCE_CONTINUITY && firstBridge == null)
+            firstBridge = sample(renderedHost);
+        if (lastRealSource != null && backgroundInCycle == EndLoadingPhase.COVERED && firstCovered == null)
+            firstCovered = sample(renderedHost);
+        if (firstProductionCycle >= 0 || PortalTransitions.endSnapshotFrameCount() <= framesBeforeExtraction) return;
         firstProductionCycle = cycle;
         if (EARLY.size() < EARLY_SAMPLE_LIMIT)
             EARLY.add("cycle=" + cycle + " render completed first End snapshot submission");
+    }
+
+    public static synchronized void captureAcceptedSource(RenderTarget sourceHost) {
+        if (destination != null && lastRealSource == null) lastRealSource = sample(sourceHost);
+    }
+
+    private static CompletableFuture<int[]> sample(RenderTarget target) {
+        var future = new CompletableFuture<int[]>();
+        Screenshot.takeScreenshot(target, image -> {
+            try (image) {
+                int[] pixels = new int[8 * 8];
+                for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+                    // Skip HUD edges and avoid the crosshair center.
+                    int px = (x + 2) * image.getWidth() / 11;
+                    int py = (y + 2) * image.getHeight() / 11;
+                    pixels[y * 8 + x] = image.getPixel(px, py);
+                }
+                future.complete(pixels);
+            } catch (RuntimeException failure) {
+                future.completeExceptionally(failure);
+            }
+        });
+        return future;
+    }
+
+    static synchronized boolean pixelProofDone() {
+        return lastRealSource == null || (lastRealSource.isDone()
+                && (firstBridge == null || firstBridge.isDone()) && (firstCovered == null || firstCovered.isDone()));
     }
 
     public static synchronized void observe(ResourceKey<Level> target, EndLoadingPhase phase,
@@ -58,16 +101,23 @@ public final class EndLoadingWitness {
         if (firstLoadingCycle < 0) firstLoadingCycle = cycle;
         if (phase == EndLoadingPhase.AWAITING_FRAME && firstWaitingForFrameCycle < 0)
             firstWaitingForFrameCycle = cycle;
+        if (!foreground && replaced) backgroundInCycle = phase;
         if (phase == EndLoadingPhase.COVERED && firstCoveredCycle < 0) firstCoveredCycle = cycle;
+        if (phase == EndLoadingPhase.SOURCE_CONTINUITY && firstBridgeCycle < 0) firstBridgeCycle = cycle;
         if (EARLY.size() < EARLY_SAMPLE_LIMIT)
             EARLY.add("cycle=" + cycle + (foreground ? " foreground " : " background ")
                     + phase + " replaced=" + replaced
                     + " submittedBeforeExtraction=" + (framesBeforeExtraction - framesAtStart));
         (foreground ? FOREGROUND : BACKGROUND).merge(phase, 1, Integer::sum);
-        if (replaced != (phase == EndLoadingPhase.COVERED)) mismatches++;
+        if (replaced != (phase == EndLoadingPhase.COVERED || phase == EndLoadingPhase.SOURCE_CONTINUITY))
+            mismatches++;
     }
 
     static synchronized void finish(String label) {
+        finish(label, false);
+    }
+
+    static synchronized void finish(String label, boolean expectPositiveBridge) {
         destination = null;
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info(
                 "{}: first extraction decisions={}, background={}, foreground={}, retained={}, rejected={}, drawn={}, "
@@ -78,7 +128,47 @@ public final class EndLoadingWitness {
                 PortalTransitions.endSnapshotFrameCount() - framesAtStart,
                 firstLoadingCycle, firstWaitingForFrameCycle, firstProductionCycle, firstCoveredCycle);
         if (mismatches != 0)
-            throw new AssertionError(label + " replaced native UI without a confirmed frame, or left native UI over one: "
-                    + mismatches + " mismatches");
+            throw new AssertionError(label + " replaced native UI without a submitted destination or queued source, "
+                    + "or left native UI over one: " + mismatches + " mismatches");
+        long copies = PortalTransitions.endSourceBridgeCopyCount() - copyAtStart;
+        long presented = PortalTransitions.endSourceBridgePresentationCount() - presentationsAtStart;
+        if (!expectPositiveBridge) {
+            if (copies != 0 || presented != 0 || firstBridgeCycle >= 0)
+                throw new AssertionError(label + " bridged an unknown or changed route");
+            return;
+        }
+        if (copies != 1 || presented < 1 || presented > 2
+                || BACKGROUND.getOrDefault(EndLoadingPhase.SOURCE_CONTINUITY, 0) != presented
+                || FOREGROUND.getOrDefault(EndLoadingPhase.SOURCE_CONTINUITY, 0) != presented
+                || firstLoadingCycle != firstBridgeCycle || firstCoveredCycle <= firstBridgeCycle
+                || firstProductionCycle <= 0 || firstCoveredCycle <= firstProductionCycle)
+            throw new AssertionError(label + " wrong physical bridge/producer sequence: copies=" + copies
+                    + " presented=" + presented + " bridge=" + firstBridgeCycle + " covered=" + firstCoveredCycle);
+        for (var phase : List.of(EndLoadingPhase.NO_MATCHING_HOLD, EndLoadingPhase.AWAITING_POSE,
+                EndLoadingPhase.AWAITING_FRAME)) {
+            if (BACKGROUND.containsKey(phase) || FOREGROUND.containsKey(phase))
+                throw new AssertionError(label + " showed a native loading background or label over a proven bridge: " + phase);
+        }
+        if (lastRealSource == null || firstBridge == null || firstCovered == null || !pixelProofDone())
+            throw new AssertionError(label + " missing actual renderer readbacks for source → bridge → destination");
+        int sourceMatch = matching(lastRealSource.join(), firstBridge.join());
+        int destinationDiff = 64 - matching(firstBridge.join(), firstCovered.join());
+        if (sourceMatch < 60 || destinationDiff < 12)
+            throw new AssertionError(label + " source did not match its actual outgoing pixels, or no real destination: "
+                    + sourceMatch + "/64 same, " + destinationDiff + "/64 destination changed");
+        org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info(
+                "{}: {} one-copy source bridge frame(s), native 0, {}/64 outgoing RGB samples identical, "
+                        + "{}/64 authentic destination samples distinct", label, presented, sourceMatch, destinationDiff);
+    }
+
+    private static int matching(int[] a, int[] b) {
+        int matches = 0;
+        for (int i = 0; i < a.length; i++) {
+            int max = 0;
+            for (int shift = 0; shift <= 16; shift += 8)
+                max = Math.max(max, Math.abs((a[i] >>> shift & 255) - (b[i] >>> shift & 255)));
+            if (max <= 6) matches++;
+        }
+        return matches;
     }
 }

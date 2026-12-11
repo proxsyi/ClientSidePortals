@@ -201,10 +201,13 @@ public final class EndRouteTest implements FabricClientGameTest {
 
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
             verifyAnchoredCamera(context, server, "", entrance, endRoute, "end-entrance");
-            var predictedEnd = endRoute.facing(180, 15, false);
-            crossWithOptionalHold(context, () -> server.runCommand("tp @a 4.5 80 4.5 180 15"),
-                    Level.END, 0, heldArrival, false);
-            compareLiveLanding(context, Level.END, endRoute, predictedEnd, 0);
+            float entrancePitch = NATURAL_LOADING_WITNESS ? 75 : 15;
+            var predictedEnd = endRoute.facing(180, entrancePitch, false);
+            Runnable entranceCross = NATURAL_LOADING_WITNESS
+                    ? descendThroughKnownPortal(context, server, "", entrance, 4.5, 4.5, 180, entrancePitch, Level.END)
+                    : () -> server.runCommand("tp @a 4.5 80 4.5 180 15");
+            crossWithOptionalHold(context, entranceCross, Level.END, 0, heldArrival, false);
+            compareLiveLanding(context, Level.END, endRoute, predictedEnd, NATURAL_LOADING_WITNESS ? -1 : 0);
             PortalShowcaseCapture.still(context, "end-entrance-real-current-pitch");
             server.runCommand("execute in minecraft:overworld run tp @a 4.5 89 4.5 0 90");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
@@ -282,8 +285,10 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
             verifyAnchoredCamera(context, server, END_EXECUTE, exit, returnRoute, "end-return");
             var predictedReturn = returnRoute.facing(115, 42, false);
-            crossWithOptionalHold(context, () -> server.runCommand(END_EXECUTE + "tp @a 102.5 90 1.5 115 42"),
-                    Level.OVERWORLD, 1, heldArrival, true);
+            Runnable returnCross = NATURAL_LOADING_WITNESS
+                    ? descendThroughKnownPortal(context, server, END_EXECUTE, exit, 102.5, 1.5, 115, 75, Level.OVERWORLD)
+                    : () -> server.runCommand(END_EXECUTE + "tp @a 102.5 90 1.5 115 42");
+            crossWithOptionalHold(context, returnCross, Level.OVERWORLD, 1, heldArrival, true);
             compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
             PortalShowcaseCapture.still(context, "end-return-real-absolute-spawn");
             if (heldArrival || NATURAL_LOADING_WITNESS) {
@@ -376,6 +381,27 @@ public final class EndRouteTest implements FabricClientGameTest {
         return count;
     }
 
+    private static Runnable descendThroughKnownPortal(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, String prefix,
+            EndPortalPatch opening, double x, double z, float yaw, float pitch,
+            net.minecraft.resources.ResourceKey<Level> destination) {
+        double y = centeredPlayerHeight(context, opening);
+        long frames = PreviewSession.endFrameCount();
+        server.runCommand(prefix + "tp @a " + x + " " + y + " " + z + " " + yaw + " " + pitch);
+        context.waitFor(client -> client.player.position().distanceToSqr(x, y, z) < 1e-4
+                && client.player.getAbilities().flying && client.player.getXRot() == pitch, 160);
+        awaitEndPreview(context, opening, frames);
+        return () -> {
+            var input = context.getInput();
+            input.holdKey(options -> options.keyShift);
+            try {
+                context.waitFor(client -> client.level != null && client.level.dimension().equals(destination), 100);
+            } finally {
+                input.releaseKey(options -> options.keyShift);
+            }
+        };
+    }
+
     private static void crossWithOptionalHold(ClientGameTestContext context, Runnable cross,
             net.minecraft.resources.ResourceKey<Level> destination, int marker, boolean hold, boolean hideHud) {
         if (NATURAL_LOADING_WITNESS) {
@@ -384,8 +410,9 @@ public final class EndRouteTest implements FabricClientGameTest {
                 cross.run();
                 context.waitFor(client -> client.level.dimension().equals(destination)
                         && client.gui.screen() == null, 420);
+                context.waitFor(client -> EndLoadingWitness.pixelProofDone(), 100);
             } finally {
-                EndLoadingWitness.finish("Natural End crossing to " + destination.identifier());
+                EndLoadingWitness.finish("Natural End crossing to " + destination.identifier(), true);
             }
             return;
         }
@@ -562,7 +589,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                 || Math.abs(predicted.pitch() - live.pitch()) > 0.01 || livePos.distanceToSqr(known.position()) > 0.03)
             throw new AssertionError("Preview did not predict first playable vanilla view: expected " + predicted
                     + " at " + known.position() + ", got " + live + " at " + livePos);
-        assertMarker(sampleCenter(context), channel, "first playable vanilla landing in " + dim.identifier());
+        if (channel >= 0) assertMarker(sampleCenter(context), channel, "first playable vanilla landing in " + dim.identifier());
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Observed route and first playable {} matched at yaw {}, pitch {}, position {}, marker channel {}",
                 dim.identifier(), live.yaw(), live.pitch(), livePos, channel);

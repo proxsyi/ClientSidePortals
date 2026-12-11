@@ -68,6 +68,10 @@ public final class PreviewMeshProbe {
         if (registered) AutomaticPreviews.onInitialPosition(client, listener);
     }
 
+    public static boolean sameEndSourceOpening(Minecraft client, java.util.List<BlockPos> tiles) {
+        return PreviewSession.sameEndSourceOpening(client, tiles);
+    }
+
     public static void register() {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !NativeScreenPlanes.available()) return;
         PreviewTarget.register();

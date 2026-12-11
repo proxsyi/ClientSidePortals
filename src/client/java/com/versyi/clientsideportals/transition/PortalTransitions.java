@@ -91,6 +91,7 @@ public final class PortalTransitions {
                     state.frame = state.snapshot.draw(client, camera.pos, camera.yRot, camera.xRot, projection,
                             ArrivalSkyFrame.matching(client, camera, context.levelState().skyRenderState));
                     if (state.frame != null) {
+                        closeSourceBridge(state);
                         snapshotFrames++;
                         if (state.endRoute) endSnapshotFrames++;
                         if (state.lastSnapshotEye != null && state.lastSnapshotEye.distanceToSqr(camera.pos) > 1e-6) {
@@ -140,6 +141,8 @@ public final class PortalTransitions {
             if (client.level != state.destination || System.nanoTime() - state.committed > TIMEOUT_NS) {
                 replace(null);
             } else if (state.snapshot != null && state.ready == 0) {
+                if (state.sourceBridge != null && !EndSourceContinuity.usable(state.sourceBridge, client))
+                    closeSourceBridge(state);
                 try {
                     state.snapshot.warm();
                 } catch (RuntimeException failure) {
@@ -165,8 +168,10 @@ public final class PortalTransitions {
         // Nether, even when the witnessed portal block is an End portal.
         var reason = client.level.dimension().equals(Level.NETHER) || destination.dimension().equals(Level.NETHER)
                 ? LevelLoadingScreen.Reason.NETHER_PORTAL : LevelLoadingScreen.Reason.END_PORTAL;
-        return commitSnapshot(client, destination, commit.landing(), true, true, reason,
+        boolean accepted = commitSnapshot(client, destination, commit.landing(), true, true, reason,
                 () -> PreviewMeshProbe.retainEndArrival(client, destination, commit.entryTile(), commit.landing()));
+        if (accepted) crossing.sourceBridge = EndSourceContinuity.capture(client, commit.entryTile());
+        return accepted;
     }
 
     private static boolean commitSnapshot(Minecraft client, ClientLevel destination, NetherLanding expected,
@@ -210,7 +215,25 @@ public final class PortalTransitions {
     private static void replace(Crossing following) {
         Crossing previous = crossing;
         crossing = following;
-        if (previous != null && previous.snapshot != null) previous.snapshot.close();
+        if (previous != null) {
+            closeSourceBridge(previous);
+            if (previous.snapshot != null) previous.snapshot.close();
+        }
+    }
+
+    private static void closeSourceBridge(Crossing state) {
+        EndSourceContinuity.retire(state.sourceBridge);
+        state.sourceBridge = null;
+    }
+
+    public static void closeEndSourcePresentation() {
+        if (crossing != null) closeSourceBridge(crossing);
+        EndSourceContinuity.rendererClosed();
+    }
+
+    public static void noteDrawableEndSource(Minecraft client, RenderTarget host,
+                                            java.util.List<net.minecraft.core.BlockPos> tiles) {
+        if (crossing == null) EndSourceContinuity.noteDrawable(client, host, tiles);
     }
 
     private static boolean readyToReveal(Crossing state, Minecraft client, CameraRenderState camera,
@@ -337,7 +360,16 @@ public final class PortalTransitions {
         Crossing state = loadingState(client, reason);
         if (state == null) return false;
         if (state.snapshot != null) {
-            if (state.frame == null) return false;
+            if (state.frame == null) {
+                if (!state.endRoute || state.rejectPreview || state.sourceBridge == null) return false;
+                if (!EndSourceContinuity.usable(state.sourceBridge, client)) {
+                    closeSourceBridge(state);
+                    return false;
+                }
+                if (EndSourceContinuity.queue(state.sourceBridge, client, graphics)) return true;
+                closeSourceBridge(state);
+                return false;
+            }
             drawSnapshot(state, graphics, 255, System.nanoTime());
             if (state.instant) instantPreviewFrames++;
             else survivalSnapshotLoadingFrames++;
@@ -354,7 +386,8 @@ public final class PortalTransitions {
                                                    LevelLoadingScreen.Reason reason) {
         Crossing state = loadingState(client, reason);
         if (state == null) return false;
-        if (state.instant) return endLoadingPhase(state) == EndLoadingPhase.COVERED;
+        if (state.instant) return endLoadingPhase(state) == EndLoadingPhase.COVERED
+                || state.endRoute && !state.rejectPreview && EndSourceContinuity.queued(state.sourceBridge, graphics);
         if (state.snapshot != null) {
             if (state.frame == null) return false;
             if (System.nanoTime() - state.committed >= STATUS_GRACE_NS) {
@@ -370,10 +403,13 @@ public final class PortalTransitions {
     }
 
     /** Read-only presentation phase; native timing and readiness are unchanged. */
-    public enum EndLoadingPhase { NO_MATCHING_HOLD, AWAITING_POSE, AWAITING_FRAME, COVERED }
+    public enum EndLoadingPhase { NO_MATCHING_HOLD, AWAITING_POSE, AWAITING_FRAME, SOURCE_CONTINUITY, COVERED }
 
     public static EndLoadingPhase endLoadingPhase(Minecraft client, LevelLoadingScreen.Reason reason) {
-        return endLoadingPhase(loadingState(client, reason));
+        var state = loadingState(client, reason);
+        if (state != null && state.endRoute && !state.rejectPreview && state.frame == null
+                && EndSourceContinuity.queuedThisFrame(state.sourceBridge)) return EndLoadingPhase.SOURCE_CONTINUITY;
+        return endLoadingPhase(state);
     }
 
     private static EndLoadingPhase endLoadingPhase(Crossing state) {
@@ -578,6 +614,8 @@ public final class PortalTransitions {
     public static long nearbyChunkArrivalCount() { return nearbyChunkArrivals; }
     public static long earlySnapshotInputCount() { return earlySnapshotInputs; }
     public static long snapshotFrameCount() { return snapshotFrames; }
+    public static long endSourceBridgeCopyCount() { return EndSourceContinuity.copies(); }
+    public static long endSourceBridgePresentationCount() { return EndSourceContinuity.presentations(); }
     public static long endSnapshotCommitCount() { return endSnapshotCommits; }
     public static long endSnapshotFrameCount() { return endSnapshotFrames; }
     public static long endSnapshotBlendCount() { return endSnapshotBlends; }
@@ -604,6 +642,7 @@ public final class PortalTransitions {
         long ready;
         int[] pixels;
         SnapshotArrival snapshot;
+        EndSourceContinuity.Bridge sourceBridge;
         final ArrivalBlend blend = new ArrivalBlend();
         RenderTarget frame;
         Vec3 lastSnapshotEye;

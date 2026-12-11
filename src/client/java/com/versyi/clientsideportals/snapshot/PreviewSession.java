@@ -1078,6 +1078,7 @@ final class PreviewSession {
             }
             if (complete) {
                 session.establishedLive = true;
+                com.versyi.clientsideportals.transition.PortalTransitions.noteDrawableEndSource(client, host, opening.tiles());
                 session.lastNativeSections = session.selectedNativeSections;
                 session.lastCompleteView = session.view;
             }
@@ -1088,6 +1089,12 @@ final class PreviewSession {
             LoggerFactory.getLogger("client_side_portals").warn("End preview disabled after render error", failure);
             stop();
         }
+    }
+
+    static boolean sameEndSourceOpening(Minecraft client, java.util.List<BlockPos> tiles) {
+        var session = active;
+        return session != null && session.level == client.level && session.endOpening != null
+                && session.endOpening.tiles().equals(tiles) && stillLit(session);
     }
 
     static int remainingEndCoverage() {
