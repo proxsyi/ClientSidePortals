@@ -43,8 +43,15 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
 
     @Override public void runTest(ClientGameTestContext context) {
         if (!Boolean.getBoolean("clientSidePortals.testPipEndRoot")) return;
-        var watch = new Watch();
-        LevelRenderEvents.END_MAIN.register(ignored -> watch.observe(Minecraft.getInstance()));
+        runCrossing(context, false);
+    }
+
+    static void runCrossing(ClientGameTestContext context, boolean ordinary) {
+        var watch = new Watch(ordinary ? 1 : 2);
+        LevelRenderEvents.END_MAIN.register(event -> {
+            watch.observe(Minecraft.getInstance());
+            if (ordinary) DefaultEndNestedCrossingTest.camera(event, CHILD);
+        });
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
             var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
@@ -52,6 +59,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 if (client.options.getSoundSourceVolume(SoundSource.MASTER) != 0f) throw new AssertionError("Not muted");
                 client.options.fovEffectScale().set(0d);
                 client.options.bobView().set(false);
+                if (ordinary) client.options.framerateLimit().set(40);
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
@@ -74,7 +82,8 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             server.runCommand(N + "fill 3 65 -8 16 76 12 minecraft:air");
             server.runCommand(N + "fill 3 64 -8 16 64 12 minecraft:polished_blackstone_bricks");
             frame(server, N, CHILD_EXIT);
-            frame(server, N, GRANDCHILD);
+            if (!ordinary) frame(server, N, GRANDCHILD);
+            else server.runCommand(N + "fill 4 65 7 15 73 7 minecraft:emerald_block");
             server.runCommand(N + "fill 4 65 7 7 73 7 minecraft:emerald_block");
             server.runCommand(N + "fill 11 65 7 15 73 7 minecraft:emerald_block");
             server.runCommand(N + "setblock 7 67 6 minecraft:glowstone");
@@ -83,25 +92,27 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             server.runCommand(END + "fill 98 89 -8 110 89 7 minecraft:stone");
             server.runCommand(END + "fill 102 90 1 104 90 3 minecraft:end_portal");
 
-            // Teach Nether grandchild -> Overworld using the actual reverse transfer.
-            server.runCommand(OW + "tp @a 76.5 85 38 0 0");
-            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
-                    && PortalOpening.at(client.level, GRANDCHILD_EXIT.corner()).filter(GRANDCHILD_EXIT::equals).isPresent(), 240);
-            world.getConnection().waitForChunksRender();
-            context.runOnClient(client -> AutomaticPreviews.enable(true));
-            cooldown(server);
-            server.runCommand(OW + "tp @a 76.5 85 41.5 0 0");
-            var deepFile = NetherSnapshots.fileFor(cache, GRANDCHILD);
-            context.waitFor(client -> client.level.dimension().equals(Level.NETHER) && client.gui.screen() == null
-                    && Files.isRegularFile(deepFile), 300);
             var codec = PalettedContainer.codecRW(BlockState.CODEC,
                     Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
-            try {
-                var view = SnapshotRegion.read(deepFile, GRANDCHILD, codec);
-                if (!GRANDCHILD_EXIT.equals(view.destination())
-                        || !view.blockState(new BlockPos(76, 89, 49)).orElseThrow().is(Blocks.CONCRETE.lime()))
-                    throw new AssertionError("Actual deeper route resolved to the wrong exit or lacks its visible marker");
-            } catch (IOException failure) { throw new UncheckedIOException(failure); }
+            if (!ordinary) {
+                // Teach Nether grandchild -> Overworld using the actual reverse transfer.
+                server.runCommand(OW + "tp @a 76.5 85 38 0 0");
+                context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
+                        && PortalOpening.at(client.level, GRANDCHILD_EXIT.corner()).filter(GRANDCHILD_EXIT::equals).isPresent(), 240);
+                world.getConnection().waitForChunksRender();
+                context.runOnClient(client -> AutomaticPreviews.enable(true));
+                cooldown(server);
+                server.runCommand(OW + "tp @a 76.5 85 41.5 0 0");
+                var deepFile = NetherSnapshots.fileFor(cache, GRANDCHILD);
+                context.waitFor(client -> client.level.dimension().equals(Level.NETHER) && client.gui.screen() == null
+                        && Files.isRegularFile(deepFile), 300);
+                try {
+                    var view = SnapshotRegion.read(deepFile, GRANDCHILD, codec);
+                    if (!GRANDCHILD_EXIT.equals(view.destination())
+                            || !view.blockState(new BlockPos(76, 89, 49)).orElseThrow().is(Blocks.CONCRETE.lime()))
+                        throw new AssertionError("Actual deeper route resolved to the wrong exit or lacks its visible marker");
+                } catch (IOException failure) { throw new UncheckedIOException(failure); }
+            }
 
             // Teach the first child from its exact physical Nether exit.
             server.runCommand(N + "tp @a 9.5 65 -3.5 0 0");
@@ -117,8 +128,9 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             try {
                 var view = SnapshotRegion.read(childFile, CHILD, codec);
                 if (!CHILD_EXIT.equals(view.destination())
-                        || PortalOpening.at("minecraft:the_nether", GRANDCHILD.corner(), view::blockState, true)
-                        .filter(GRANDCHILD::equals).isEmpty())
+                        || (ordinary ? !view.blockState(new BlockPos(9, 68, 7)).orElseThrow().is(Blocks.EMERALD_BLOCK)
+                        : PortalOpening.at("minecraft:the_nether", GRANDCHILD.corner(), view::blockState, true)
+                                .filter(GRANDCHILD::equals).isEmpty()))
                     throw new AssertionError("Actual first-child capture lacks the exact deeper portal");
             } catch (IOException failure) { throw new UncheckedIOException(failure); }
 
@@ -129,11 +141,13 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             var outside = context.computeOnClient(client -> EndPortalPatch.at(client.level, END_TILE).orElseThrow());
             long captures = EndSnapshotCapture.completedCount();
             cooldown(server);
+            if (ordinary) context.runOnClient(client -> DefaultEndNestedCrossingTest.arm());
             server.runCommand(END + "tp @a 103.5 90 2.5 0 8");
             context.waitFor(client -> client.gui.screen() instanceof WinScreen || client.level.dimension().equals(Level.OVERWORLD), 300);
             context.runOnClient(client -> { if (client.gui.screen() instanceof WinScreen credits) credits.onClose(); });
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
                     && EndSnapshotCapture.completedCount() > captures, 350);
+            if (ordinary) DefaultEndNestedCrossingTest.assertStockControl(context);
             var endFile = NetherSnapshots.fileFor(cache.resolve("end-routes"), outside.key());
             try {
                 var result = SnapshotRegion.readEnd(endFile, outside, codec);
@@ -145,16 +159,22 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
                     && Math.abs(client.player.getZ() + 3.25) < .025, 240);
-            context.runOnClient(client -> { watch.armed = true; AutomaticPreviews.enable(true); });
+            context.runOnClient(client -> {
+                if (ordinary && PreviewSession.normalPipMode(client) != com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.GRAPH)
+                    throw new AssertionError("The ordinary test requires the qualified pinned Sodium/OpenGL graph.");
+                watch.armed = true;
+                AutomaticPreviews.enable(true);
+            });
             try {
                 context.waitFor(client -> watch.before.isDone(), 390);
             } catch (AssertionError timeout) {
                 throw new AssertionError(context.computeOnClient(client -> "End-root publication missing: "
                         + PreviewSession.pipBranchProofs() + " ; " + PreviewSession.pipStageSummary()), timeout);
             }
-            if (watch.before.join() < 20 || watch.beforeIdentity.size() < 2)
+            if (watch.before.join() < 20 || watch.beforeIdentity.size() < watch.minimumNodes)
                 throw new AssertionError("Deep green was missing in source End aperture: " + watch.before.join());
             cooldown(server);
+            if (ordinary) context.runOnClient(client -> DefaultEndNestedCrossingTest.arm());
             server.runCommand(END + "tp @a 103.5 90 1.26 0 8");
             context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && watch.held.isDone(), 360);
             context.waitFor(client -> watch.live.isDone(), 150);
@@ -163,6 +183,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 throw new AssertionError("Identity or deeper pixels changed: " + watch.before.join() + "/"
                         + watch.held.join() + "/" + watch.live.join() + " sizes="
                         + watch.beforeIdentity.size() + "/" + watch.heldIdentity.size() + "/" + watch.liveIdentity.size());
+            if (ordinary) DefaultEndNestedCrossingTest.assertTrace(context);
             server.runCommand(OW + "tp @a 65.5 85 1.3 180 0");
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 100);
             long away = context.computeOnClient(client -> PreviewSession.pipLiveFrames());
@@ -182,7 +203,10 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                     "Stock End nested hold/live deep-green pixels {}/{}/{}; {} identical scene/mesh/target sets, no offscreen paint, exact mismatch retired",
                     watch.before.join(), watch.held.join(), watch.live.join(), watch.beforeIdentity.size());
         } finally {
-            context.runOnClient(client -> watch.armed = false);
+            context.runOnClient(client -> {
+                watch.armed = false;
+                if (ordinary) DefaultEndNestedCrossingTest.disarm();
+            });
         }
     }
 
@@ -251,6 +275,8 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
     private record QualityFrame(List<PreviewSession.PipIdentity> resources, CompletableFuture<Integer> pixels) {}
 
     private static final class Watch {
+        final int minimumNodes;
+        Watch(int minimumNodes) { this.minimumNodes = minimumNodes; }
         boolean armed, sawBefore, sawHeld, sawLive, qualityEnabled;
         long lastQualityFrame;
         final java.util.ArrayList<QualityFrame> quality = new java.util.ArrayList<>();
@@ -268,7 +294,7 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             }
             if (!sawBefore && client.level.dimension().equals(Level.END) && PreviewSession.activeTarget() != null) {
                 var proof = PreviewSession.pipCrossingWitness();
-                if (proof.size() >= 2) {
+                if (proof.size() >= minimumNodes) {
                     sawBefore = true;
                     beforeIdentity = proof;
                     capture(PreviewSession.activeTarget().target(), before);
@@ -286,13 +312,13 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             }
         }
 
-        static void capture(com.mojang.blaze3d.pipeline.RenderTarget target, CompletableFuture<Integer> result) {
+        void capture(com.mojang.blaze3d.pipeline.RenderTarget target, CompletableFuture<Integer> result) {
             Screenshot.takeScreenshot(target, image -> {
                 try (image) {
                     int total = 0;
                     for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
                         int color = image.getPixel(x, y), r = color >>> 16 & 255, g = color >>> 8 & 255, b = color & 255;
-                        if (g > 80 && g > r + 35 && r > b + 25) total++;
+                        if (g > 80 && (minimumNodes == 1 ? g > r + 30 && g > b + 14 : g > r + 35 && r > b + 25)) total++;
                     }
                     result.complete(total);
                 } catch (RuntimeException failure) { result.completeExceptionally(failure); }

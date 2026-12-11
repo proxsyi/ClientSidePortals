@@ -216,6 +216,7 @@ def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixt
 def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFixture').isPresent()
 if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
     throw new GradleException('Select the nested handoff fixture before choosing its End route.')
+def defaultEndNestedFixtureOnly = providers.gradleProperty('portalDefaultEndNestedFixtureOnly').isPresent()
 def pipEndCrossingFixtureOnly = providers.gradleProperty('portalPipEndCrossingFixtureOnly').isPresent()
 def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPresent()
 if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
@@ -234,6 +235,14 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipBranchFixtureOnly', pipBranchFixtureOnly)
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
     inputs.property('portalPipEndCrossingFixtureOnly', pipEndCrossingFixtureOnly)
+    inputs.property('portalDefaultEndNestedFixtureOnly', defaultEndNestedFixtureOnly)
+    if (defaultEndNestedFixtureOnly && (pipSharpenFixture || pipEndCrossingFixtureOnly || pipLoopFixtureOnly
+            || pipMixedFixtureOnly || pipBranchFixtureOnly || pipVerticalFixtureOnly || nestedHandoffFixtureOnly
+            || maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly || arrivalReplayIsolation
+            || nativeFallbackFixtureOnly || weatherFixtureOnly || endFixtureOnly || nestedFixtureOnly
+            || customDimensionFixtureOnly || netherPropsFixtureOnly || contentFixturesOnly || irisRoute
+            || providers.gradleProperty('portalVanillaPort').isPresent()))
+        throw new GradleException('Run the ordinary End nested crossing fixture independently.')
     if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly].count { it } > 1)
         throw new GradleException('Choose one PIP fixture.')
     if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
@@ -284,10 +293,11 @@ tasks.named('processGametestResources', ProcessResources) {
                     ? "    \"fabric-client-gametest\": [${entrypoints}]" : line }
         }
     }
-    if (arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
+    if (defaultEndNestedFixtureOnly || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
             || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
-        def route = pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
+        def route = defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
+                : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
                 : pipMixedFixtureOnly ? 'PipMixedTest'
