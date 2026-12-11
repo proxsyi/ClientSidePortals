@@ -217,6 +217,7 @@ def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixt
 def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFixture').isPresent()
 if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
     throw new GradleException('Select the nested handoff fixture before choosing its End route.')
+def animatedLabelWitnessOnly = providers.gradleProperty('portalAnimatedLabelWitnessOnly').isPresent()
 def defaultEndNestedFixtureOnly = providers.gradleProperty('portalDefaultEndNestedFixtureOnly').isPresent()
 def pipEndCrossingFixtureOnly = providers.gradleProperty('portalPipEndCrossingFixtureOnly').isPresent()
 def pipSharpenFixture = providers.gradleProperty('portalPipSharpenFixture').isPresent()
@@ -237,6 +238,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
     inputs.property('portalPipEndCrossingFixtureOnly', pipEndCrossingFixtureOnly)
     inputs.property('portalDefaultEndNestedFixtureOnly', defaultEndNestedFixtureOnly)
+    inputs.property('portalAnimatedLabelWitnessOnly', animatedLabelWitnessOnly)
     if (defaultEndNestedFixtureOnly && (pipSharpenFixture || pipEndCrossingFixtureOnly || pipLoopFixtureOnly
             || pipMixedFixtureOnly || pipBranchFixtureOnly || pipVerticalFixtureOnly || nestedHandoffFixtureOnly
             || maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly || arrivalReplayIsolation
@@ -294,10 +296,11 @@ tasks.named('processGametestResources', ProcessResources) {
                     ? "    \"fabric-client-gametest\": [${entrypoints}]" : line }
         }
     }
-    if (defaultEndNestedFixtureOnly || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
+    if (animatedLabelWitnessOnly || defaultEndNestedFixtureOnly || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
             || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
-        def route = defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
+        def route = animatedLabelWitnessOnly ? 'AnimatedLabelWitnessTest'
+                : defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
                 : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
