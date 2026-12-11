@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.pip.PortalGraphFeature;
 import com.versyi.clientsideportals.dimension.DimensionVisualRegistry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -390,10 +391,41 @@ public final class SnapshotCheck {
         require(!window.acceptInitialPosition(connection, replacement, 139), "cleared join ignores later packets");
     }
 
+    private static void checkDefaultEndBranchOwnership() {
+        String end = "minecraft:the_end", world = "minecraft:overworld";
+        var graph = PortalGraphFeature.select(
+                true, true, "0.9.4+mc26.3", false, "OpenGL");
+        var legacy = PortalGraphFeature.select(
+                true, true, "0.9.4+mc26.3", true, "OpenGL");
+        var off = PortalGraphFeature.select(
+                false, true, "0.9.4+mc26.3", false, "OpenGL");
+        var remote = PortalGraphFeature.select(
+                true, false, "0.9.4+mc26.3", false, "OpenGL");
+        var unsupported = PortalGraphFeature.select(
+                true, true, "0.9.3+mc26.3", false, "OpenGL");
+        boolean eligible = PortalGraphFeature.defaultEndHandoff(graph, true, end, world);
+        require(eligible && PortalGraphFeature.ownBranchResources(-1, eligible, false),
+                "eligible ordinary End root owns branch scenes and matching targets without fixture flags");
+        require(!PortalGraphFeature.ownBranchResources(0, eligible, false),
+                "non-branch resources never inherit this gate");
+        for (var mode : java.util.List.of(legacy, off, remote, unsupported))
+            require(!PortalGraphFeature.ownBranchResources(-1,
+                    PortalGraphFeature.defaultEndHandoff(mode, true, end, world), false),
+                    "legacy, disabled, remote and unsupported roots do not acquire normal branch owners");
+        require(!PortalGraphFeature.defaultEndHandoff(graph, true, end, null)
+                        && !PortalGraphFeature.defaultEndHandoff(graph, true, world, end)
+                        && !PortalGraphFeature.defaultEndHandoff(graph, false, end, world)
+                        && !PortalGraphFeature.defaultEndHandoff(graph, true, end, "fixture:matching"),
+                "unknown, reversed, nonhorizontal and custom routes gain no default End lease");
+        require(PortalGraphFeature.ownBranchResources(-1, false, true),
+                "existing isolated handoff fixture can still exercise the same resource fences");
+    }
+
     public static void main(String[] args) throws Exception {
         RememberedEndOpeningsCheck.run();
         checkJoinPreviewWindow();
         EndApertureCameraCheck.run();
+        checkDefaultEndBranchOwnership();
         checkPipClip();
         PipProjectiveCheck.verify();
         com.versyi.clientsideportals.pip.PortalCrossingResourcesCheck.verify();

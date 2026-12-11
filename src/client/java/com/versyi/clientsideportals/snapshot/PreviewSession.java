@@ -87,16 +87,20 @@ final class PreviewSession {
                 RenderSystem.getDevice().getDeviceInfo().backendName());
     }
 
+    private static boolean normalPipRoot(Active root) {
+        return !PIP_VERTICAL_FIXTURE && root.snapshotForDisplay != null && nestedHandoff == null && !root.nested;
+    }
+
     private static boolean normalPipRoute(Minecraft client, Active root) {
-        return !PIP_VERTICAL_FIXTURE && root.snapshotForDisplay != null && nestedHandoff == null && !root.nested
-                && normalPipMode(client) == PortalGraphFeature.Mode.GRAPH
+        return normalPipRoot(root) && normalPipMode(client) == PortalGraphFeature.Mode.GRAPH
                 && PortalGraphFeature.stockRoute(root.level.dimension().identifier().toString(),
                         root.snapshotForDisplay.destinationDimension(), root.endOpening != null);
     }
 
     private static boolean normalEndGraphHandoff(Minecraft client, Active root) {
-        return root.endOpening != null && root.level.dimension().equals(net.minecraft.world.level.Level.END)
-                && normalPipRoute(client, root);
+        return root.endOpening != null && normalPipRoot(root)
+                && PortalGraphFeature.defaultEndHandoff(normalPipMode(client), true,
+                        root.level.dimension().identifier().toString(), root.snapshotForDisplay.destinationDimension());
     }
 
     private static final int PIP_DISCOVERY_WORK = 16;
@@ -1010,9 +1014,10 @@ final class PreviewSession {
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             if (!complete) session.terrainCache.invalidate();
             PipRenderFrame endGraph = null;
+            boolean qualifiedEnd = normalEndGraphHandoff(client, session);
             if (PortalSettings.nestedPortalPreviews() && (PIP_END_ROOT_FIXTURE || normalPipRoute(client, session))
                     && complete && session.snapshotForDisplay != null) {
-                if (session.pip == null) session.pip = new PipChain();
+                if (session.pip == null) session.pip = new PipChain(qualifiedEnd);
                 endGraph = session.pip.prepareEnd(client, session, target, plane, destinationEye, source,
                         quads, eye, aperture, facing, host.width, host.height, System.nanoTime());
             }
@@ -1027,7 +1032,6 @@ final class PreviewSession {
             long submit = PreviewTiming.start();
             encoder.submit();
             PreviewTiming.submit(submit);
-            boolean qualifiedEnd = normalEndGraphHandoff(client, session);
             if (qualifiedEnd || PIP_END_ROOT_FIXTURE) {
                 var publication = endGraph instanceof PipBranchFrame frame
                         && session.lastPipPaint.equals(frame.signature())
@@ -1699,6 +1703,9 @@ final class PreviewSession {
 
     /** The fixture uses the standard snapshot reader, but materializes one sightline per parent. */
     private static final class PipChain {
+        private final boolean defaultEndRoot;
+        PipChain(boolean defaultEndRoot) { this.defaultEndRoot = defaultEndRoot; }
+
         final ArrayList<PipEdge> edges = new ArrayList<>();
         final java.util.Map<Object, CachedPortalRoute.PreparedNested> index = new java.util.LinkedHashMap<>(16, .75f, true);
         PortalCacheScope indexedScope;
@@ -2039,7 +2046,8 @@ final class PreviewSession {
                     queueNearby(scene, client, prepared.region(), prepared.light());
                     edge.scene = scene;
                     edge.prepared = prepared;
-                    if ((PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE) && depth < 0) {
+                    if (PortalGraphFeature.ownBranchResources(depth, defaultEndRoot,
+                            PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE)) {
                         scene.pipManaged = true;
                         edge.sceneOwner = new PortalCrossingResources.Resource<>(scene, RenderSystem::queueFencedTask, scene::close);
                     }
@@ -3068,7 +3076,7 @@ final class PreviewSession {
                     && !nested && viewer != null && nestedHandoff == null
                     && snapshotForDisplay != null && !mask.isEmpty();
             if (netherFixture) {
-                if (pip == null) pip = new PipChain();
+                if (pip == null) pip = new PipChain(false);
                 pipFrame = pip.prepare(client, this, clip, plane, eye, sourceClip, mask, textCamera, now);
             }
             if (PIP_NETHER_HANDOFF_FIXTURE && !nested && viewer != null) pendingNetherPip = pipFrame;

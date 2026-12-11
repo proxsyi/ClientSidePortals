@@ -18,4 +18,17 @@ public final class PortalGraphFeature {
         return "minecraft:overworld".equals(source) && other.equals(destination)
                 || other.equals(source) && "minecraft:overworld".equals(destination);
     }
+
+    /** Only a known stock return through a horizontal End opening may acquire default handoff leases. */
+    public static boolean defaultEndHandoff(Mode mode, boolean horizontalEnd, String source, String destination) {
+        return mode == Mode.GRAPH && horizontalEnd
+                && "minecraft:the_end".equals(source) && "minecraft:overworld".equals(destination);
+    }
+
+    public static boolean ownBranchResources(int depth, boolean defaultEndRoot, boolean handoffFixture) {
+        // Negative depth identifies branch-graph nodes; each retained descendant
+        // needs its own fences, but unrelated roots never inherit this permission.
+        return depth < 0 && (defaultEndRoot || handoffFixture);
+    }
+
 }
