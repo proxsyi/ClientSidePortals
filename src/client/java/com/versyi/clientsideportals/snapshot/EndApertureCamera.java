@@ -6,7 +6,7 @@ import org.joml.Matrix4f;
 import java.util.Optional;
 
 /**
- * Pure, unwired eye-through-aperture math. A horizontal source window is
+ * Pure eye-through-aperture math. A horizontal source window is
  * mapped into the recorded landing camera's right/up/forward frame; head
  * rotation belongs to the host view, not to the destination camera.
  */

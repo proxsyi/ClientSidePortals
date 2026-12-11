@@ -10,10 +10,18 @@ import org.joml.Vector3fc;
 
 import java.util.List;
 
-/** Fixed landing camera and world-anchored texture layout for a horizontal opening. */
+/** Recorded landing anchor and world-anchored texture layout for a horizontal opening. */
 record EndViewTransform(Vec3 landingEye, Vec3 sourceCenter, Aperture aperture) {
     EndViewTransform(EndPortalPatch opening, SnapshotRegion.EndArrival arrival) {
         this(arrival.position().add(0, 1.62, 0), center(opening), Aperture.of(opening));
+    }
+
+    java.util.Optional<EndApertureCamera.Frame> preview(Vec3 sourceEye, SnapshotRegion.EndArrival arrival,
+                                                       float fov, float depthFar) {
+        // Preview is a window into the previously recorded landing. The
+        // separate native transfer contract still uses packet-relative facing.
+        return EndApertureCamera.solve(aperture, landingEye, new TextCameraAngles(arrival.yaw(), arrival.pitch()),
+                sourceEye, fov, depthFar);
     }
 
     Matrix4f view(TextCameraAngles facing, float fov, float depthFar) {

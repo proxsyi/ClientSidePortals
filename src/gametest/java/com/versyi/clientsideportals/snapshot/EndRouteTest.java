@@ -167,13 +167,14 @@ public final class EndRouteTest implements FabricClientGameTest {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
-            server.runCommand("tp @a 4.5 89 4.5 0 90");
+            var entranceHeight = centeredPlayerHeight(context, entrance);
+            server.runCommand("tp @a 4.5 " + entranceHeight + " 4.5 0 90");
             server.runOnServer(instance -> {
                 var player = instance.getPlayerList().getPlayers().getFirst();
                 player.getAbilities().flying = true;
                 player.onUpdateAbilities();
             });
-            context.waitFor(client -> client.player != null && client.player.getY() > 88.5
+            context.waitFor(client -> client.player != null && Math.abs(client.player.getY() - entranceHeight) < .03
                     && client.player.getXRot() == 90 && client.player.getAbilities().flying, 160);
             context.waitTicks(6);
             int[] vanilla = sampleCenter(context);
@@ -199,10 +200,7 @@ public final class EndRouteTest implements FabricClientGameTest {
             }
 
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
-            requireCenterMarker(context, server, "", 4.5, 80.76, 4.5, 82, 15, 0, 0);
-            requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, 0, 2);
-            requireCenterMarker(context, server, "", 5.34, 80.76, 4.5, 82, 15, -55, 2);
-            PortalShowcaseCapture.still(context, "end-entrance-fixed-offcenter-landmark");
+            verifyAnchoredCamera(context, server, "", entrance, endRoute, "end-entrance");
             var predictedEnd = endRoute.facing(180, 15, false);
             crossWithOptionalHold(context, () -> server.runCommand("tp @a 4.5 80 4.5 180 15"),
                     Level.END, 0, heldArrival, false);
@@ -226,9 +224,10 @@ public final class EndRouteTest implements FabricClientGameTest {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
             });
-            server.runCommand("execute in minecraft:the_end run tp @a 102.5 98 1.5 0 90");
+            var returnHeight = centeredPlayerHeight(context, exit);
+            server.runCommand("execute in minecraft:the_end run tp @a 102.5 " + returnHeight + " 1.5 0 90");
             context.waitFor(client -> client.level.dimension().equals(Level.END)
-                    && client.player.getY() > 97.5 && client.player.getXRot() == 90
+                    && Math.abs(client.player.getY() - returnHeight) < .03 && client.player.getXRot() == 90
                     && client.level.getBlockState(new BlockPos(102, 90, 1)).is(Blocks.END_PORTAL), 240);
             context.waitTicks(8);
             int[] returnVanilla = sampleCenter(context);
@@ -281,10 +280,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                 throw new AssertionError("Viewing an End portal altered its observed landing");
             PortalShowcaseCapture.still(context, "end-return-oblique-complete");
             server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
-            // The eight tiles have a central bedrock hole. An actual tile near its center
-            // still shows the center landmark at the observed absolute spawn facing.
-            requireCenterMarker(context, server, "execute in minecraft:the_end run ",
-                    103.5, 90.76, 1.50, 92, 50, 0, 1);
+            verifyAnchoredCamera(context, server, END_EXECUTE, exit, returnRoute, "end-return");
             var predictedReturn = returnRoute.facing(115, 42, false);
             crossWithOptionalHold(context, () -> server.runCommand(END_EXECUTE + "tp @a 102.5 90 1.5 115 42"),
                     Level.OVERWORLD, 1, heldArrival, true);
@@ -439,29 +435,115 @@ public final class EndRouteTest implements FabricClientGameTest {
         }
     }
 
-    private static void requireCenterMarker(ClientGameTestContext context,
+    private static double centeredPlayerHeight(ClientGameTestContext context, EndPortalPatch opening) {
+        var aperture = EndViewTransform.Aperture.of(opening);
+        return context.computeOnClient(client -> aperture.planeY() + EndApertureCamera.referenceHeight(
+                aperture, client.options.fov().get()) - client.player.getEyeHeight());
+    }
+
+    private static void verifyAnchoredCamera(ClientGameTestContext context,
             net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, String prefix,
-            double x, double plane, double z, double y, float pitch, float bearing, int channel) {
-        if (Math.abs(x - Math.floor(x) - 0.5) > 0.2 || Math.abs(z - Math.floor(z) - 0.5) > 0.2)
-            throw new AssertionError("Visual probe must be safely inside one physical tile");
-        if (!context.computeOnClient(c -> c.level.getBlockState(BlockPos.containing(x, plane, z)).is(Blocks.END_PORTAL)))
-            throw new AssertionError("Visual probe projected onto a missing portal tile or blocking material");
-        double angle = Math.toRadians(bearing);
-        double r = (y + 1.62 - plane) / Math.tan(Math.toRadians(pitch));
-        double playerX = x + Math.sin(angle) * r, playerZ = z + Math.cos(angle) * r;
-        float yaw = 180 - bearing;
-        long frames = context.computeOnClient(client -> PreviewSession.endFrameCount());
-        server.runCommand(prefix + "tp @a " + playerX + " " + y + " " + playerZ + " " + yaw + " " + pitch);
-        context.waitFor(client -> Math.abs(client.player.getX() - playerX) < 0.01
-                && Math.abs(client.player.getZ() - playerZ) < 0.01
-                && Math.abs(client.player.getXRot() - pitch) < 0.01, 120);
-        context.waitFor(client -> PreviewSession.endFrameCount() > frames + 3
-                && PreviewSession.remainingEndCoverage() == 0, 460);
-        context.waitTicks(5);
-        PortalShowcaseCapture.still(context, "aim-check-" + channel + "-" + (int) bearing);
-        PortalShowcaseCapture.still(context, "aim-check-target-" + channel + "-" + (int) bearing,
-                client -> PreviewSession.activeTarget().target());
-        assertMarker(sampleCenter(context), channel, "fixed physical aperture texel at " + x + "," + z + " bearing " + bearing);
+            EndPortalPatch opening, SnapshotRegion.EndArrival arrival, String label) {
+        var aperture = EndViewTransform.Aperture.of(opening);
+        double x = aperture.minX() + aperture.columns() * .5;
+        double z = aperture.minZ() + aperture.rows() * .5;
+        double y = centeredPlayerHeight(context, opening);
+        long captured = EndSnapshotCapture.completedCount();
+        server.runOnServer(instance -> {
+            var player = instance.getPlayerList().getPlayers().getFirst();
+            player.getAbilities().flying = true;
+            player.onUpdateAbilities();
+        });
+        long frames = PreviewSession.endFrameCount();
+        server.runCommand(prefix + "tp @a " + x + " " + y + " " + z + " 0 90");
+        context.waitFor(client -> client.player.position().distanceToSqr(x, y, z) < 1e-4
+                && client.player.getXRot() == 90 && client.player.getAbilities().flying, 160);
+        awaitEndPreview(context, opening, frames);
+        var centeredEye = context.computeOnClient(client -> client.gameRenderer.mainCamera().position());
+        var frame = context.computeOnClient(client -> new EndViewTransform(opening, arrival).preview(
+                centeredEye, arrival, client.options.fov().get(), 128).orElseThrow());
+        if (frame.eye().distanceToSqr(arrival.position().add(0, 1.62, 0)) > 1e-3
+                || !frame.facing().equals(new TextCameraAngles(arrival.yaw(), arrival.pitch())))
+            throw new AssertionError(label + ": fixture did not reach the recorded native centered camera");
+        int[] steady = sampleEndTarget(context);
+        int[] repeat = sampleEndTarget(context);
+        PortalShowcaseCapture.still(context, label + "-anchored-centered");
+        PortalShowcaseCapture.still(context, label + "-anchored-centered-target", c -> PreviewSession.activeTarget().target());
+
+        frames = PreviewSession.endFrameCount();
+        server.runCommand(prefix + "tp @a " + x + " " + y + " " + z + " 0 75");
+        context.waitFor(client -> client.player.position().distanceToSqr(x, y, z) < 1e-4
+                && client.player.getXRot() == 75 && client.gameRenderer.mainCamera().position()
+                        .distanceToSqr(centeredEye) < 1e-4, 160);
+        awaitEndPreview(context, opening, frames);
+        int[] tilted = sampleEndTarget(context);
+        int noise = changedPixels(steady, repeat);
+        int tilt = changedPixels(steady, tilted);
+        if (tilt > Math.max(5, noise * 2 + 3))
+            throw new AssertionError(label + ": pitch-only move changed destination pixels " + tilt + " (idle " + noise + ")");
+        PortalShowcaseCapture.still(context, label + "-anchored-head-tilt");
+        PortalShowcaseCapture.still(context, label + "-anchored-head-tilt-target", c -> PreviewSession.activeTarget().target());
+
+        var input = context.getInput();
+        frames = PreviewSession.endFrameCount();
+        input.holdKey(options -> options.keyLeft);
+        try {
+            context.waitFor(client -> Math.abs(client.player.getX() - x) >= .32, 28);
+        } finally {
+            input.releaseKey(options -> options.keyLeft);
+        }
+        context.waitFor(client -> Math.abs(client.player.getX() - x) >= .32
+                && Math.abs(client.player.getY() - y) < .03 && client.player.getXRot() == 75
+                && client.player.getDeltaMovement().horizontalDistanceSqr() < .0025, 85);
+        awaitEndPreview(context, opening, frames);
+        int motion = changedPixels(tilted, sampleEndTarget(context));
+        if (motion < Math.max(8, Math.max(noise, tilt) + 5))
+            throw new AssertionError(label + ": real lateral input left a frozen target (" + motion + " changed pixels)");
+        if (EndSnapshotCapture.completedCount() != captured)
+            throw new AssertionError(label + ": camera movement rewrote the observed route");
+        LoggerFactory.getLogger("client_side_portals_test").info(
+                "{} rendered exact known aperture: idle drift {}, pitch-only {}, physical strafe {} target pixels",
+                label, noise, tilt, motion);
+        PortalShowcaseCapture.still(context, label + "-anchored-physical-strafe");
+        PortalShowcaseCapture.still(context, label + "-anchored-physical-strafe-target", c -> PreviewSession.activeTarget().target());
+    }
+
+    private static void awaitEndPreview(ClientGameTestContext context, EndPortalPatch opening, long before) {
+        context.waitFor(client -> PreviewSession.isActiveFor(client.level, opening)
+                && PreviewSession.remainingEndCoverage() == 0 && PreviewSession.endFrameCount() > before + 3, 460);
+    }
+
+    private static int[] sampleEndTarget(ClientGameTestContext context) {
+        var result = new CompletableFuture<int[]>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(PreviewSession.activeTarget().target(), image -> {
+            try (image) {
+                int[] pixels = new int[21 * 21];
+                for (int y = 0; y < 21; y++) for (int x = 0; x < 21; x++) {
+                    int px = Math.clamp(Math.round(image.getWidth() * (.16f + x * .034f)), 0, image.getWidth() - 1);
+                    int py = Math.clamp(Math.round(image.getHeight() * (.16f + y * .034f)), 0, image.getHeight() - 1);
+                    pixels[y * 21 + x] = image.getPixel(px, py);
+                }
+                result.complete(pixels);
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
+    }
+
+    private static int changedPixels(int[] before, int[] after) {
+        int result = 0;
+        for (int i = 0; i < before.length; i++) {
+            int a = before[i], b = after[i];
+            for (int shift : new int[]{0, 8, 16}) {
+                if (Math.abs((a >>> shift & 255) - (b >>> shift & 255)) > 18) {
+                    result++;
+                    break;
+                }
+            }
+        }
+        return result;
     }
 
     private static void compareLiveLanding(ClientGameTestContext context, net.minecraft.resources.ResourceKey<Level> dim,
@@ -482,7 +564,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     + " at " + known.position() + ", got " + live + " at " + livePos);
         assertMarker(sampleCenter(context), channel, "first playable vanilla landing in " + dim.identifier());
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Fixed End target and first playable {} matched at yaw {}, pitch {}, position {}, marker channel {}",
+                "Observed route and first playable {} matched at yaw {}, pitch {}, position {}, marker channel {}",
                 dim.identifier(), live.yaw(), live.pitch(), livePos, channel);
     }
 

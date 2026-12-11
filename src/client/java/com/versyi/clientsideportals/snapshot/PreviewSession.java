@@ -975,20 +975,18 @@ final class PreviewSession {
         Vec3 center = map.sourceCenter();
         if (eye.y <= center.y + 0.025 || eye.distanceToSqr(center) > MAX_DISTANCE * MAX_DISTANCE
                 || camera.cullFrustum != null && !camera.cullFrustum.isVisible(session.endBounds)) return;
-        Vec3 destinationEye = map.landingEye().subtract(sectionOrigin(session.anchor));
         var source = HostProjection.withView(camera.projectionMatrix, camera.viewRotationMatrix);
         var client = Minecraft.getInstance();
-        var player = client.player;
-        if (player == null) return;
+        if (client.player == null) return;
+        var preview = map.preview(eye, session.endArrival, client.options.fov().get(), camera.depthFar).orElse(null);
+        if (preview == null) return;
+        // The authoritative crossing uses the host lens and packet-confirmed camera,
+        // never this off-axis preview transform.
         if (session.lastProjection == null) session.lastProjection = new Matrix4f();
         session.lastProjection.set(camera.projectionMatrix);
-        var arrival = session.endArrival;
-        // Legacy local caches predate packet rotation flags. Stock End entrances
-        // preserve source pitch, but a remote legacy route might have custom rules.
-        boolean localLegacyEntrance = client.hasSingleplayerServer()
-                && arrival.region().destinationDimension().equals("minecraft:the_end");
-        var facing = arrival.facing(player.getYRot(), player.getXRot(), localLegacyEntrance);
-        var cameraView = map.view(facing, client.options.fov().get(), camera.depthFar);
+        Vec3 destinationEye = preview.eye().subtract(sectionOrigin(session.anchor));
+        var facing = preview.facing();
+        var cameraView = preview.projectionRotation();
         var target = new Matrix4f(cameraView)
                 .translate((float) -destinationEye.x, (float) -destinationEye.y, (float) -destinationEye.z);
         var quads = opening.tiles().stream().map(tile -> aperture.quad(tile, eye)).toList();
@@ -1033,7 +1031,7 @@ final class PreviewSession {
             if (qualifiedEnd || PIP_END_ROOT_FIXTURE) {
                 var publication = endGraph instanceof PipBranchFrame frame
                         && session.lastPipPaint.equals(frame.signature())
-                        ? frame.presented(client, session, session.endOpening, map.landingEye(), qualifiedEnd) : null;
+                        ? frame.presented(client, session, session.endOpening, preview.eye(), qualifiedEnd) : null;
                 // For the ordinary route a newer successful source draw with no child
                 // must not leave an older, no-longer-presented subtree available to retain.
                 if (qualifiedEnd || publication != null) session.pipPresented = publication;

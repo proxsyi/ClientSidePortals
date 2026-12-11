@@ -223,9 +223,11 @@ final class NestedPortalView {
             if (worldEye.y <= center.y + 0.025) return null;
             var map = new EndViewTransform(opening, child.arrival());
             aperture = map.aperture();
-            destinationEye = map.landingEye().subtract(childOrigin);
-            textCamera = child.arrival().facing(parentTextCamera.yaw(), parentTextCamera.pitch(), false);
-            target = map.view(textCamera, fov, depthFar);
+            var preview = map.preview(worldEye, child.arrival(), fov, depthFar).orElse(null);
+            if (preview == null) return null;
+            destinationEye = preview.eye().subtract(childOrigin);
+            textCamera = preview.facing();
+            target = preview.projectionRotation();
             exit = new Vector4f(0, 0, 0, 1);
             quads = new ArrayList<>(opening.tiles().size());
             uv = new ArrayList<>(opening.tiles().size());
