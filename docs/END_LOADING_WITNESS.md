@@ -28,3 +28,14 @@ extracted during that route. It does not prove the foreground replacement
 was exercised. Capture consecutive in-game frames if verifying that the
 initial native backdrop itself is absent; a clean covered frame does not
 rule out an earlier `AWAITING_POSE` or `AWAITING_FRAME`.
+
+The pinned 26.3 calls GUI extraction before render in the same cycle.
+`PortalTransitions` first obtains a snapshot texture from the world
+renderer’s later `END_MAIN` callback; it does not produce that texture in
+the GUI extraction callback. Compare the first `AWAITING_FRAME` cycle,
+first submission and first covered extraction. Waiting during cycle N
+followed by submission after that extraction in cycle N isolates the
+producer/consumer timing gap. It differs from no hold at all or a
+rejected pose. A covered later cycle does not disprove the timing gap.
+The witness is diagnostic only; publishing stale, unconfirmed, or
+aperture-projected textures as a full-screen landing is not a fix.
