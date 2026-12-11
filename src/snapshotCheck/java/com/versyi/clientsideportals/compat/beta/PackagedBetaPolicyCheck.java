@@ -1,12 +1,14 @@
 package com.versyi.clientsideportals.compat.beta;
 
+import java.nio.file.Files;
+
 import static com.versyi.clientsideportals.compat.beta.PackagedBetaPolicy.*;
 
 public final class PackagedBetaPolicyCheck {
     private static final String ON = "true", MC = "26.3", LOADER = "0.20.1", FABRIC = "0.169.0+26.3", SODIUM = "0.9.4+mc26.3";
     private static final String NETHER = "minecraft:the_nether", OW = "minecraft:overworld";
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         var host = new PackagedHost(true, false, false, MC, LOADER, FABRIC, SODIUM);
         var world = new LiveHost(true, "OpenGL", true, true);
         var terrain = new Terrain(true, true, true, true, false);
@@ -46,7 +48,52 @@ public final class PackagedBetaPolicyCheck {
         var drySetting = new Arrival(NETHER,OW,true,true,true,true,false);
         check(arrival(ON,host,world,drySetting) && !nativePrecipitation(ON,host,world,drySetting), "weather disabled independently");
         check(!nativePrecipitation(null,host,world,route), "default off with otherwise perfect environment");
-        System.out.println("Packaged local beta policy checks passed (pure, unwired).");
+        checkStartupConfig(host);
+        System.out.println("Packaged local beta policy and immutable startup config checks passed (no game launched).");
+    }
+
+    private static void checkStartupConfig(PackagedHost host) throws Exception {
+        var root = Files.createTempDirectory("csp-packaged-beta-");
+        var config = root.resolve("config");
+        var outside = root.resolve(PackagedBetaConfig.FILE);
+        var file = config.resolve(PackagedBetaConfig.FILE);
+        String on = CONFIG_KEY + "=true";
+        try {
+            Files.writeString(outside, on);
+            var missing = PackagedBetaConfig.capture(root, host);
+            check(!missing.passiveObserverEligible() && !Files.exists(config), "wrong dir or missing config stays off without creating directory");
+            check(!PackagedBetaConfig.capture(null, host).passiveObserverEligible(), "missing config directory");
+            Files.createDirectory(config);
+            Files.createDirectory(file);
+            check(!PackagedBetaConfig.capture(root, host).passiveObserverEligible(), "directory is not consent");
+            Files.delete(file);
+            Files.createSymbolicLink(file, outside);
+            check(!PackagedBetaConfig.capture(root, host).passiveObserverEligible(), "outside symlink is not consent");
+            Files.delete(file);
+            for (String bad : new String[]{"", on + " ", " " + on, on + "\n\n", on + "\nother=true", on + "\n" + on,
+                    on + "\0", "packagedLocalPortalBeta=True", "packagedLocalPortalBeta=false", "x".repeat(4096)}) {
+                Files.writeString(file, bad);
+                check(!PackagedBetaConfig.capture(root, host).passiveObserverEligible(), "malformed persisted setting");
+            }
+            Files.write(file, new byte[]{(byte) 0xff, (byte) 0xfe});
+            check(!PackagedBetaConfig.capture(root, host).passiveObserverEligible(), "malformed encoding");
+            for (String ending : new String[]{"", "\n", "\r\n"}) {
+                Files.writeString(file, on + ending);
+                var startup = PackagedBetaConfig.capture(root, host);
+                check(startup.passiveObserverEligible(), "exact opted-in file");
+                check(!missing.passiveObserverEligible(), "startup OFF snapshot does not hot-enable");
+                check(!PackagedBetaConfig.capture(root, new PackagedHost(true,false,true,MC,LOADER,FABRIC,SODIUM))
+                        .passiveObserverEligible(), "Iris cannot arm");
+                Files.delete(file);
+                check(startup.passiveObserverEligible(), "startup ON snapshot does not hot-disable");
+                check(!PackagedBetaConfig.capture(root, host).passiveObserverEligible(), "simulated restart reads current config");
+            }
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(outside);
+            Files.delete(config);
+            Files.delete(root);
+        }
     }
 
     private static void check(boolean passed, String scenario) {

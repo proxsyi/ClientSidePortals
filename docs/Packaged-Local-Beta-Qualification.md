@@ -1,20 +1,23 @@
-# Packaged private beta eligibility (unwired)
+# Packaged private beta eligibility (passive startup only)
 
-This policy does not enable a mixin, command, renderer, transition, config
-reader, or new default. Existing development and installed behavior is
-unchanged. Run `./gradlew --offline checkPackagedLocalPortalBetaPolicy` for
-pure CPU checks; no Minecraft client launches.
+The only connected behavior is optional installation of a passive Sodium
+atlas observer. It does not enable rendering, transitions, commands, or a
+new default. Run `./gradlew --offline checkPackagedLocalPortalBetaPolicy`
+for CPU checks without starting a Minecraft client.
 
-- Startup: a future reader accepts only the exact persisted
-  `packagedLocalPortalBeta=true` in this mod's own config, with restart
-  required; missing/unreadable/malformed/other values stay off. Do not
-  take JVM properties or set Fabric development mode. The pure policy
-  requires a packaged client, no Iris, Minecraft 26.3, Fabric Loader
-  0.20.1 and Fabric API 0.169.0+26.3 (all pinned in `gradle.properties`),
-  and Sodium 0.9.4+mc26.3 (validated in the pinned dev fixture, not a
-  required dependency for normal installs). Early eligibility could
-  install only an optional passive atlas observer; it is not permission
-  to use any render path.
+- Startup: the exact path is Fabric's config directory (normally
+  `<gameDir>/config`) plus `client_side_portals_local_beta.properties`.
+  The sole accepted line is `packagedLocalPortalBeta=true` (no terminator,
+  LF, or CRLF). Missing, unreadable, malformed, linked, and other values
+  stay off. The pinned loader derives this path from its game directory;
+  the gate does not invoke Fabric's directory-creating accessor. The mod
+  does not create this file; ordinary settings do not
+  read or rewrite it. Restart required: the mixin gate makes one
+  immutable startup decision. JVM system properties are not consulted
+  for this policy, and Fabric development mode is not modified.
+  Packaged eligibility requires client, no Iris, Minecraft 26.3,
+  Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and Sodium 0.9.4+mc26.3.
+  The passive observer grants no sampler use; consumption remains dev-only.
 - Later: require a current unpublished private integrated world, exact
   OpenGL profile, functioning native renderer and actual matching host
   projection. At the detached draw, borrow only the verified current

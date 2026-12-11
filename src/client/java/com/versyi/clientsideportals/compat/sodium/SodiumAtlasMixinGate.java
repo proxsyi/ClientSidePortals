@@ -10,7 +10,7 @@ import java.util.Set;
 /** Load the passive pinned Sodium observation only when its ABI is in scope. */
 public final class SodiumAtlasMixinGate implements IMixinConfigPlugin {
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return SodiumAtlasProfile.current();
+        return SodiumAtlasProfile.passiveObserver();
     }
     @Override public void onLoad(String mixinPackage) {}
     @Override public String getRefMapperConfig() { return null; }

@@ -1,6 +1,6 @@
 package com.versyi.clientsideportals.compat.beta;
 
-/** Pure non-development qualification policy. Not connected to any runtime hook. */
+/** Pure non-development qualification policy. Only early observer eligibility is wired. */
 public final class PackagedBetaPolicy {
     public static final String CONFIG_KEY = "packagedLocalPortalBeta";
     private static final String MINECRAFT = "26.3";
