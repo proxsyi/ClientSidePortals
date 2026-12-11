@@ -377,6 +377,7 @@ public final class SnapshotCheck {
         com.versyi.clientsideportals.render.PortalDrawRequestCheck.verify();
         com.versyi.clientsideportals.compat.iris.IrisOptionalAdapterCheck.verify();
         com.versyi.clientsideportals.transition.NativeArrivalAtmosphereCheck.verify();
+        com.versyi.clientsideportals.compat.sodium.SodiumAtlasAdapterCheck.verify();
         checkMaximumOpening();
         checkVisualText();
         checkChestPosePayload();

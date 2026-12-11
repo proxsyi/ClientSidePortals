@@ -21,6 +21,7 @@
   },
   "mixins": [
     "client_side_portals.mixins.json",
-    "client_side_portals.experimental_iris_arrival.mixins.json"
+    "client_side_portals.experimental_iris_arrival.mixins.json",
+    "client_side_portals.sodium_atlas.mixins.json"
   ]
 }

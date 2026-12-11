@@ -1,0 +1,7 @@
+{
+  "required": false,
+  "package": "com.versyi.clientsideportals.compat.sodium.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "com.versyi.clientsideportals.compat.sodium.SodiumAtlasMixinGate",
+  "client": ["LiveSodiumAtlasBinding"]
+}

@@ -156,7 +156,7 @@ final class PreviewTarget implements AutoCloseable {
         // The native nearest-style shader helper computes coverage before sampling
         // with a linear, mipmapped sampler, just like the normal terrain pass.
         var terrainSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true);
-        var liveOpaqueSampler = SodiumOpaqueSampler.actual(client);
+        var liveOpaqueSampler = SodiumOpaqueSampler.actual(client, atlas);
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var order = new java.util.ArrayList<>(layers);
         order.sort(java.util.Comparator.comparingInt((Layer layer) -> layer.kind().ordinal())
