@@ -94,6 +94,11 @@ final class PreviewSession {
                         root.snapshotForDisplay.destinationDimension(), root.endOpening != null);
     }
 
+    private static boolean normalEndGraphHandoff(Minecraft client, Active root) {
+        return root.endOpening != null && root.level.dimension().equals(net.minecraft.world.level.Level.END)
+                && normalPipRoute(client, root);
+    }
+
     private static final int PIP_DISCOVERY_WORK = 16;
     private static long pipDraws;
     private static long pipIndexedLinks;
@@ -523,9 +528,10 @@ final class PreviewSession {
                 || current.select(view.clip(), view.bounds(), view.eye(),
                         client.options.getEffectiveRenderDistance(), view.plane()).isEmpty()) return null;
         current.arrivalReferences++;
+        boolean qualifiedEnd = normalEndGraphHandoff(client, current);
         var graph = PortalSettings.nestedPortalPreviews() && destination != null
-                && (current.endOpening == null ? PIP_NETHER_HANDOFF_FIXTURE : PIP_END_ROOT_FIXTURE)
-                ? retainPip(client, destination, landing, current) : null;
+                && (qualifiedEnd || (current.endOpening == null ? PIP_NETHER_HANDOFF_FIXTURE : PIP_END_ROOT_FIXTURE))
+                ? retainPip(client, destination, landing, current, qualifiedEnd) : null;
         var child = graph == null ? detachNestedForArrival(client, current) : null;
         return new com.versyi.clientsideportals.transition.SnapshotArrival() {
             private boolean closed;
@@ -754,8 +760,7 @@ final class PreviewSession {
             drawPrimary(context);
         } finally {
             drawAdoptedChild(context);
-            if (PortalSettings.nestedPortalPreviews() && (PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE))
-                drawAdoptedPip(context);
+            if (heldPip != null && PortalSettings.nestedPortalPreviews()) drawAdoptedPip(context);
         }
     }
 
@@ -936,7 +941,7 @@ final class PreviewSession {
             }
             if (PIP_NETHER_HANDOFF_FIXTURE && !dissolving && session.pendingNetherPip instanceof PipBranchFrame frame
                     && session.lastPipPaint.equals(frame.signature())) {
-                var publication = frame.presented(client, session, session.viewer, destinationEye);
+                var publication = frame.presented(client, session, session.viewer, destinationEye, false);
                 if (publication != null) session.pipPresented = publication;
             }
             session.establishedLive = true;
@@ -1024,10 +1029,14 @@ final class PreviewSession {
             long submit = PreviewTiming.start();
             encoder.submit();
             PreviewTiming.submit(submit);
-            if (PIP_END_ROOT_FIXTURE && endGraph instanceof PipBranchFrame frame
-                    && session.lastPipPaint.equals(frame.signature())) {
-                var publication = frame.presented(client, session, session.endOpening, map.landingEye());
-                if (publication != null) session.pipPresented = publication;
+            boolean qualifiedEnd = normalEndGraphHandoff(client, session);
+            if (qualifiedEnd || PIP_END_ROOT_FIXTURE) {
+                var publication = endGraph instanceof PipBranchFrame frame
+                        && session.lastPipPaint.equals(frame.signature())
+                        ? frame.presented(client, session, session.endOpening, map.landingEye(), qualifiedEnd) : null;
+                // For the ordinary route a newer successful source draw with no child
+                // must not leave an older, no-longer-presented subtree available to retain.
+                if (qualifiedEnd || publication != null) session.pipPresented = publication;
             }
             if (complete) {
                 session.establishedLive = true;
@@ -1217,6 +1226,7 @@ final class PreviewSession {
         final NestedPortalView.Geometry publishedGeometry;
         final Vec3 publishedEye;
         final ClientLevel expectedLevel;
+        final boolean qualifiedEnd;
         final List<PipSharpenNode> topology;
         final java.util.Map<PipEdge, PortalCrossingResources.Resource<RenderTarget>> textures = new java.util.LinkedHashMap<>();
         long publication;
@@ -1230,7 +1240,7 @@ final class PreviewSession {
         PipHeldGraph(PortalLease.Identity<PortalCacheScope, Object, PipRevision> identity,
                 PortalCrossingResources<PortalCacheScope, Object, PipRevision, PipEdge, Active, RenderTarget> assets,
                 CachedPortalRoute.PreparedNested first, PipEdge firstEdge, NestedPortalView.Geometry publishedGeometry,
-                Vec3 publishedEye, ClientLevel expectedLevel, PipPresented submitted) {
+                Vec3 publishedEye, ClientLevel expectedLevel, PipPresented submitted, boolean qualifiedEnd) {
             this.identity = identity;
             this.assets = assets;
             this.first = first;
@@ -1238,6 +1248,7 @@ final class PreviewSession {
             this.publishedGeometry = publishedGeometry;
             this.publishedEye = publishedEye;
             this.expectedLevel = expectedLevel;
+            this.qualifiedEnd = qualifiedEnd;
             this.topology = submitted.topology;
             this.publication = submitted.age;
             for (var resource : submitted.resources) textures.put(resource.view(), resource.target());
@@ -1245,7 +1256,8 @@ final class PreviewSession {
 
         boolean current(Minecraft client) {
             var rev = identity.revision();
-            return !closed && identity.worldScope().equals(PortalCacheScope.current(client))
+            return !closed && (!qualifiedEnd || normalPipMode(client) == PortalGraphFeature.Mode.GRAPH)
+                    && identity.worldScope().equals(PortalCacheScope.current(client))
                     && rev.models == client.getModelManager().getBlockStateModelSet()
                     && rev.ambient == client.options.ambientOcclusion().get()
                     && rev.biomeBlend == client.options.biomeBlendRadius().get()
@@ -1423,7 +1435,8 @@ final class PreviewSession {
                 root.biomeBlendRadius, root.cutoutLeaves);
     }
 
-    private static PipHeldGraph retainPip(Minecraft client, ClientLevel destination, NetherLanding landing, Active root) {
+    private static PipHeldGraph retainPip(Minecraft client, ClientLevel destination, NetherLanding landing,
+                                          Active root, boolean qualifiedEnd) {
         var submitted = root.pipPresented;
         var source = root.endOpening == null ? root.viewer : root.endOpening;
         String dimension = destination.dimension().identifier().toString();
@@ -1450,7 +1463,7 @@ final class PreviewSession {
         if (pinned == null) return null;
         if (heldPip != null) heldPip.close();
         heldPip = new PipHeldGraph(identity, pinned, first, edge, submitted.root.aperture,
-                submitted.eye, destination, submitted);
+                submitted.eye, destination, submitted, qualifiedEnd);
         return heldPip;
     }
 
@@ -2249,10 +2262,10 @@ final class PreviewSession {
             return new PipBranchSignature(paint(), sorted.stream().map(PipBranchDraw::children).toList(), roots);
         }
 
-        PipPresented presented(Minecraft client, Active root, Object opening, Vec3 eye) {
-            // This first End proof adopts one first-child path, but all of its
-            // already composited descendants are retained and pinned separately.
-            if (roots.size() != 1 || sorted.size() < 2) return null;
+        PipPresented presented(Minecraft client, Active root, Object opening, Vec3 eye, boolean qualifiedEnd) {
+            // Retain one visible root and all its already composited descendants. A
+            // normal return may show just the Nether aperture without any grandchild.
+            if (roots.size() != 1 || sorted.size() < (qualifiedEnd ? 1 : 2)) return null;
             var scope = PortalCacheScope.current(client);
             if (scope == null) return null;
             var actual = new ArrayList<PortalCrossingResources.Presented<PipEdge, Active, RenderTarget>>();
