@@ -364,8 +364,35 @@ public final class SnapshotCheck {
                 "irrelevant film doesn't repaint; other atlas sprites, weather and uncovered film do");
     }
 
+    private static void checkJoinPreviewWindow() {
+        var window = new JoinPreviewWindow();
+        var connection = new Object();
+        var world = new Object();
+        var replacement = new Object();
+        require(!window.claimScan(connection, world, 99), "no implicit join");
+        window.open(connection, world, 100);
+        require(!window.claimScan(connection, world, 100), "wait for authoritative position");
+        require(!window.acceptInitialPosition(replacement, world, 100)
+                && !window.acceptInitialPosition(connection, replacement, 100), "ignore other connection or world");
+        require(window.acceptInitialPosition(connection, world, 101), "initial position arms cache scan");
+        require(!window.acceptInitialPosition(connection, world, 102), "respawn corrections cannot rearm");
+        require(window.claimScan(connection, world, 101) && !window.claimScan(connection, world, 101)
+                && !window.claimScan(connection, world, 104), "packet bursts cannot cause repeated scans");
+        require(window.claimScan(connection, world, 105) && window.claimScan(connection, world, 109)
+                && window.claimScan(connection, world, 113) && !window.claimScan(connection, world, 117),
+                "join is capped at four scans even before deadline");
+        window.open(connection, replacement, 120);
+        require(!window.claimScan(connection, world, 120) && !window.claimScan(connection, replacement, 120),
+                "next login replaces old window and needs its own position");
+        require(window.acceptInitialPosition(connection, replacement, 139)
+                && !window.claimScan(connection, replacement, 140), "late loads cannot hold the join lane open");
+        window.clear();
+        require(!window.acceptInitialPosition(connection, replacement, 139), "cleared join ignores later packets");
+    }
+
     public static void main(String[] args) throws Exception {
         RememberedEndOpeningsCheck.run();
+        checkJoinPreviewWindow();
         checkPipClip();
         PipProjectiveCheck.verify();
         com.versyi.clientsideportals.pip.PortalCrossingResourcesCheck.verify();

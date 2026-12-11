@@ -230,10 +230,16 @@ interface CachedPortalRoute<P> {
                                              Codec<PalettedContainer<BlockState>> codec) throws IOException {
             Path file = NetherSnapshots.fileFor(directory.resolve("end-routes"), opening.key());
             if (!Files.isRegularFile(file)) return null;
+            var stamp = CacheStamp.read(file);
             var arrival = SnapshotRegion.readEnd(file, opening, codec);
             var light = SnapshotBlockLight.rebuild(arrival.region());
-            return (client, level, stillCurrent) -> {
-                if (stillCurrent.getAsBoolean()) PreviewSession.startEnd(client, level, opening, arrival, light);
+            if (!stamp.equals(CacheStamp.read(file))) return null;
+            return new Activation() {
+                @Override public CacheStamp diskStamp() { return stamp; }
+
+                @Override public void start(Minecraft client, ClientLevel level, java.util.function.BooleanSupplier stillCurrent) {
+                    if (stillCurrent.getAsBoolean()) PreviewSession.startEnd(client, level, opening, arrival, light);
+                }
             };
         }
     }

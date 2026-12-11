@@ -31,6 +31,7 @@ import java.util.concurrent.CompletionException;
 public final class PreviewMeshProbe {
     private static final Logger LOGGER = LoggerFactory.getLogger("client_side_portals");
     private static boolean pending;
+    private static boolean registered;
 
     private PreviewMeshProbe() {}
 
@@ -59,6 +60,14 @@ public final class PreviewMeshProbe {
         return PreviewSession.preparedNetherFrame(client, landing);
     }
 
+    public static void onWorldLogin(Minecraft client, net.minecraft.client.multiplayer.ClientPacketListener listener) {
+        if (registered) AutomaticPreviews.onLogin(client, listener);
+    }
+
+    public static void onInitialPosition(Minecraft client, net.minecraft.client.multiplayer.ClientPacketListener listener) {
+        if (registered) AutomaticPreviews.onInitialPosition(client, listener);
+    }
+
     public static void register() {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !NativeScreenPlanes.available()) return;
         PreviewTarget.register();
@@ -69,6 +78,7 @@ public final class PreviewMeshProbe {
         PreviewDrops.register();
         PreviewSession.register();
         AutomaticPreviews.register();
+        registered = true;
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
                 dispatcher.register(LiteralArgumentBuilder.<FabricClientCommandSource>literal("cspmesh")
                         .executes(context -> run(context.getSource(), false))

@@ -36,6 +36,7 @@ abstract class ClientRespawnMixin {
         var spawn = packet.commonPlayerSpawnInfo();
         PortalCacheScope.onLogin(Minecraft.getInstance(), listener, spawn.seed());
         PassiveDestinationUpdates.login(listener, spawn.seed());
+        PreviewMeshProbe.onWorldLogin(Minecraft.getInstance(), listener);
     }
 
     @Inject(method = "handleSetTime", at = @At("TAIL"))
@@ -60,6 +61,7 @@ abstract class ClientRespawnMixin {
         PortalTransitions.onServerPosition(client);
         NetherSnapshots.onArrivalPosition(client);
         EndSnapshotCapture.onArrivalPosition(client, packet);
+        PreviewMeshProbe.onInitialPosition(client, (ClientPacketListener) (Object) this);
     }
 
     @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"))

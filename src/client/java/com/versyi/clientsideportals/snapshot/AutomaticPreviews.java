@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.Direction;
@@ -23,6 +24,7 @@ import java.io.IOException;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
@@ -62,6 +64,8 @@ final class AutomaticPreviews {
                     });
     private static final DistantPortalWarmup DISTANT_WARMUP = new DistantPortalWarmup();
     private static final RememberedEndOpenings END_OPENINGS = new RememberedEndOpenings();
+    private static final JoinPreviewWindow JOIN = new JoinPreviewWindow();
+    private static Vec3 initialJoinPosition;
     private static FreshCapture fresh;
     private static boolean enabled = true;
     private static boolean busy;
@@ -93,6 +97,7 @@ final class AutomaticPreviews {
 
     static void enable(boolean on) {
         enabled = on;
+        clearJoin();
         fresh = null;
         wanted = null;
         wantedLevel = null;
@@ -106,11 +111,65 @@ final class AutomaticPreviews {
         if (scope.equals(PortalCacheScope.current(client))) END_OPENINGS.confirm(scope, opening);
     }
 
+    static void onLogin(Minecraft client, ClientPacketListener listener) {
+        clearJoin();
+        if (privateLocal(client)) JOIN.open(listener, client.level, tick);
+    }
+
+    static void onInitialPosition(Minecraft client, ClientPacketListener listener) {
+        if (!privateLocal(client) || client.player == null
+                || !JOIN.acceptInitialPosition(listener, client.level, tick)) return;
+        initialJoinPosition = client.player.position();
+        tickJoin(client, listener);
+    }
+
+    private static boolean privateLocal(Minecraft client) {
+        var server = client.getSingleplayerServer();
+        return server != null && !server.isPublished();
+    }
+
+    private static void clearJoin() {
+        JOIN.clear();
+        initialJoinPosition = null;
+    }
+
+    private static boolean joinPositionCurrent(Minecraft client, Vec3 initial) {
+        return initial != null && client.player != null
+                && client.player.position().distanceToSqr(initial) <= 4 && privateLocal(client);
+    }
+
+    private static void tickJoin(Minecraft client, ClientPacketListener listener) {
+        if (initialJoinPosition == null) return;
+        var level = client.level;
+        if (!JOIN.current(listener, level, tick) || !joinPositionCurrent(client, initialJoinPosition)) {
+            clearJoin();
+            return;
+        }
+        if (!enabled() || busy) return;
+        var scope = PortalCacheScope.current(client);
+        if (scope == null || level == null || !hasJoinColumns(client, level)
+                || PreviewSession.keepsNearbyReturn(client, level) || !JOIN.claimScan(listener, level, tick)) return;
+        var near = joinSight(client, level);
+        if (near == null || near.route.active(level)) return;
+
+        // Use the existing single reader and renderer. No extra worker or parallel upload.
+        wantedLevel = level;
+        wanted = near;
+        retryTick = tick + 60;
+        Vec3 initial = initialJoinPosition;
+        clearJoin();
+        prepare(client, level, scope, near, initial);
+    }
+
     private static void tick(Minecraft client) {
-        if (++tick % 4 != 0 || !enabled()) return;
+        ++tick;
+        if (!enabled()) return;
+        tickJoin(client, client.getConnection());
+        if (tick % 4 != 0) return;
         ClientLevel level = client.level;
         var scope = PortalCacheScope.current(client);
         if (level == null || scope == null || client.player == null) {
+            clearJoin();
             wanted = null;
             wantedLevel = null;
             fresh = null;
@@ -119,6 +178,10 @@ final class AutomaticPreviews {
             clearDistantTicket();
             return;
         }
+        // The startup scan is based on packet-authoritative player position, not a
+        // camera that might not have rendered yet. Don't displace its only job
+        // with an initial camera result; its callback rechecks world and geometry.
+        if (busy && wantedLevel == level && wanted != null && wanted.kind == Discovery.JOIN) return;
         if (fresh != null && (fresh.level() != level || !fresh.scope().equals(scope))) fresh = null;
         // An already bound return is a resident scene, not a discovery-ray result.
         // Do not let a different offscreen or glanced-at cache replace it while nearby.
@@ -164,6 +227,10 @@ final class AutomaticPreviews {
                 || (fresh != null && fresh.viewer().equals(next.route.opening()))) return;
         retryTick = tick + 60;
 
+        prepare(client, level, scope, next, null);
+    }
+
+    private static void prepare(Minecraft client, ClientLevel level, PortalCacheScope scope, Observed next, Vec3 initial) {
         var directory = scope.directory();
         var paletteCodec = PalettedContainer.codecRW(BlockState.CODEC,
                 Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
@@ -171,7 +238,12 @@ final class AutomaticPreviews {
         busy = true;
         CompletableFuture.supplyAsync(() -> {
             try {
-                return next.route.prepare(directory, paletteCodec);
+                var prepared = next.route.prepare(directory, paletteCodec);
+                if (next.kind == Discovery.JOIN && prepared != null) {
+                    var stamp = prepared.diskStamp();
+                    if (stamp == null || !stamp.current()) return null;
+                }
+                return prepared;
             } catch (IOException | RuntimeException e) {
                 throw new CompletionException(e);
             }
@@ -183,8 +255,10 @@ final class AutomaticPreviews {
                 LOGGER.debug("Portal cache unavailable; keeping vanilla", failure);
                 return;
             }
-            if (prepared == null || PreviewSession.keepsNearbyReturn(client, level)
-                    || !next.equals(sight(client, level, scope))) return;
+            if (prepared == null || PreviewSession.keepsNearbyReturn(client, level)) return;
+            if (next.kind == Discovery.JOIN) {
+                if (!joinPositionCurrent(client, initial) || !sameJoinOpening(client, level, next.route)) return;
+            } else if (!next.equals(sight(client, level, scope))) return;
             if (next.route.opening() instanceof PortalOpening opening) DISTANT_WARMUP.confirm(scope, opening);
             if (next.route.opening() instanceof EndPortalPatch opening) rememberEnd(client, scope, opening);
             try {
@@ -398,8 +472,76 @@ final class AutomaticPreviews {
 
     private record FreshCapture(PortalCacheScope scope, ClientLevel level, PortalOpening viewer, long revision) {}
 
-    private enum Discovery { DIRECT, NEAR, DISTANT }
+    private enum Discovery { DIRECT, NEAR, DISTANT, JOIN }
     private record Observed(CachedPortalRoute.Sighting<?> route, Discovery kind) {}
+
+    private static boolean hasJoinColumns(Minecraft client, ClientLevel level) {
+        var area = client.player.getBoundingBox().inflate(NEARBY_WARMUP);
+        int minX = BlockPos.containing(area.minX, area.minY, area.minZ).getX() >> 4;
+        int maxX = BlockPos.containing(area.maxX, area.maxY, area.maxZ).getX() >> 4;
+        int minZ = BlockPos.containing(area.minX, area.minY, area.minZ).getZ() >> 4;
+        int maxZ = BlockPos.containing(area.maxX, area.maxY, area.maxZ).getZ() >> 4;
+        for (int x = minX; x <= maxX; x++)
+            for (int z = minZ; z <= maxZ; z++)
+                if (level.hasChunk(x, z)) return true;
+        return false;
+    }
+
+    private static Observed joinSight(Minecraft client, ClientLevel level) {
+        var player = client.player;
+        if (player == null) return null;
+        var area = player.getBoundingBox().inflate(NEARBY_WARMUP);
+        var center = player.getBoundingBox().getCenter();
+        var eye = player.getEyePosition();
+        BlockPos nether = null, end = null;
+        double netherDistance = Double.POSITIVE_INFINITY, endDistance = Double.POSITIVE_INFINITY;
+        for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(area.minX, area.minY, area.minZ),
+                BlockPos.containing(area.maxX, area.maxY, area.maxZ))) {
+            if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) continue;
+            var state = level.getBlockState(pos);
+            if (state.is(Blocks.NETHER_PORTAL)) {
+                double distance = center.distanceToSqr(Vec3.atCenterOf(pos));
+                if (distance < netherDistance) {
+                    nether = pos.immutable();
+                    netherDistance = distance;
+                }
+            } else if (state.is(Blocks.END_PORTAL)) {
+                double distance = center.distanceToSqr(Vec3.atCenterOf(pos));
+                if (distance < endDistance) {
+                    end = pos.immutable();
+                    endDistance = distance;
+                }
+            }
+        }
+        var endRoute = CachedPortalRoute.END;
+        var endSighting = end == null ? Optional.<CachedPortalRoute.Sighting<EndPortalPatch>>empty()
+                : endRoute.sight(level, end, eye);
+        if (endDistance < netherDistance && endSighting.isPresent())
+            return new Observed(endSighting.get(), Discovery.JOIN);
+        if (nether != null) {
+            // Unlike the ordinary sight scan, a join must prove all edges loaded
+            // before an early result can claim an opening crossing a chunk border.
+            var opening = strictJoinNether(level, nether);
+            if (opening.isPresent()) return new Observed(
+                    new CachedPortalRoute.Sighting<>(CachedPortalRoute.NETHER, opening.get()), Discovery.JOIN);
+        }
+        return endSighting.map(sighting -> new Observed(sighting, Discovery.JOIN)).orElse(null);
+    }
+
+    private static boolean sameJoinOpening(Minecraft client, ClientLevel level, CachedPortalRoute.Sighting<?> sighting) {
+        return switch (sighting.opening()) {
+            case PortalOpening opening -> strictJoinNether(level, opening.corner()).filter(opening::equals).isPresent();
+            case EndPortalPatch end -> CachedPortalRoute.END.sight(level, end.tiles().getFirst(), client.player.getEyePosition())
+                    .filter(sighting::equals).isPresent();
+            default -> false;
+        };
+    }
+
+    private static Optional<PortalOpening> strictJoinNether(ClientLevel level, BlockPos position) {
+        return PortalOpening.at(level.dimension().identifier().toString(), position, pos ->
+                level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
+                        ? Optional.of(level.getBlockState(pos)) : Optional.empty(), true);
+    }
 
     private static Observed sight(Minecraft client, ClientLevel level, PortalCacheScope scope) {
         var camera = client.gameRenderer.mainCamera();

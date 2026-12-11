@@ -177,3 +177,26 @@ On by default when no preference has been saved. Turn off **Destination precipit
 `./gradlew -PportalWeatherFixtureOnly runClientGameTest` selects the focused weather fixture without forcing the weather option on. In a fresh test directory it samples actual Overworld precipitation and roof heights; checks animation, clipping, detached terrain depth and daylight against weather-off controls; verifies the final composite remains inside the aperture; and crosses into the Nether to check the actual return aperture draws its saved precipitation.
 
 `./gradlew --offline runClientGameTest -PportalCustomDimensionFixtureOnly` runs two real stock End routes to custom IDs using the default registries. The dry Nether-type control checks detached biome/fog/skylight, exact landing and orange aperture pixels. The Overworld-type control saves dry plains precipitation columns, then measures native midnight and verifies actual rain renders from the exact private integrated destination while the End host stays dry. It does not imply custom-weather packet support on remote servers or arbitrary custom shaders.
+
+
+### Cached preview preparation at join
+
+In a private local save, the developer client starts looking for a nearby
+known portal after the authoritative join position instead of waiting for
+the rendered camera's regular discovery interval. It only inspects
+already loaded source chunks and reuses the confirmed disk route and
+renderer. The early lane makes at most four scans in the first twenty
+client ticks after login, starts at most one cache job, and rechecks the
+same level, nearby position, full opening, and file stamp before use.
+It does not gate login, claim an unready view, or suppress the stock
+portal for missing, changed, or late data. The existing cache read,
+mesh and draw readiness may still miss the first visible frame; a muted
+disposable rejoin test is required to measure that frame.
+
+Ordinary multiplayer connections have no enabled persistent disk scope.
+A later server implementation needs a reliable server/world identity
+through reconnect and resets, trustworthy nearby portal geometry after
+the position and chunk packets, and a destination snapshot previously
+observed by this client. Address alone is not a safe cache key. This
+change adds neither remote cache persistence nor new packets, and does
+not change the development-only loopback fixture.
