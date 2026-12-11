@@ -25,7 +25,10 @@ public final class EndLoadingWitness {
     private static long firstLoadingCycle, firstWaitingForFrameCycle, firstCoveredCycle, firstBridgeCycle;
     private static long copyAtStart, presentationsAtStart;
     private static EndLoadingPhase backgroundInCycle;
-    private static CompletableFuture<int[]> lastRealSource, firstBridge, firstCovered;
+    private static boolean gameplayInDestination;
+    private static long lastBridgeCycle, firstDestinationCycle;
+    private static final ArrayList<CompletableFuture<int[]>> BRIDGE_PIXELS = new ArrayList<>(2);
+    private static CompletableFuture<int[]> lastRealSource, firstDestination;
 
     private EndLoadingWitness() {}
 
@@ -40,7 +43,9 @@ public final class EndLoadingWitness {
         framesAtStart = PortalTransitions.endSnapshotFrameCount();
         copyAtStart = PortalTransitions.endSourceBridgeCopyCount();
         presentationsAtStart = PortalTransitions.endSourceBridgePresentationCount();
-        lastRealSource = firstBridge = firstCovered = null;
+        lastRealSource = firstDestination = null;
+        BRIDGE_PIXELS.clear();
+        lastBridgeCycle = firstDestinationCycle = -1;
         backgroundInCycle = null;
         cycle = 0;
         framesBeforeExtraction = framesAtStart;
@@ -48,20 +53,31 @@ public final class EndLoadingWitness {
     }
 
     /** Separate GUI extraction from the later world render of the same cycle. */
-    public static synchronized void beforeExtraction() {
+    public static synchronized void beforeExtraction(ResourceKey<Level> level, boolean gameplay) {
         if (destination == null) return;
         cycle++;
+        gameplayInDestination = gameplay && destination.equals(level);
         backgroundInCycle = null;
         framesBeforeExtraction = PortalTransitions.endSnapshotFrameCount();
     }
 
     public static synchronized void afterRender(RenderTarget renderedHost) {
         if (destination == null) return;
-        if (lastRealSource != null && backgroundInCycle == EndLoadingPhase.SOURCE_CONTINUITY && firstBridge == null)
-            firstBridge = sample(renderedHost);
-        if (lastRealSource != null && backgroundInCycle == EndLoadingPhase.COVERED && firstCovered == null)
-            firstCovered = sample(renderedHost);
-        if (firstProductionCycle >= 0 || PortalTransitions.endSnapshotFrameCount() <= framesBeforeExtraction) return;
+        boolean producedThisCycle = PortalTransitions.endSnapshotFrameCount() > framesBeforeExtraction;
+        if (lastRealSource != null && backgroundInCycle == EndLoadingPhase.SOURCE_CONTINUITY) {
+            lastBridgeCycle = cycle;
+            if (BRIDGE_PIXELS.size() < 2) BRIDGE_PIXELS.add(sample(renderedHost));
+        }
+        // The stock loading screen can close after the producer, without ever
+        // extracting another GUI. Accept only the next actual gameplay render
+        // in the destination, with its own packet-confirmed render submission.
+        boolean authenticGameplay = gameplayInDestination && producedThisCycle;
+        if (lastRealSource != null && firstDestination == null
+                && (backgroundInCycle == EndLoadingPhase.COVERED || authenticGameplay)) {
+            firstDestinationCycle = cycle;
+            firstDestination = sample(renderedHost);
+        }
+        if (firstProductionCycle >= 0 || !producedThisCycle) return;
         firstProductionCycle = cycle;
         if (EARLY.size() < EARLY_SAMPLE_LIMIT)
             EARLY.add("cycle=" + cycle + " render completed first End snapshot submission");
@@ -91,8 +107,9 @@ public final class EndLoadingWitness {
     }
 
     static synchronized boolean pixelProofDone() {
-        return lastRealSource == null || (lastRealSource.isDone()
-                && (firstBridge == null || firstBridge.isDone()) && (firstCovered == null || firstCovered.isDone()));
+        return lastRealSource == null || (lastRealSource.isDone() && !BRIDGE_PIXELS.isEmpty()
+                && BRIDGE_PIXELS.stream().allMatch(CompletableFuture::isDone)
+                && firstDestination != null && firstDestination.isDone());
     }
 
     public static synchronized void observe(ResourceKey<Level> target, EndLoadingPhase phase,
@@ -121,12 +138,12 @@ public final class EndLoadingWitness {
         destination = null;
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info(
                 "{}: first extraction decisions={}, background={}, foreground={}, retained={}, rejected={}, drawn={}, "
-                        + "firstLoadingCycle={}, firstAwaitingFrameCycle={}, firstSubmissionCycle={}, firstCoveredCycle={}",
+                        + "firstLoadingCycle={}, firstAwaitingFrameCycle={}, firstSubmissionCycle={}, firstCoveredCycle={}, firstDestinationCycle={}",
                 label, List.copyOf(EARLY), BACKGROUND, FOREGROUND,
                 PortalTransitions.endSnapshotCommitCount() - commitsAtStart,
                 PortalTransitions.rejectedArrivalCount() - rejectedAtStart,
                 PortalTransitions.endSnapshotFrameCount() - framesAtStart,
-                firstLoadingCycle, firstWaitingForFrameCycle, firstProductionCycle, firstCoveredCycle);
+                firstLoadingCycle, firstWaitingForFrameCycle, firstProductionCycle, firstCoveredCycle, firstDestinationCycle);
         if (mismatches != 0)
             throw new AssertionError(label + " replaced native UI without a submitted destination or queued source, "
                     + "or left native UI over one: " + mismatches + " mismatches");
@@ -140,22 +157,28 @@ public final class EndLoadingWitness {
         if (copies != 1 || presented < 1 || presented > 2
                 || BACKGROUND.getOrDefault(EndLoadingPhase.SOURCE_CONTINUITY, 0) != presented
                 || FOREGROUND.getOrDefault(EndLoadingPhase.SOURCE_CONTINUITY, 0) != presented
-                || firstLoadingCycle != firstBridgeCycle || firstCoveredCycle <= firstBridgeCycle
-                || firstProductionCycle <= 0 || firstCoveredCycle <= firstProductionCycle)
+                || firstLoadingCycle != firstBridgeCycle || lastBridgeCycle - firstBridgeCycle + 1 != presented
+                || firstDestinationCycle != lastBridgeCycle + 1
+                || firstProductionCycle <= 0 || firstDestinationCycle < firstProductionCycle)
             throw new AssertionError(label + " wrong physical bridge/producer sequence: copies=" + copies
-                    + " presented=" + presented + " bridge=" + firstBridgeCycle + " covered=" + firstCoveredCycle);
+                    + " presented=" + presented + " bridge=" + firstBridgeCycle + ".." + lastBridgeCycle
+                    + " covered=" + firstCoveredCycle + " destination=" + firstDestinationCycle);
         for (var phase : List.of(EndLoadingPhase.NO_MATCHING_HOLD, EndLoadingPhase.AWAITING_POSE,
                 EndLoadingPhase.AWAITING_FRAME)) {
             if (BACKGROUND.containsKey(phase) || FOREGROUND.containsKey(phase))
                 throw new AssertionError(label + " showed a native loading background or label over a proven bridge: " + phase);
         }
-        if (lastRealSource == null || firstBridge == null || firstCovered == null || !pixelProofDone())
+        if (lastRealSource == null || BRIDGE_PIXELS.size() != presented || !pixelProofDone())
             throw new AssertionError(label + " missing actual renderer readbacks for source → bridge → destination");
-        int sourceMatch = matching(lastRealSource.join(), firstBridge.join());
-        int destinationDiff = 64 - matching(firstBridge.join(), firstCovered.join());
-        if (sourceMatch < 60 || destinationDiff < 12)
-            throw new AssertionError(label + " source did not match its actual outgoing pixels, or no real destination: "
-                    + sourceMatch + "/64 same, " + destinationDiff + "/64 destination changed");
+        int[] outgoing = lastRealSource.join();
+        int[] landing = firstDestination.join();
+        int sourceMatch = BRIDGE_PIXELS.stream().mapToInt(frame -> matching(outgoing, frame.join())).min().orElse(0);
+        int destinationDiff = 64 - matching(BRIDGE_PIXELS.getLast().join(), landing);
+        int nonBlank = 64 - matching(new int[64], landing);
+        if (sourceMatch < 60 || destinationDiff < 12 || nonBlank < 12)
+            throw new AssertionError(label + " source mismatch or blank/missing destination: "
+                    + sourceMatch + "/64 same, " + destinationDiff + "/64 destination changed, "
+                    + nonBlank + "/64 destination nonblank");
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info(
                 "{}: {} one-copy source bridge frame(s), native 0, {}/64 outgoing RGB samples identical, "
                         + "{}/64 authentic destination samples distinct", label, presented, sourceMatch, destinationDiff);
