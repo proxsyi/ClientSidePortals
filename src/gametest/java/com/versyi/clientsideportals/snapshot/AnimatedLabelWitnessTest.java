@@ -42,7 +42,9 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
             server.runCommand("time set noon");
             server.runCommand("gamerule minecraft:advance_time false");
             context.waitFor(client -> client.player.position().distanceToSqr(.5, 81, .5) < 0.001, 100);
-            server.runCommand("summon minecraft:text_display 0.5 82.45 4 {Tags:[\"" + TAG
+            // Vec3Argument centers integer x/z tokens; explicitly pass decimal
+            // coordinates so server spawn and client identity use the same Z.
+            server.runCommand("summon minecraft:text_display 0.5 82.45 4.0 {Tags:[\"" + TAG
                     + "\"],billboard:\"center\",text:{text:\"" + NAME
                     + "\",color:\"white\"},background:-16711681,brightness:{block:15,sky:15}}");
             server.runCommand("data get entity @e[tag=" + TAG + ",limit=1] text");
