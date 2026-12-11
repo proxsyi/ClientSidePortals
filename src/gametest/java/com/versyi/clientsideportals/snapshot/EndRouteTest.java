@@ -4,6 +4,7 @@ import com.versyi.clientsideportals.transition.PortalTransitions;
 
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.WinScreen;
 import net.minecraft.client.renderer.BiomeColors;
@@ -228,11 +229,19 @@ public final class EndRouteTest implements FabricClientGameTest {
                 PreviewSession.stop();
             });
             var returnHeight = centeredPlayerHeight(context, exit);
+            // A natural entrance may reset flight on respawn. Establish it on
+            // the server before positioning over the End exit; otherwise the
+            // next idle tick can fall through and replace the known return route.
+            server.runOnServer(instance -> {
+                var player = instance.getPlayerList().getPlayers().getFirst();
+                player.getAbilities().flying = true;
+                player.onUpdateAbilities();
+            });
+            context.waitFor(client -> client.player.getAbilities().flying, 160);
             server.runCommand("execute in minecraft:the_end run tp @a 102.5 " + returnHeight + " 1.5 0 90");
-            context.waitFor(client -> client.level.dimension().equals(Level.END)
-                    && Math.abs(client.player.getY() - returnHeight) < .03 && client.player.getXRot() == 90
-                    && client.level.getBlockState(new BlockPos(102, 90, 1)).is(Blocks.END_PORTAL), 240);
+            context.waitFor(client -> stableReturnSetup(client, exit, returnHeight), 240);
             context.waitTicks(8);
+            context.runOnClient(client -> requireReturnSetup(client, exit, returnHeight, routeCount));
             int[] returnVanilla = sampleCenter(context);
             PortalShowcaseCapture.still(context, "end-return-stock-original");
             long returningFrames = context.computeOnClient(client -> PreviewSession.endFrameCount());
@@ -243,8 +252,16 @@ public final class EndRouteTest implements FabricClientGameTest {
                     System.setProperty("clientSidePortals.testHoldPortalCoverage", "true");
                     AutomaticPreviews.enable(true);
                 });
-                context.waitFor(client -> PreviewSession.isActiveFor(client.level, exit)
-                        && PreviewSession.meshedSectionCount() >= 16, 420);
+                try {
+                    context.waitFor(client -> {
+                        requireReturnSetup(client, exit, returnHeight, routeCount);
+                        return PreviewSession.isActiveFor(client.level, exit)
+                                && PreviewSession.meshedSectionCount() >= 16;
+                    }, 420);
+                } catch (AssertionError readiness) {
+                    throw new AssertionError("End return readiness: " + context.computeOnClient(
+                            client -> returnSetupDetails(client, exit, returnHeight, routeCount)), readiness);
+                }
                 context.waitTicks(24);
                 if (context.computeOnClient(client -> PreviewSession.endFrameCount()) != returningFrames)
                     throw new AssertionError("Cold End return exposed terrain before the coverage barrier");
@@ -460,6 +477,31 @@ public final class EndRouteTest implements FabricClientGameTest {
                 if (client.gui.hud.isHidden() != previousHud) client.gui.hud.toggle();
             });
         }
+    }
+
+    private static boolean stableReturnSetup(Minecraft client, EndPortalPatch exit, double height) {
+        if (client.player == null || client.level == null || !client.level.dimension().equals(Level.END)
+                || client.gui.screen() != null || !client.player.getAbilities().flying
+                || client.player.position().distanceToSqr(102.5, height, 1.5) >= .03 * .03
+                || client.player.getYRot() != 0 || client.player.getXRot() != 90) return false;
+        return EndPortalPatch.at(client.level, exit.tiles().getFirst()).filter(exit::equals).isPresent();
+    }
+
+    private static void requireReturnSetup(Minecraft client, EndPortalPatch exit, double height, long routeCount) {
+        if (!stableReturnSetup(client, exit, height) || EndSnapshotCapture.completedCount() != routeCount)
+            throw new AssertionError("End return setup moved or captured an unintended portal crossing: "
+                    + returnSetupDetails(client, exit, height, routeCount));
+    }
+
+    private static String returnSetupDetails(Minecraft client, EndPortalPatch exit, double height, long routeCount) {
+        return "level=" + (client.level == null ? null : client.level.dimension().identifier())
+                + ", screen=" + client.gui.screen() + ", pose=" + (client.player == null ? null : client.player.position())
+                + ", flying=" + (client.player != null && client.player.getAbilities().flying)
+                + ", targetHeight=" + height + ", exactSetup=" + stableReturnSetup(client, exit, height)
+                + ", exactPreviewActive=" + (client.level != null && PreviewSession.isActiveFor(client.level, exit))
+                + ", residentMeshes=" + PreviewSession.meshedSectionCount()
+                + ", remainingCoverage=" + PreviewSession.remainingEndCoverage()
+                + ", capturedRoutesDelta=" + (EndSnapshotCapture.completedCount() - routeCount);
     }
 
     private static double centeredPlayerHeight(ClientGameTestContext context, EndPortalPatch opening) {
