@@ -149,16 +149,61 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                     && EndSnapshotCapture.completedCount() > captures, 350);
             if (ordinary) DefaultEndNestedCrossingTest.assertStockControl(context);
             var endFile = NetherSnapshots.fileFor(cache.resolve("end-routes"), outside.key());
+            SnapshotRegion.EndArrival result;
             try {
-                var result = SnapshotRegion.readEnd(endFile, outside, codec);
+                result = SnapshotRegion.readEnd(endFile, outside, codec);
                 if (PortalOpening.at("minecraft:overworld", CHILD.corner(), result.region()::blockState, true)
                         .filter(CHILD::equals).isEmpty())
                     throw new AssertionError("End return lacks first child captured from stock landing");
             } catch (IOException failure) { throw new UncheckedIOException(failure); }
 
-            server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
-            context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
-                    && Math.abs(client.player.getZ() + 3.25) < .025, 240);
+            if (ordinary) {
+                // The old oblique pose maps above the landing and looks steeply
+                // down through the new off-axis window, missing the Nether child.
+                // Put the eye at the actual horizontal aperture's reference
+                // point so it sees the proven landing pose with no parallax.
+                var window = EndViewTransform.Aperture.of(outside);
+                double x = window.minX() + window.columns() * .5;
+                double z = window.minZ() + window.rows() * .5;
+                double y = context.computeOnClient(client -> window.planeY()
+                        + EndApertureCamera.referenceHeight(window, client.options.fov().get())
+                        - client.player.getEyeHeight());
+                server.runOnServer(instance -> {
+                    var player = instance.getPlayerList().getPlayers().getFirst();
+                    player.getAbilities().flying = true;
+                    player.onUpdateAbilities();
+                });
+                server.runCommand(END + "tp @a " + x + " " + y + " " + z + " 0 90");
+                context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
+                        && client.player.getAbilities().flying && Math.abs(client.player.getX() - x) < .025
+                        && Math.abs(client.player.getY() - y) < .025 && Math.abs(client.player.getZ() - z) < .025
+                        && client.player.getXRot() == 90, 240);
+                context.waitTicks(3);
+                context.runOnClient(client -> {
+                    var realEye = client.gameRenderer.mainCamera().position();
+                    var map = new EndViewTransform(outside, result);
+                    var proof = map.preview(realEye, result, client.options.fov().get(), 512).orElseThrow();
+                    if (!outside.equals(EndPortalPatch.at(client.level, END_TILE).orElseThrow())
+                            || proof.eye().distanceToSqr(map.landingEye()) > .0025)
+                        throw new AssertionError("Actual End source camera misses the centered landing anchor: "
+                                + realEye + " maps to " + proof.eye() + " vs " + map.landingEye());
+                    var target = client.gameRenderer.mainRenderTarget();
+                    var framebuffer = new com.versyi.clientsideportals.pip.PortalPixelPolicy.Framebuffer(
+                            window.width(target.width, target.height), window.height(target.width, target.height));
+                    var childFace = PreviewSession.mask(CHILD, proof.eye(), Math.copySign(.126,
+                            proof.eye().z - NetherViewTransform.center(CHILD).z));
+                    var childPixels = PipScreenMask.project(proof.projectionRotation(), childFace, framebuffer, null).coverage();
+                    if (!childPixels.onScreen() || childPixels.coveredPixels() < 49)
+                        throw new AssertionError("Known Nether child must actually lie inside the mapped End window: " + childPixels);
+                    LoggerFactory.getLogger("client_side_portals_test").info(
+                            "Centered stock End source camera {} maps to exact landing eye {}, child inside aperture {}",
+                            realEye, proof.eye(), childPixels);
+                });
+            } else {
+                server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
+                context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
+                        && Math.abs(client.player.getZ() + 3.25) < .025, 240);
+            }
             context.runOnClient(client -> {
                 if (ordinary && PreviewSession.normalPipMode(client) != com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.GRAPH)
                     throw new AssertionError("The ordinary test requires the qualified pinned Sodium/OpenGL graph.");
