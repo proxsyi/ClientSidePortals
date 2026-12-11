@@ -88,6 +88,9 @@ public final class NestedPortalTest implements FabricClientGameTest {
                     client.player.getEyePosition(), 2));
             writeEnd(dir, endOpening, end, 103.5, 113, 7.5, 0, 0, "minecraft:the_end");
             writeEnd(dir, outer, overworld, 1, 127, 1.5, 0, 0, "minecraft:overworld");
+            var pose = centerEndSource(context, server, outer);
+            assertProjectedChild(context, outer, new net.minecraft.world.phys.Vec3(1, 127, 1.5),
+                    new TextCameraAngles(0, 0), netherOpening);
             long framesBeforeMissing = context.computeOnClient(client -> nestedWork());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, outer)
@@ -97,7 +100,7 @@ public final class NestedPortalTest implements FabricClientGameTest {
                 throw new AssertionError("A nested portal without a cache was rendered");
 
             write(netherFile, nether);
-            assertNestedDraw(context, outer, "Nether portal inside End preview");
+            assertNestedDraw(context, outer, netherOpening, "Nether portal inside End preview");
             int[] showing = sample(context);
             context.runOnClient(client -> System.setProperty("clientSidePortals.testNestedPortalPreviews", "false"));
             long disabled = context.computeOnClient(client -> nestedWork());
@@ -121,7 +124,7 @@ public final class NestedPortalTest implements FabricClientGameTest {
             }
 
             // Face away: an offscreen outer opening can never draw or composite its child.
-            server.runCommand(END + "tp @a 103.5 119 1.5 0 -90");
+            server.runCommand(END + "tp @a " + pose + " 0 -90");
             context.waitFor(client -> client.player.getXRot() < -80, 100);
             long before = context.computeOnClient(client -> nestedWork());
             context.waitTicks(8);
@@ -135,9 +138,10 @@ public final class NestedPortalTest implements FabricClientGameTest {
                 PreviewSession.stop();
             });
             writeEnd(dir, outer, overworld, 13.5, 130, 1, 0, 24, "minecraft:overworld");
-            server.runCommand(END + "tp @a 103.5 119 1.5 0 90");
-            context.waitFor(client -> client.player.getXRot() > 80, 100);
-            assertNestedDraw(context, outer, "End portal inside End preview");
+            centerEndSource(context, server, outer);
+            assertProjectedChild(context, outer, new net.minecraft.world.phys.Vec3(13.5, 130, 1),
+                    new TextCameraAngles(0, 24), endOpening);
+            assertNestedDraw(context, outer, endOpening, "End portal inside End preview");
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
@@ -167,7 +171,7 @@ public final class NestedPortalTest implements FabricClientGameTest {
             context.waitFor(client -> graph
                     ? nestedWork() > nestedBeforeNether && PipNaturalGraphTest.proofs().stream()
                             .anyMatch(proof -> proof.depth() == 2 && netherOpening.equals(proof.opening()))
-                    : presentedNested(nestedBeforeNether), 350);
+                    : presentedNested(nestedBeforeNether, false, netherOpening), 350);
             org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info("Nether portal inside Nether preview rendered a confirmed nested view");
         }
     }
@@ -176,10 +180,12 @@ public final class NestedPortalTest implements FabricClientGameTest {
         return PreviewSession.nestedCompositeFrameCount() + PreviewSession.pipDrawCount();
     }
 
-    private static boolean presentedNested(long before) {
-        // Legacy does repeated submits. The graph may publish a complete static
-        // attachment once and keep using it; insist on outgoing runtime proof.
-        return nestedWork() > before && !PipNaturalGraphTest.proofs().isEmpty() || nestedWork() > before + 2;
+    private static boolean presentedNested(long before, boolean graph, Object exactOpening) {
+        // A static graph may publish once and then reuse, but require positive
+        // evidence for the exact child and depth on the native-default renderer.
+        return graph ? nestedWork() > before && PipNaturalGraphTest.proofs().stream()
+                .anyMatch(proof -> proof.depth() == 2 && exactOpening.equals(proof.opening()))
+                : nestedWork() > before + 2;
     }
 
     private static boolean gold(int pixel) {
@@ -187,11 +193,68 @@ public final class NestedPortalTest implements FabricClientGameTest {
         return red > 95 && green > 55 && red > green && green > blue + 24;
     }
 
-    private static void assertNestedDraw(ClientGameTestContext context, EndPortalPatch outer, String name) {
+    private static String centerEndSource(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, EndPortalPatch outer) {
+        var aperture = EndViewTransform.Aperture.of(outer);
+        double x = aperture.minX() + aperture.columns() * .5;
+        double z = aperture.minZ() + aperture.rows() * .5;
+        double y = context.computeOnClient(client -> aperture.planeY()
+                + EndApertureCamera.referenceHeight(aperture, client.options.fov().get())
+                - client.player.getEyeHeight());
+        String position = x + " " + y + " " + z;
+        server.runCommand(END + "tp @a " + position + " 0 90");
+        context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
+                && client.player.getAbilities().flying && client.player.getXRot() == 90
+                && client.gameRenderer.mainCamera().position().distanceToSqr(new net.minecraft.world.phys.Vec3(
+                        x, y + client.player.getEyeHeight(), z)) < .0025, 140);
+        return position;
+    }
+
+    private static void assertProjectedChild(ClientGameTestContext context, EndPortalPatch outer,
+            net.minecraft.world.phys.Vec3 landing, TextCameraAngles facing, Object exactOpening) {
+        context.runOnClient(client -> {
+            var camera = client.gameRenderer.mainCamera();
+            var eye = camera.position();
+            var viewport = client.gameRenderer.mainRenderTarget();
+            var screen = new com.versyi.clientsideportals.pip.PortalPixelPolicy.Framebuffer(viewport.width, viewport.height);
+            var aperture = EndViewTransform.Aperture.of(outer);
+            var hostClip = camera.getViewRotationProjectionMatrix(new org.joml.Matrix4f());
+            var physical = outer.tiles().stream().map(tile -> aperture.quad(tile, eye)).toList();
+            var hostMask = PipScreenMask.projectTiles(hostClip, physical, screen, null, PipProjectiveWindow.ROOT);
+            var hostWindow = PipProjectiveWindow.ROOT.throughEnd(hostClip, aperture, eye);
+            if (hostWindow == null || hostMask == null || !hostMask.coverage().onScreen()
+                    || !outer.equals(EndPortalPatch.at(client.level, OUTER).orElseThrow()))
+                throw new AssertionError("Physical End aperture isn't visible at the ordinary test pose");
+            var recordedEye = landing.add(0, 1.62, 0);
+            var mapped = EndApertureCamera.solve(aperture, recordedEye, facing, eye,
+                    client.options.fov().get(), 512).orElseThrow();
+            if (mapped.eye().distanceToSqr(recordedEye) > .0025)
+                throw new AssertionError("Actual settled source did not map to the recorded landing frame");
+            java.util.List<java.util.List<org.joml.Vector3fc>> childFaces;
+            if (exactOpening instanceof PortalOpening portal) {
+                double distance = mapped.eye().z - NetherViewTransform.center(portal).z;
+                childFaces = java.util.List.of(PreviewSession.mask(portal, mapped.eye(), Math.copySign(.126, distance)));
+            } else if (exactOpening instanceof EndPortalPatch end) {
+                var childAperture = EndViewTransform.Aperture.of(end);
+                childFaces = end.tiles().stream().map(tile -> childAperture.quad(tile, mapped.eye())).toList();
+            } else throw new AssertionError("Unknown ordinary test opening " + exactOpening);
+            var childMask = PipScreenMask.projectTiles(mapped.projectionRotation(), childFaces, screen, hostMask, hostWindow);
+            if (childMask == null || !childMask.coverage().onScreen() || childMask.coverage().coveredPixels() < 20)
+                throw new AssertionError("Exact child is not visible through the anchored physical aperture: " + exactOpening
+                        + ", projected=" + (childMask == null ? null : childMask.coverage()));
+            org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Ordinary anchored source {}, recorded destination eye {}, exact visible nested {}, mask {}",
+                    eye, recordedEye, exactOpening, childMask.coverage());
+        });
+    }
+
+    private static void assertNestedDraw(ClientGameTestContext context, EndPortalPatch outer, Object exactOpening, String name) {
         long before = context.computeOnClient(client -> nestedWork());
+        boolean graph = context.computeOnClient(client -> PreviewSession.normalPipMode(client)
+                == com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.GRAPH);
         context.runOnClient(client -> AutomaticPreviews.enable(true));
         context.waitFor(client -> PreviewSession.isActiveFor(client.level, outer)
-                && presentedNested(before), 350);
+                && presentedNested(before, graph, exactOpening), 350);
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info("{} rendered a confirmed nested view", name);
     }
 
