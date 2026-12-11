@@ -211,7 +211,8 @@ if (timedArrivalFixtureOnly && (turnbackFixtureOnly || irisRoute == 'end'))
 def arrivalReplayIsolation = providers.gradleProperty('portalArrivalReplayIsolationOnly').isPresent()
 def nativeFallbackFixtureOnly = providers.gradleProperty('portalNativeFallbackFixtureOnly').isPresent()
 def weatherFixtureOnly = providers.gradleProperty('portalWeatherFixtureOnly').isPresent()
-def endFixtureOnly = providers.gradleProperty('portalEndFixtureOnly').isPresent()
+def naturalEndForegroundWitness = providers.gradleProperty('portalNaturalEndForegroundWitness').isPresent()
+def endFixtureOnly = naturalEndForegroundWitness || providers.gradleProperty('portalEndFixtureOnly').isPresent()
 def nestedHandoffFixtureOnly = providers.gradleProperty('portalNestedHandoffFixtureOnly').isPresent()
 def nestedEndHandoffFixture = providers.gradleProperty('portalNestedEndHandoffFixture').isPresent()
 if (nestedEndHandoffFixture && !nestedHandoffFixtureOnly)
@@ -313,6 +314,8 @@ tasks.named('processGametestResources', ProcessResources) {
 
 tasks.named('runClientGameTest', JavaExec) {
     dependsOn mutePortalFixture
+    if (naturalEndForegroundWitness)
+        systemProperty 'clientSidePortals.testNaturalEndForegroundWitness', 'true'
     if (pipVerticalFixtureOnly)
         systemProperty 'clientSidePortals.testPipVertical', 'true'
     if (pipMixedFixtureOnly)

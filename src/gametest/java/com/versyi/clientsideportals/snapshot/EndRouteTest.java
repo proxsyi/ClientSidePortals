@@ -32,12 +32,16 @@ import java.util.concurrent.CompletableFuture;
 public final class EndRouteTest implements FabricClientGameTest {
     private static final String HOLD_ARRIVAL = "clientSidePortals.testHoldCreativeArrivalScene";
     private static final String END_EXECUTE = "execute in minecraft:the_end run ";
+    private static final boolean NATURAL_LOADING_WITNESS = Boolean.getBoolean(
+            "clientSidePortals.testNaturalEndForegroundWitness");
 
     @Override
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")) return;
         if (Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0 && !PortalShowcaseCapture.enabled()) return;
         boolean heldArrival = Boolean.getBoolean("clientSidePortals.testEndHeldArrival");
+        if (NATURAL_LOADING_WITNESS && heldArrival)
+            throw new AssertionError("Natural End witness cannot be combined with the forced hold fixture");
         int oldDistance = context.computeOnClient(client -> client.options.renderDistance().get());
         boolean oldBob = context.computeOnClient(client -> client.options.bobView().get());
         context.runOnClient(client -> {
@@ -82,10 +86,15 @@ public final class EndRouteTest implements FabricClientGameTest {
             long initialCaptures = EndSnapshotCapture.completedCount();
             long coldCommits = PortalTransitions.endSnapshotCommitCount();
             var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, new BlockPos(4, 80, 4)).orElseThrow());
-            server.runCommand("tp @a 4.5 80 4.5 0 -20");
-            context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
-            context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
-            if (heldArrival && PortalTransitions.endSnapshotCommitCount() != coldCommits)
+            if (NATURAL_LOADING_WITNESS) EndLoadingWitness.begin(Level.END);
+            try {
+                server.runCommand("tp @a 4.5 80 4.5 0 -20");
+                context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.END), 400);
+                context.waitFor(client -> EndSnapshotCapture.completedCount() > initialCaptures, 400);
+            } finally {
+                if (NATURAL_LOADING_WITNESS) EndLoadingWitness.finish("Cold End entrance control");
+            }
+            if ((heldArrival || NATURAL_LOADING_WITNESS) && PortalTransitions.endSnapshotCommitCount() != coldCommits)
                 throw new AssertionError("An unvisited End entrance retained an invented destination");
             var endRoute = assertRoute(dir, entrance, "minecraft:the_end", 9);
             assertArrivalAim(entrance, endRoute);
@@ -134,13 +143,13 @@ public final class EndRouteTest implements FabricClientGameTest {
             server.runCommand("execute in minecraft:the_end run tp @a 102.5 90 1.5");
             context.waitFor(client -> client.gui.screen() instanceof WinScreen
                     || client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
-            if (heldArrival && !context.computeOnClient(client -> client.gui.screen() instanceof WinScreen))
+            if ((heldArrival || NATURAL_LOADING_WITNESS) && !context.computeOnClient(client -> client.gui.screen() instanceof WinScreen))
                 throw new AssertionError("The first native End exit credits were bypassed");
             context.runOnClient(client -> {
                 if (client.gui.screen() instanceof WinScreen credits) credits.onClose();
             });
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.OVERWORLD), 400);
-            if (heldArrival && PortalTransitions.endSnapshotCommitCount() != coldCommits)
+            if ((heldArrival || NATURAL_LOADING_WITNESS) && PortalTransitions.endSnapshotCommitCount() != coldCommits)
                 throw new AssertionError("The first credits exit should not use an unwitnessed arrival lease");
             context.waitFor(client -> EndSnapshotCapture.completedCount() > previous, 400);
             var returnRoute = assertRoute(dir, exit, "minecraft:overworld", 8);
@@ -281,7 +290,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     Level.OVERWORLD, 1, heldArrival, true);
             compareLiveLanding(context, Level.OVERWORLD, returnRoute, predictedReturn, 1);
             PortalShowcaseCapture.still(context, "end-return-real-absolute-spawn");
-            if (heldArrival) {
+            if (heldArrival || NATURAL_LOADING_WITNESS) {
                 // Place the new spawn beyond the parity room; an obstructed
                 // spawn would test vanilla's global fallback instead.
                 server.runCommand("fill 23 79 6 29 79 12 minecraft:stone");
@@ -292,9 +301,14 @@ public final class EndRouteTest implements FabricClientGameTest {
                         && PreviewSession.isActiveFor(client.level, exit) && PreviewSession.remainingEndCoverage() == 0, 460);
                 server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
                 long commits = PortalTransitions.endSnapshotCommitCount(), drawn = PortalTransitions.endSnapshotFrameCount();
-                server.runCommand(END_EXECUTE + "tp @a 103.5 90 1.5 115 42");
-                context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
-                        && client.player.position().distanceToSqr(26.5, 80.1, 9.5) < 0.12, 420);
+                if (NATURAL_LOADING_WITNESS) EndLoadingWitness.begin(Level.OVERWORLD);
+                try {
+                    server.runCommand(END_EXECUTE + "tp @a 103.5 90 1.5 115 42");
+                    context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && client.gui.screen() == null
+                            && client.player.position().distanceToSqr(26.5, 80.1, 9.5) < 0.12, 420);
+                } finally {
+                    if (NATURAL_LOADING_WITNESS) EndLoadingWitness.finish("Changed End return control");
+                }
                 context.waitTicks(8);
                 if (PortalTransitions.endSnapshotCommitCount() != commits || PortalTransitions.endSnapshotFrameCount() != drawn)
                     throw new AssertionError("A changed native respawn held the old End destination");
@@ -368,6 +382,17 @@ public final class EndRouteTest implements FabricClientGameTest {
 
     private static void crossWithOptionalHold(ClientGameTestContext context, Runnable cross,
             net.minecraft.resources.ResourceKey<Level> destination, int marker, boolean hold, boolean hideHud) {
+        if (NATURAL_LOADING_WITNESS) {
+            EndLoadingWitness.begin(destination);
+            try {
+                cross.run();
+                context.waitFor(client -> client.level.dimension().equals(destination)
+                        && client.gui.screen() == null, 420);
+            } finally {
+                EndLoadingWitness.finish("Natural End crossing to " + destination.identifier());
+            }
+            return;
+        }
         if (!hold) {
             cross.run();
             return;

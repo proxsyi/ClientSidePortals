@@ -353,7 +353,8 @@ public final class PortalTransitions {
     public static boolean replaceLoadingForeground(Minecraft client, GuiGraphicsExtractor graphics,
                                                    LevelLoadingScreen.Reason reason) {
         Crossing state = loadingState(client, reason);
-        if (state == null || state.instant) return false;
+        if (state == null) return false;
+        if (state.instant) return endLoadingPhase(state) == EndLoadingPhase.COVERED;
         if (state.snapshot != null) {
             if (state.frame == null) return false;
             if (System.nanoTime() - state.committed >= STATUS_GRACE_NS) {
@@ -366,6 +367,26 @@ public final class PortalTransitions {
         if (hide) quietLoadingFrames++;
         else nativeLoadingTextFrames++;
         return hide;
+    }
+
+    /** Read-only presentation phase; native timing and readiness are unchanged. */
+    public enum EndLoadingPhase { NO_MATCHING_HOLD, AWAITING_POSE, AWAITING_FRAME, COVERED }
+
+    public static EndLoadingPhase endLoadingPhase(Minecraft client, LevelLoadingScreen.Reason reason) {
+        return endLoadingPhase(loadingState(client, reason));
+    }
+
+    private static EndLoadingPhase endLoadingPhase(Crossing state) {
+        return classifyEndLoading(state != null && state.endRoute && state.instant && state.snapshot != null,
+                state != null && state.rejectPreview, state != null && state.confirmed,
+                state != null && state.frame != null);
+    }
+
+    static EndLoadingPhase classifyEndLoading(boolean matchingHold, boolean rejected, boolean confirmed,
+                                              boolean submitted) {
+        if (!matchingHold || rejected) return EndLoadingPhase.NO_MATCHING_HOLD;
+        if (!confirmed) return EndLoadingPhase.AWAITING_POSE;
+        return submitted ? EndLoadingPhase.COVERED : EndLoadingPhase.AWAITING_FRAME;
     }
 
     private static Crossing loadingState(Minecraft client, LevelLoadingScreen.Reason reason) {
