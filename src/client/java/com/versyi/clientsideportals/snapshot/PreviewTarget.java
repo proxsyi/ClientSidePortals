@@ -5,6 +5,7 @@ import com.versyi.clientsideportals.render.DetachedPortalRenderer;
 import com.versyi.clientsideportals.render.PortalRasterWindow;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.versyi.clientsideportals.compat.sodium.SodiumOpaqueSampler;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -155,6 +156,7 @@ final class PreviewTarget implements AutoCloseable {
         // The native nearest-style shader helper computes coverage before sampling
         // with a linear, mipmapped sampler, just like the normal terrain pass.
         var terrainSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true);
+        var liveOpaqueSampler = SodiumOpaqueSampler.actual(client);
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var order = new java.util.ArrayList<>(layers);
         order.sort(java.util.Comparator.comparingInt((Layer layer) -> layer.kind().ordinal())
@@ -217,19 +219,25 @@ final class PreviewTarget implements AutoCloseable {
                 target.getDepthTextureView(), OptionalDouble.of(RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE))) {
             if (window != null) pass.enableScissor(window.x(), window.y(), window.width(), window.height());
             ChunkSectionLayer bound = null;
+            com.mojang.renderpearl.api.textures.GpuSampler boundTerrainSampler = null;
             for (Draw draw : draws) {
                 Layer layer = draw.layer;
                 if (bound != layer.kind()) {
                     bound = layer.kind();
+                    boundTerrainSampler = null;
                     var pipeline = switch (bound) {
                         case SOLID -> SOLID;
                         case CUTOUT -> CUTOUT;
                         case TRANSLUCENT -> TRANSLUCENT;
                     };
                     pass.setPipeline(NativeArrivalPipelines.compiled(pipeline));
-                    pass.setUniform("Sampler0", atlas, terrainSampler);
                     pass.setUniform("Sampler2", destinationLightmap, sample);
                     if (!bound.translucent()) pass.setIndexBuffer(sequential.getBuffer(opaqueIndices), sequential.type());
+                }
+                var selected = SodiumOpaqueSampler.forLayer(terrainSampler, liveOpaqueSampler, layer.kind(), layer.frameBridge());
+                if (boundTerrainSampler != selected) {
+                    pass.setUniform("Sampler0", atlas, selected);
+                    boundTerrainSampler = selected;
                 }
                 if (draw.indices != null) pass.setIndexBuffer(draw.indices.buffer(), layer.sort.indexType());
                 pass.setUniform("PortalView", draw.uniforms);
