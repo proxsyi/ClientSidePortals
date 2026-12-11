@@ -29,12 +29,39 @@ record SnapshotTexts(Vec3 position, String text, int lineWidth, int opacity, int
         var info = (PortalDisplayData) entity;
         var display = info.csp$readDisplayVisual();
         var visual = ((PortalTextDisplayData) entity).csp$readTextVisual();
+        return sampledPose(entity.position(), entity.getYRot(), entity.getXRot(), info.csp$readViewRange(),
+                light, display, visual, 1);
+    }
+
+    /** Freeze the client-observed pose at capture, not the synced animation's future endpoint. */
+    static SnapshotTexts sampleClient(TextDisplay entity, int light, float partial) {
+        var info = (PortalDisplayData) entity;
+        var display = entity.renderState();
+        var visual = entity.textRenderState();
+        if (display == null || visual == null) return null; // Vanilla has no submitted visual state yet.
+        float progress = observedProgress(entity.tickCount, info.csp$visualInterpolationStart(),
+                info.csp$visualInterpolationDuration(), partial);
+        var position = entity.tickCount == 0 ? entity.position() : new Vec3(
+                Mth.lerp(partial, entity.xOld, entity.getX()), Mth.lerp(partial, entity.yOld, entity.getY()),
+                Mth.lerp(partial, entity.zOld, entity.getZ()));
+        return sampledPose(position, entity.getYRot(partial), entity.getXRot(partial),
+                info.csp$readViewRange(), light, display, visual, progress);
+    }
+
+    // Same calculation as Display.calculateInterpolationProgress, without writing Display.lastProgress.
+    static float observedProgress(int tick, long start, int duration, float partial) {
+        return duration <= 0 ? 1 : Mth.clamp(((float) (tick - start) + partial) / duration, 0, 1);
+    }
+
+    static SnapshotTexts sampledPose(Vec3 position, float yaw, float pitch, float range, int light,
+                                     Display.RenderState display, TextDisplay.TextRenderState visual,
+                                     float progress) {
         int brightness = display.brightnessOverride();
-        return create(entity.position(), literalVisual(visual.text()), visual.lineWidth(),
-                visual.textOpacity().get(1) & 255, visual.backgroundColor().get(1), visual.flags(),
-                display.billboardConstraints(), entity.getYRot(), entity.getXRot(), info.csp$readViewRange(),
+        return create(position, literalVisual(visual.text()), visual.lineWidth(),
+                visual.textOpacity().get(progress) & 255, visual.backgroundColor().get(progress), visual.flags(),
+                display.billboardConstraints(), yaw, pitch, range,
                 brightness != Display.NO_BRIGHTNESS_OVERRIDE ? brightness : light,
-                display.transformation().get(1).getMatrixCopy());
+                display.transformation().get(progress).getMatrixCopy());
     }
 
     static String literalVisual(Component component) {

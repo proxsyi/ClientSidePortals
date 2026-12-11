@@ -505,9 +505,16 @@ public final class NetherSnapshots {
                 boats.add(visual);
             } else if (entity instanceof net.minecraft.world.entity.Display.TextDisplay label
                     && texts.size() < SnapshotTexts.LIMIT) {
-                var visual = SnapshotTexts.sample(label, visualPosition(level, entity)
-                        .getIntOr("light", net.minecraft.util.LightCoordsUtil.FULL_BRIGHT));
-                if (visual != null) texts.add(visual.toTag());
+                // Match LevelExtractor's freeze/partial-tick choice for this entity.
+                float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(!level.tickRateManager().isEntityFrozen(label));
+                var lightPos = BlockPos.containing(label.getLightProbePosition(partial));
+                int light = LightCoordsUtil.pack(label.isOnFire() ? 15 : level.getBrightness(LightLayer.BLOCK, lightPos),
+                        level.getBrightness(LightLayer.SKY, lightPos));
+                var visual = SnapshotTexts.sampleClient(label, light, partial);
+                if (visual != null) {
+                    var pos = BlockPos.containing(visual.position());
+                    if (included.contains(new ChunkPos(pos.getX() >> 4, pos.getZ() >> 4))) texts.add(visual.toTag());
+                }
             }
         }
         if (columns.isEmpty()) throw new IllegalStateException("No loaded columns for snapshot");

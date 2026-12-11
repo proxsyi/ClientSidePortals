@@ -82,6 +82,21 @@ public final class SnapshotCheck {
         var fixture = new SnapshotTexts(pos, "Read this", 100, 137, 0x60000000, (byte) 0,
                 net.minecraft.world.entity.Display.BillboardConstraints.CENTER, 0, 0, 1, 240,
                 new org.joml.Matrix4f().translate(0, 1, 0));
+        var display = new net.minecraft.world.entity.Display.RenderState(progress ->
+                new com.mojang.math.Transformation(new org.joml.Matrix4f().translate(0, progress * 2, 0)),
+                net.minecraft.world.entity.Display.BillboardConstraints.FIXED,
+                net.minecraft.world.entity.Display.NO_BRIGHTNESS_OVERRIDE, progress -> 0, progress -> 0, -1);
+        var animated = new net.minecraft.world.entity.Display.TextDisplay.TextRenderState(component, 100,
+                progress -> (int) (progress * 200), progress -> (int) (progress * 128) << 24, (byte) 0);
+        float phase = SnapshotTexts.observedProgress(103, 100, 14, 0.5f);
+        var observed = SnapshotTexts.sampledPose(pos, 15, 20, 1, 240, display, animated, phase);
+        var frozen = SnapshotTexts.read(observed.toTag(), pos);
+        require(phase == 0.25f && frozen.transform().m31() == 0.5f && frozen.opacity() == 50
+                && frozen.background() == 0x20000000 && frozen.yaw() == 15 && frozen.pitch() == 20,
+                "text snapshot freezes one consistent native interpolation phase, not the endpoint");
+        require(SnapshotTexts.observedProgress(99, 100, 14, 0.5f) == 0
+                && SnapshotTexts.observedProgress(114, 100, 14, 0.5f) == 1
+                && SnapshotTexts.observedProgress(100, 100, 0, 0.5f) == 1, "native timing clamps before/after animation");
         var valid = fixture.toTag();
         require(!valid.toString().contains("not saved") && !valid.contains("text") && !valid.contains("clickEvent"),
                 "encoded visual text has no component or behavior payload");
