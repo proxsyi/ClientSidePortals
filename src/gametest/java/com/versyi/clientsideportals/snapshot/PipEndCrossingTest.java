@@ -221,8 +221,15 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
             cooldown(server);
             if (ordinary) context.runOnClient(client -> DefaultEndNestedCrossingTest.arm());
             server.runCommand(END + "tp @a 103.5 90 1.26 0 8");
-            context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && watch.held.isDone(), 360);
-            context.waitFor(client -> watch.live.isDone(), 150);
+            try {
+                context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD) && watch.held.isDone(), 360);
+                context.waitFor(client -> watch.live.isDone(), 150);
+            } catch (AssertionError timeout) {
+                if (!ordinary) throw timeout;
+                throw new AssertionError(context.computeOnClient(client -> "Source already published green; held="
+                        + watch.held.isDone() + " live=" + watch.live.isDone() + " "
+                        + DefaultEndNestedCrossingTest.diagnostic()), timeout);
+            }
             if (watch.held.join() < 20 || watch.live.join() < 20
                     || !watch.beforeIdentity.equals(watch.heldIdentity) || !watch.beforeIdentity.equals(watch.liveIdentity))
                 throw new AssertionError("Identity or deeper pixels changed: " + watch.before.join() + "/"

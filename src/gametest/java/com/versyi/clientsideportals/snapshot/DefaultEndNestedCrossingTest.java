@@ -23,12 +23,23 @@ public final class DefaultEndNestedCrossingTest implements FabricClientGameTest 
     private record Region(long frame, float left, float bottom, float right, float top) {}
     private static final class Trace {
         final List<Sample> frames = new ArrayList<>();
+        final List<String> events = new ArrayList<>();
+        final PortalCacheScope scope = PortalCacheScope.current(Minecraft.getInstance());
+        final List<PreviewSession.PipIdentity> sourceLease = PreviewSession.pipCrossingWitness();
+        final long files = PreviewSession.pipRetainFileAttempts();
+        final long rejections = PortalTransitions.rejectedArrivalCount();
+        final long rendered = PortalTransitions.endSnapshotFrameCount();
         final long commits = PortalTransitions.endSnapshotCommitCount();
         final long blends = PortalTransitions.endSnapshotBlendCount();
         final long completed = PortalTransitions.completedCount();
         long lastHeld = PreviewSession.pipHeldFrames(), lastLive = PreviewSession.pipLiveFrames();
         Region region;
         boolean overflow;
+        String lastState;
+        void note(String event) {
+            if (events.size() < 24)
+                events.add("worldFrame=" + PreviewSession.worldFrameCount() + " " + event);
+        }
     }
 
     @Override public void runTest(ClientGameTestContext context) {
@@ -42,6 +53,54 @@ public final class DefaultEndNestedCrossingTest implements FabricClientGameTest 
 
     static void arm() { active = new Trace(); }
     static void disarm() { active = null; }
+
+    public static void retentionEvent(String phase, Minecraft client, net.minecraft.client.multiplayer.ClientLevel destination,
+                                      NetherLanding landing, boolean accepted) {
+        var trace = active;
+        if (trace == null || trace.sourceLease.isEmpty()) return;
+        var observed = PreviewSession.pipCrossingWitness();
+        trace.note(phase + " root=" + (client.level == null ? null : client.level.dimension().identifier())
+                + " expectedWorld=" + (destination == null ? null : destination.dimension().identifier())
+                + " landing=" + landing + " scopeLive=" + (trace.scope != null
+                && trace.scope.equals(PortalCacheScope.current(client)))
+                + " sourceNodes=" + observed.size() + " matchesPreEntry=" + trace.sourceLease.equals(observed)
+                + " retained=" + accepted + " stamp=" + stamp(trace));
+    }
+
+    private static String stamp(Trace trace) {
+        return PreviewSession.pipRetainFileAttempts() == trace.files ? "unattempted"
+                : String.valueOf(PreviewSession.pipLastRetainFiles());
+    }
+
+    private static void progress(Trace trace, Minecraft client) {
+        if (trace.sourceLease.isEmpty()) return;
+        long draws = PortalTransitions.endSnapshotFrameCount() - trace.rendered;
+        long rejected = PortalTransitions.rejectedArrivalCount() - trace.rejections;
+        var state = (client.level == null ? "no world" : client.level.dimension().identifier()) + " "
+                + (client.gui.screen() == null ? "interactive" : client.gui.screen().getClass().getSimpleName())
+                + " commit=" + (PortalTransitions.endSnapshotCommitCount() - trace.commits)
+                + " rejected=" + rejected + " frame=" + (draws > 0)
+                + " stamp=" + stamp(trace)
+                + " heldNow=" + (PreviewSession.pipLastHeldTarget() != null)
+                + " firstLive=" + (PreviewSession.pipLiveFrames() > trace.lastLive)
+                + " finished=" + (PortalTransitions.completedCount() > trace.completed);
+        if (!state.equals(trace.lastState)) {
+            trace.note(state);
+            trace.lastState = state;
+        }
+    }
+
+    static String diagnostic() {
+        var trace = active;
+        if (trace == null) return "no armed nested trace";
+        return "retention/order=" + trace.events + "; sampled first final frames="
+                + trace.frames.stream().limit(10).map(frame -> "#" + frame.frame + " held=" + frame.held
+                        + " live=" + frame.readyLive + " completed=" + frame.completed + " "
+                        + (frame.pixels.isCompletedExceptionally() ? "unmeasurable"
+                        : frame.pixels.getNow(null))).toList()
+                + "; held=" + PreviewSession.pipHeldFrames() + " live=" + PreviewSession.pipLiveFrames()
+                + " renderedDelta=" + (PortalTransitions.endSnapshotFrameCount() - trace.rendered);
+    }
 
     static void camera(LevelRenderContext context, PortalOpening portal) {
         var trace = active;
@@ -73,7 +132,9 @@ public final class DefaultEndNestedCrossingTest implements FabricClientGameTest 
     public static void finalFrame() {
         var trace = active;
         var client = Minecraft.getInstance();
-        if (trace == null || client.level == null || !client.level.dimension().equals(Level.OVERWORLD)) return;
+        if (trace == null) return;
+        progress(trace, client);
+        if (client.level == null || !client.level.dimension().equals(Level.OVERWORLD)) return;
         // A native loading/credits screen is a distinct control, not a visible portal frame.
         if (client.gui.screen() != null) return;
         if (trace.frames.size() >= CAPACITY) { trace.overflow = true; return; }
