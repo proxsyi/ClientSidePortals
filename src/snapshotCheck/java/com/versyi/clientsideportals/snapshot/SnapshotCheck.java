@@ -421,11 +421,52 @@ public final class SnapshotCheck {
                 "existing isolated handoff fixture can still exercise the same resource fences");
     }
 
+    private static void checkExactEndEntryReservation() {
+        record Identity(String world, String aperture, Object revision) {}
+        var revision = new Object();
+        var expected = new Identity("private fixture", "exact eight End tiles", revision);
+        var changedShape = new Identity("private fixture", "different nine End tiles", revision);
+        var differentWorld = new Identity("different world", expected.aperture, revision);
+        var changedRouteOrSettings = new Identity(expected.world, expected.aperture, new Object());
+        var reserve = new EndGraphEntry<Identity, Object>();
+        var submitted = new Object();
+        long t = 500_000_000L;
+        reserve.reserve(expected, submitted, 392, t, true, 393, t + 16_000_000L);
+        require(reserve.pending() && reserve.take(expected, true, 394, t + 33_000_000L) == submitted,
+                "recent actually submitted graph survives exactly the observed entry frames");
+        require(!reserve.pending() && reserve.take(expected, true, 394, t + 33_000_000L) == null,
+                "single use; consumed reservation cannot be recovered after adoption or decline");
+        for (var changed : java.util.List.of(changedShape, differentWorld, changedRouteOrSettings)) {
+            reserve.reserve(expected, submitted, 392, t, true, 393, t + 16_000_000L);
+            require(reserve.take(changed, true, 394, t + 33_000_000L) == null
+                            && reserve.take(expected, true, 394, t + 33_000_000L) == null,
+                    "wrong world, shape, snapshot or settings cancels rather than returning the reservation");
+        }
+        reserve.reserve(expected, submitted, 392, t, false, 393, t + 16_000_000L);
+        require(!reserve.pending(), "not at the physical aperture cannot arm");
+        reserve.reserve(expected, submitted, 392, t, true, 393, t + 16_000_000L);
+        reserve.validate(expected, false, 394, t + 33_000_000L);
+        require(!reserve.pending(), "breaking contact immediately clears");
+        reserve.reserve(expected, submitted, 392, t, true, 393, t + 16_000_000L);
+        reserve.validate(expected, true, 395, t + 49_000_000L);
+        require(!reserve.pending(), "third frame expires");
+        reserve.reserve(expected, submitted, 392, t, true, 393, t + 16_000_000L);
+        require(reserve.take(expected, true, 394, t + 151_000_000L) == null,
+                "paused/very slow frames cannot retain indefinitely");
+        reserve.reserve(expected, null, 392, t, true, 393, t + 16_000_000L);
+        require(!reserve.pending(), "no actual submission means no reservation");
+        reserve.reserve(expected, submitted, 392, t, true, 393, t + 16_000_000L);
+        reserve.clear();
+        require(reserve.take(expected, true, 394, t + 33_000_000L) == null,
+                "explicit opt-out or replacement clears immediately");
+    }
+
     public static void main(String[] args) throws Exception {
         RememberedEndOpeningsCheck.run();
         checkJoinPreviewWindow();
         EndApertureCameraCheck.run();
         checkDefaultEndBranchOwnership();
+        checkExactEndEntryReservation();
         checkPipClip();
         PipProjectiveCheck.verify();
         com.versyi.clientsideportals.pip.PortalCrossingResourcesCheck.verify();
