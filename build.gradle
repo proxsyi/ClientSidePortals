@@ -383,3 +383,13 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.loopbackPort', loopbackPort.get()
     }
 }
+
+// Standalone pure eligibility checks; never starts Minecraft or changes fixture selection.
+tasks.register('checkPackagedLocalPortalBetaPolicy', JavaExec) {
+    dependsOn tasks.named('snapshotCheckClasses')
+    classpath = sourceSets.snapshotCheck.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+    mainClass = 'com.versyi.clientsideportals.compat.beta.PackagedBetaPolicyCheck'
+}
