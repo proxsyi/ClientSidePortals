@@ -132,16 +132,16 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
                         saved = SnapshotTexts.read(tag, pos);
                     }
                     require(saved != null, "real outgoing capture recorded the witness label");
-                    screenshot(target, heldNative);
+                    screenshot(target, heldNative, "native-mid-animation");
                 } else if (capturedMid && progress == 1 && Math.abs(x - SHIFT) < 0.001) {
                     capturedEnd = true;
                     verifyCamera(camera);
-                    screenshot(target, endpoint);
+                    screenshot(target, endpoint, "native-commanded-endpoint");
                 }
             } else if (armBaseline && !capturedEmpty) {
                 capturedEmpty = true;
                 verifyCamera(camera);
-                screenshot(target, empty);
+                screenshot(target, empty, "empty-control");
             } else if (armReplay && !capturedReplay) {
                 capturedReplay = true;
                 verifyCamera(camera);
@@ -149,7 +149,7 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
                 PortalTexts.drawDetached(client, encoder, target, clip, new Vector4f(0, 0, 0, 1),
                         camera.pos, Vec3.ZERO, client.gameRenderer.levelLightmap(), List.of(saved), angles);
                 encoder.submit();
-                screenshot(target, replay);
+                screenshot(target, replay, "first-detached-replay");
             }
         }
 
@@ -161,9 +161,15 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
         }
     }
 
-    private static void screenshot(com.mojang.blaze3d.pipeline.RenderTarget target, CompletableFuture<Pixels> out) {
+    private static void screenshot(com.mojang.blaze3d.pipeline.RenderTarget target, CompletableFuture<Pixels> out, String name) {
         Screenshot.takeScreenshot(target, image -> {
             try (image) {
+                var media = System.getProperty("clientSidePortals.mediaDir", "");
+                if (!media.isBlank()) {
+                    var directory = java.nio.file.Path.of(media);
+                    java.nio.file.Files.createDirectories(directory);
+                    image.writeToFile(directory.resolve(name + ".png"));
+                }
                 var width = image.getWidth(); var height = image.getHeight();
                 var data = image.getPixels();
                 long sx = 0, sy = 0;
@@ -175,7 +181,7 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
                 }
                 out.complete(new Pixels(width, height, count,
                         count == 0 ? Double.NaN : sx / (double) count, count == 0 ? Double.NaN : sy / (double) count));
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | java.io.IOException failure) {
                 out.completeExceptionally(failure);
             }
         });
