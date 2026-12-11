@@ -45,7 +45,12 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
             server.runCommand("summon minecraft:text_display 0.5 82.45 4 {Tags:[\"" + TAG
                     + "\"],billboard:\"center\",text:{text:\"" + NAME
                     + "\",color:\"white\"},background:-16711681,brightness:{block:15,sky:15}}");
+            server.runCommand("data get entity @e[tag=" + TAG + ",limit=1] text");
+            context.waitFor(client -> label(client) != null, 100);
             context.waitFor(client -> label(client) != null && label(client).textRenderState() != null, 100);
+            var actualText = context.computeOnClient(client -> label(client).textRenderState().text().getString());
+            require(actualText.equals(NAME), "fixture acquired correct native label", actualText);
+            context.waitTicks(3);
             witness.armNative = true;
             server.runCommand("data merge entity @e[tag=" + TAG + ",limit=1] {start_interpolation:0,"
                     + "interpolation_duration:50,transformation:{translation:[1.6f,0f,0f],"
@@ -83,8 +88,7 @@ public final class AnimatedLabelWitnessTest implements FabricClientGameTest {
     private static TextDisplay label(Minecraft client) {
         if (client.level == null) return null;
         for (var entity : client.level.entitiesForRendering()) {
-            if (entity instanceof TextDisplay text && text.position().distanceToSqr(LABEL_POSITION) < .001
-                    && text.textRenderState() != null && text.textRenderState().text().getString().equals(NAME)) return text;
+            if (entity instanceof TextDisplay text && text.position().distanceToSqr(LABEL_POSITION) < .09) return text;
         }
         return null;
     }
