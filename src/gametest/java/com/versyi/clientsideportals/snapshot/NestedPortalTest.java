@@ -88,23 +88,23 @@ public final class NestedPortalTest implements FabricClientGameTest {
                     client.player.getEyePosition(), 2));
             writeEnd(dir, endOpening, end, 103.5, 113, 7.5, 0, 0, "minecraft:the_end");
             writeEnd(dir, outer, overworld, 1, 127, 1.5, 0, 0, "minecraft:overworld");
-            long framesBeforeMissing = context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount());
+            long framesBeforeMissing = context.computeOnClient(client -> nestedWork());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, outer)
                     && PreviewSession.endFrameCount() > 2, 240);
             context.waitTicks(12);
-            if (context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount()) != framesBeforeMissing)
+            if (context.computeOnClient(client -> nestedWork()) != framesBeforeMissing)
                 throw new AssertionError("A nested portal without a cache was rendered");
 
             write(netherFile, nether);
             assertNestedDraw(context, outer, "Nether portal inside End preview");
             int[] showing = sample(context);
             context.runOnClient(client -> System.setProperty("clientSidePortals.testNestedPortalPreviews", "false"));
-            long disabled = context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount());
+            long disabled = context.computeOnClient(client -> nestedWork());
             try {
                 context.waitTicks(8);
                 int[] vanilla = sample(context);
-                if (context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount()) != disabled)
+                if (context.computeOnClient(client -> nestedWork()) != disabled)
                     throw new AssertionError("Opted-out child continued rendering");
                 int different = 0, linkedGold = 0;
                 for (int i = 0; i < showing.length; i++) {
@@ -123,9 +123,9 @@ public final class NestedPortalTest implements FabricClientGameTest {
             // Face away: an offscreen outer opening can never draw or composite its child.
             server.runCommand(END + "tp @a 103.5 119 1.5 0 -90");
             context.waitFor(client -> client.player.getXRot() < -80, 100);
-            long before = context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount());
+            long before = context.computeOnClient(client -> nestedWork());
             context.waitTicks(8);
-            if (context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount()) != before)
+            if (context.computeOnClient(client -> nestedWork()) != before)
                 throw new AssertionError("An offscreen outer portal drew a nested frame");
 
             // Rebind the same outer opening to another confirmed landing view whose
@@ -150,21 +150,36 @@ public final class NestedPortalTest implements FabricClientGameTest {
             server.runCommand(NETHER + "tp @a 1 144.9 0.5 0 0");
             context.waitFor(client -> client.level.dimension().equals(Level.NETHER)
                     && client.player.getY() > 144.5 && client.level.getBlockState(NETHER_OUTER).is(Blocks.NETHER_PORTAL), 240);
-            long nestedBeforeNether = context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount());
+            long nestedBeforeNether = context.computeOnClient(client -> nestedWork());
             long outerBeforeNether = context.computeOnClient(client -> PreviewSession.frameCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, netherOuter)
                     && PreviewSession.frameCount() > outerBeforeNether + 2, 350);
             context.waitTicks(16);
-            if (context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount()) != nestedBeforeNether)
+            if (context.computeOnClient(client -> nestedWork()) != nestedBeforeNether)
                 throw new AssertionError("A route which reverses directly to the outer opening was rendered");
             // Preserve geometry and view; only the confirmed link changes from a cycle
             // back to the outer portal to a different destination portal.
             nether.put("destination", netherOtherExit.toTag());
             write(netherFile, nether);
-            context.waitFor(client -> PreviewSession.nestedCompositeFrameCount() > nestedBeforeNether + 2, 350);
+            boolean graph = context.computeOnClient(client -> PreviewSession.normalPipMode(client)
+                    == com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.GRAPH);
+            context.waitFor(client -> graph
+                    ? nestedWork() > nestedBeforeNether && PipNaturalGraphTest.proofs().stream()
+                            .anyMatch(proof -> proof.depth() == 2 && netherOpening.equals(proof.opening()))
+                    : presentedNested(nestedBeforeNether), 350);
             org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info("Nether portal inside Nether preview rendered a confirmed nested view");
         }
+    }
+
+    private static long nestedWork() {
+        return PreviewSession.nestedCompositeFrameCount() + PreviewSession.pipDrawCount();
+    }
+
+    private static boolean presentedNested(long before) {
+        // Legacy does repeated submits. The graph may publish a complete static
+        // attachment once and keep using it; insist on outgoing runtime proof.
+        return nestedWork() > before && !PipNaturalGraphTest.proofs().isEmpty() || nestedWork() > before + 2;
     }
 
     private static boolean gold(int pixel) {
@@ -173,10 +188,10 @@ public final class NestedPortalTest implements FabricClientGameTest {
     }
 
     private static void assertNestedDraw(ClientGameTestContext context, EndPortalPatch outer, String name) {
-        long before = context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount());
+        long before = context.computeOnClient(client -> nestedWork());
         context.runOnClient(client -> AutomaticPreviews.enable(true));
         context.waitFor(client -> PreviewSession.isActiveFor(client.level, outer)
-                && PreviewSession.nestedCompositeFrameCount() > before + 2, 350);
+                && presentedNested(before), 350);
         org.slf4j.LoggerFactory.getLogger("client_side_portals_test").info("{} rendered a confirmed nested view", name);
     }
 
