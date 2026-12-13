@@ -83,6 +83,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             var readback = colors(context, left, right, deep);
             if (Arrays.stream(readback).anyMatch(number -> number < 20))
                 throw new AssertionError("Missing red/cyan/lime in its own root polygon: " + Arrays.toString(readback));
+            verifyNestedSplashPotionMotion(context, server);
             position(server, OW, -1.5, -47);
             context.waitFor(client -> client.player.getYRot() < -45 && proof(LEFT) == null && proof(RIGHT) != null, 160);
             var rightOnly = context.computeOnClient(client -> proof(RIGHT));
@@ -120,6 +121,59 @@ public final class PipBranchTest implements FabricClientGameTest {
         }));
         context.waitFor(client -> result.isDone(), 100);
         return result.join();
+    }
+
+    private static void verifyNestedSplashPotionMotion(ClientGameTestContext context, TestServerContext server) {
+        var id = new java.util.UUID(0, 63014);
+        long startsStart = context.computeOnClient(client -> PortalProjectiles.startedCount());
+        long drawStart = context.computeOnClient(client -> PortalProjectiles.itemDrawCount());
+        String state = context.computeOnClient(client -> "projectiles=" + com.versyi.clientsideportals.config.PortalSettings.projectilePreviews()
+                + ", " + PreviewSession.pipStageSummary());
+        if (!state.startsWith("projectiles=true")) throw new AssertionError("Projectile preview default was not on: " + state);
+        // Preserve the native entity in the host level while the captured inner portal remains visible.
+        // Otherwise vanilla transfers it before a nested view can sample its motion.
+        server.runCommand(OW + "fill -10 145 20 -6 158 20 minecraft:air");
+        server.runCommand(OW + "summon minecraft:splash_potion -8 151 18 {UUID:[I;0,0,0,63014],NoGravity:1b,Motion:[0d,0d,0.7d],Item:{id:\"minecraft:splash_potion\",count:1}}");
+        try {
+            var first = potionPosition(server, id);
+            context.waitTicks(1);
+            var second = potionPosition(server, id);
+            if (first == null || second == null || first.distanceToSqr(second) < 0.05)
+                throw new AssertionError("Stock splash potion did not provide two distinct native movement samples: "
+                        + first + " -> " + second);
+            try {
+                context.waitFor(client -> PortalProjectiles.itemDrawCount() > drawStart, 50);
+            } catch (AssertionError timeout) {
+                long started = context.computeOnClient(client -> PortalProjectiles.startedCount() - startsStart);
+                long nativeDraws = context.computeOnClient(client -> PortalProjectiles.drawCount());
+                long itemDraws = context.computeOnClient(client -> PortalProjectiles.itemDrawCount() - drawStart);
+                String current = context.computeOnClient(client -> "projectiles="
+                        + com.versyi.clientsideportals.config.PortalSettings.projectilePreviews()
+                        + ", " + PreviewSession.pipStageSummary());
+                var overworld = potionPosition(server, id);
+                var nether = server.computeOnServer(instance -> {
+                    var potion = instance.getLevel(Level.NETHER).getEntity(id);
+                    return potion == null ? null : potion.position();
+                });
+                throw new AssertionError("Nested splash-potion render missing; cueStarts=" + started
+                        + ", nativeDraws=" + nativeDraws + ", itemDraws=" + itemDraws
+                        + ", Overworld=" + overworld + ", Nether=" + nether + ", " + current, timeout);
+            }
+            long draws = context.computeOnClient(client -> PortalProjectiles.itemDrawCount() - drawStart);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "NESTED_SPLASH_POTION_MOTION native position {} -> {}; Minecraft item-render submissions={}",
+                    first, second, draws);
+        } finally {
+            server.runCommand(OW + "kill @e[type=minecraft:splash_potion]");
+            server.runCommand(N + "kill @e[type=minecraft:splash_potion]");
+        }
+    }
+
+    private static net.minecraft.world.phys.Vec3 potionPosition(TestServerContext server, java.util.UUID id) {
+        return server.computeOnServer(instance -> {
+            var potion = instance.getLevel(Level.OVERWORLD).getEntity(id);
+            return potion == null ? null : potion.position();
+        });
     }
 
     private static void capture(ClientGameTestContext context, Runnable waitForChunks, TestServerContext server, Path cache,

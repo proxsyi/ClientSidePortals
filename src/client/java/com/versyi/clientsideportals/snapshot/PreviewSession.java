@@ -1792,6 +1792,7 @@ final class PreviewSession {
                 var extent = activeExtents.get(item.id());
                 if (item.depth() == 1 || extent == null) continue;
                 var scene = available.get(item.view().work());
+                tickNestedProjectiles(client, scene.edge.scene);
                 // Hidden speculative uploads are not inputs to this paint. The
                 // already selected immutable buffer references are the real geometry witness.
                 var childOpening = order.isEmpty() ? null : order.getLast().view.edge.prepared.nether();
@@ -1801,6 +1802,13 @@ final class PreviewSession {
             }
             return order.isEmpty() ? null : new PipFrame(List.copyOf(order),
                     new PipDepth(1, frame.width(), frame.height()), outer);
+        }
+
+        private static void tickNestedProjectiles(Minecraft client, Active scene) {
+            if (scene == null || client.level == null || scene.level != client.level
+                    || scene.viewer == null || scene.destination == null) return;
+            if (!scene.viewer.dimension().equals(client.level.dimension().identifier().toString())) return;
+            scene.projectiles.tick(client, client.level, scene.viewer, scene.destination);
         }
 
         private PortalCacheScope refreshScope(Minecraft client) {
@@ -1892,6 +1900,7 @@ final class PreviewSession {
                 var children = List.copyOf(parents.getOrDefault(occurrence.id(), List.of()));
                 var childFilms = new java.util.HashSet<PortalOpening>();
                 for (var child : children) if (child.film != null) childFilms.add(child.film);
+                tickNestedProjectiles(client, current.view.edge.scene);
                 var paint = new PipPaint(current.paint.work, current.paint.extent, current.paint.visible,
                         PipDynamics.observe(client, current.view, Set.copyOf(childFilms), now));
                 draws.add(new PipBranchDraw(new PipRenderable(current.view, current.depth, paint), children));
