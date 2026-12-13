@@ -230,6 +230,10 @@ def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPr
 def customDimensionFixtureOnly = providers.gradleProperty('portalCustomDimensionFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
 def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').isPresent()
+def warmBeforeTurnFixtureOnly = providers.gradleProperty('portalWarmBeforeTurnFixtureOnly').isPresent()
+def nativeProjectileFixtureOnly = providers.gradleProperty('portalNativeProjectileFixtureOnly').isPresent()
+if (warmBeforeTurnFixtureOnly && nativeProjectileFixtureOnly)
+    throw new GradleException('Run the warm-before-turn and native-projectile fixtures separately.')
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipVerticalFixtureOnly', pipVerticalFixtureOnly)
     inputs.property('portalPipMixedFixtureOnly', pipMixedFixtureOnly)
@@ -274,6 +278,8 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalIrisDiagnostic', irisDiagnostic)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
     inputs.property('portalContentFixturesOnly', contentFixturesOnly)
+    inputs.property('portalWarmBeforeTurnFixtureOnly', warmBeforeTurnFixtureOnly)
+    inputs.property('portalNativeProjectileFixtureOnly', nativeProjectileFixtureOnly)
     if (contentFixturesOnly && (endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly
             || arrivalReplayIsolation || weatherFixtureOnly || !!irisRoute || netherPropsFixtureOnly
             || turnbackFixtureOnly || timedArrivalFixtureOnly || customDimensionFixtureOnly))
@@ -296,8 +302,10 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (defaultEndNestedFixtureOnly || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
-            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) {
+            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly
+            || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly) {
         def route = defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
+                : warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly ? 'UnequalFrameTest'
                 : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
@@ -382,6 +390,10 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.previewWeather', 'true'
     if (providers.gradleProperty('portalBetaFixtureOnly').isPresent())
         systemProperty 'clientSidePortals.betaFixtureOnly', 'true'
+    if (warmBeforeTurnFixtureOnly)
+        systemProperty 'clientSidePortals.testWarmBeforeTurnOnly', 'true'
+    if (nativeProjectileFixtureOnly)
+        systemProperty 'clientSidePortals.testNativeProjectileFixtureOnly', 'true'
     if (nestedEndHandoffFixture)
         systemProperty 'clientSidePortals.testNestedEndHandoff', 'true'
     if (providers.gradleProperty('portalTextFixture').isPresent())

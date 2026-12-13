@@ -83,6 +83,23 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             assertLink(folder, LARGE, SMALL);
             server.runCommand("tp @a 4.0 82 -6.0 0 -6");
             verifyAperture(context, LARGE, "beta-large-to-small");
+            if (Boolean.getBoolean("clientSidePortals.testWarmBeforeTurnOnly")) {
+                verifyOutlineSuppression(context);
+                verifyCapturedRoots(folder);
+                verifyObservedProjectile(context, server);
+                verifyThrownProjectiles(context, server);
+                verifyProjectilePreviewOptOut(context, server);
+                verifyPropsThroughPortal(context, server);
+                recordRootsWhileWalking(context, server);
+                verifyWarmBeforeTurn(context, server);
+                return;
+            }
+            if (Boolean.getBoolean("clientSidePortals.testNativeProjectileFixtureOnly")) {
+                verifyObservedProjectile(context, server);
+                verifyThrownProjectiles(context, server);
+                verifyProjectilePreviewOptOut(context, server);
+                return;
+            }
             if ("shadow".equals(System.getProperty("clientSidePortals.irisDiagnostic"))) {
                 IrisShadowStockProbe.verify(context, LARGE);
                 return;
@@ -344,10 +361,41 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
             throw new AssertionError("Portal drew outside its view while warming nearby cached sections");
         PortalShowcaseCapture.still(context, "preload-facing-away");
+        long worldFramesBeforeTurn = context.computeOnClient(client -> PreviewSession.worldFrameCount());
+        long fallbackFramesBeforeTurn = context.computeOnClient(client -> PreviewSession.firstVisibleFallbackFrames());
         server.runCommand("tp @a 4.0 82 -1.0 0 0");
-        context.waitFor(client -> PreviewSession.frameCount() > frames, 20);
+        try {
+            context.waitFor(client -> PreviewSession.frameCount() > frames, 20);
+        } catch (AssertionError timeout) {
+            String observed = context.computeOnClient(client -> {
+                var player = client.player;
+                return "dimension=" + (client.level == null ? null : client.level.dimension())
+                        + ", position=" + (player == null ? null : player.position())
+                        + ", yaw=" + (player == null ? null : player.getYRot())
+                        + ", pitch=" + (player == null ? null : player.getXRot())
+                        + ", screen=" + (client.gui == null ? null : client.gui.screen())
+                        + ", auto=" + AutomaticPreviews.enabled()
+                        + ", active=" + PreviewSession.isActiveFor(client.level, LARGE)
+                        + ", prepared=" + PreviewSession.isPreparedFor(client.level, LARGE)
+                        + ", meshed=" + PreviewSession.meshedSectionCount()
+                        + ", frames=" + PreviewSession.frameCount()
+                        + ", worldFrames=" + PreviewSession.worldFrameCount()
+                        + ", fallbackFrames=" + PreviewSession.firstVisibleFallbackFrames()
+                        + ", traversal=" + PreviewSession.lastTraversal();
+            });
+            throw new AssertionError("No first visible preview frame within the unchanged 20-tick turn window; "
+                    + "frameDelta=" + (context.computeOnClient(client -> PreviewSession.frameCount()) - frames)
+                    + ", worldFrameDelta=" + (context.computeOnClient(client -> PreviewSession.worldFrameCount()) - worldFramesBeforeTurn)
+                    + ", fallbackDelta=" + (context.computeOnClient(client -> PreviewSession.firstVisibleFallbackFrames()) - fallbackFramesBeforeTurn)
+                    + "; " + observed, timeout);
+        }
+        long visibleFrameDelta = context.computeOnClient(client -> PreviewSession.frameCount()) - frames;
+        long renderedFrameDelta = context.computeOnClient(client -> PreviewSession.worldFrameCount()) - worldFramesBeforeTurn;
+        int warmedSections = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Nearby hidden Nether preview preloaded multiple sections, drew nothing until the turn");
+                "Nearby hidden Nether preview passed unchanged 20-tick first-frame check: offscreenFrameDelta=0, "
+                        + "visibleFrameDelta={}, worldRenderFrameDelta={}, warmedSections={}",
+                visibleFrameDelta, renderedFrameDelta, warmedSections);
         PortalShowcaseCapture.clip(context, "preloaded-portal", 20, 1);
     }
 
