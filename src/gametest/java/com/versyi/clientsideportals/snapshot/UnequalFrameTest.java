@@ -356,8 +356,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         context.waitTicks(8);
         long frames = context.computeOnClient(client -> PreviewSession.frameCount());
         context.runOnClient(client -> AutomaticPreviews.enable(true));
-        context.waitFor(client -> PreviewSession.isPreparedFor(client.level, LARGE)
-                && PreviewSession.meshedSectionCount() > 1, 180);
+        context.waitFor(client -> PreviewSession.hasWarmTurnView(client.level, LARGE), 180);
         if (context.computeOnClient(client -> PreviewSession.frameCount()) != frames)
             throw new AssertionError("Portal drew outside its view while warming nearby cached sections");
         PortalShowcaseCapture.still(context, "preload-facing-away");

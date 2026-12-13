@@ -474,6 +474,17 @@ final class PreviewSession {
                 || adoptedHandoff(level, portal);
     }
 
+    static boolean hasWarmTurnView(ClientLevel level, PortalOpening portal) {
+        Active session = active;
+        if (session == null || session.level != level || !portal.equals(session.viewer)
+                || session.turnView == null || session.plan == null) return false;
+        for (SectionPos section : session.plan.candidates) {
+            if (!session.resident.containsKey(section) && session.turnView.includes(session.anchor, section, false))
+                return false;
+        }
+        return true;
+    }
+
     static boolean isActiveFor(ClientLevel level, EndPortalPatch portal) {
         return active != null && active.level == level && portal.equals(active.endOpening)
                 || adoptedHandoff(level, portal);
