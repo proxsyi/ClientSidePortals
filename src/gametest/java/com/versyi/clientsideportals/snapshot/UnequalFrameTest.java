@@ -13,7 +13,10 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.arrow.Arrow;
 import net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -34,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 
 @SuppressWarnings("UnstableApiUsage")
 public final class UnequalFrameTest implements FabricClientGameTest {
+    private static final String OW = "execute in minecraft:overworld run ";
     private static final PortalOpening LARGE = new PortalOpening("minecraft:overworld",
             new BlockPos(0, 81, 2), Direction.Axis.X, 8, 6);
     private static final PortalOpening SMALL = new PortalOpening("minecraft:the_nether",
@@ -453,21 +457,89 @@ public final class UnequalFrameTest implements FabricClientGameTest {
     private static void verifyObservedProjectile(ClientGameTestContext context, TestServerContext server) {
         long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
         long drawn = context.computeOnClient(client -> PortalProjectiles.modelDrawCount());
-        server.runCommand("summon minecraft:arrow 4.3 84 0 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b}");
-        if (PortalShowcaseCapture.enabled()) PortalShowcaseCapture.clip(context, "beta-projectile", 26, 1);
-        context.waitFor(client -> PortalProjectiles.startedCount() == started + 1
-                && PortalProjectiles.modelDrawCount() > drawn, 120);
-        if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
-            throw new AssertionError("Render-only projectile preview moved the observer");
-        context.waitTicks(12);
-        long finalDraws = context.computeOnClient(client -> PortalProjectiles.modelDrawCount());
-        context.waitTicks(6);
-        if (context.computeOnClient(client -> PortalProjectiles.modelDrawCount()) != finalDraws)
-            throw new AssertionError("Render-only arrow cue outlived its short preview");
-        LoggerFactory.getLogger("client_side_portals_test").info(
-                "Locally observed vanilla arrow produced one bounded native-model render-only cue through the unequal frame, then expired ({} draw samples)",
-                finalDraws - drawn);
+        server.runCommand("clear @a minecraft:arrow");
+        server.runCommand(OW + "fill 4 80 4 5 85 4 minecraft:stone");
+        int id = -1;
+        try {
+            var staged = new Vec3(4.3, 84, 0.2);
+            id = server.computeOnServer(instance -> {
+                var level = instance.overworld();
+                var type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.withDefaultNamespace("arrow"));
+                if (!(type.create(level, EntitySpawnReason.COMMAND) instanceof Arrow arrow))
+                    throw new AssertionError("Could not create the stock pickup arrow");
+                arrow.setPos(staged);
+                arrow.setDeltaMovement(0, 0, 0.98);
+                arrow.setPortalCooldown(200);
+                arrow.pickup = AbstractArrow.Pickup.ALLOWED;
+                arrow.addTag("csp_native_arrow_lifecycle");
+                if (!level.addFreshEntity(arrow)) throw new AssertionError("Could not launch the stock pickup arrow");
+                return arrow.getId();
+            });
+            int watched = id;
+            var trajectory = new java.util.ArrayList<Double>();
+            trajectory.add(staged.z);
+            double plane = LARGE.corner().getZ() + 0.5;
+            context.waitFor(client -> {
+                if (client.level.getEntity(watched) instanceof Arrow arrow) trajectory.add(arrow.getZ());
+                return trajectory.stream().anyMatch(z -> z > plane)
+                        && PortalProjectiles.startedCount() == started + 1
+                        && PortalProjectiles.modelDrawCount() > drawn;
+            }, 120);
+            if (trajectory.stream().noneMatch(z -> z <= plane) || trajectory.stream().noneMatch(z -> z > plane))
+                throw new AssertionError("The same vanilla arrow did not cross the aperture plane: " + trajectory);
+            if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
+                throw new AssertionError("Render-only projectile preview moved the observer");
+            PortalShowcaseCapture.still(context, "csp-native-arrow-portal-cue");
+            context.waitTicks(12);
+            var impact = arrowState(server, watched);
+            if (!impact.present() || impact.motion().lengthSqr() > 1e-8
+                    || impact.pickup() != AbstractArrow.Pickup.ALLOWED || impact.nearbyArrows() != 1
+                    || impact.position().z < plane + 0.5 || impact.position().z >= 4.5)
+                throw new AssertionError("Vanilla arrow did not settle pickupable against the real wall: " + impact);
+            long settledDraws = context.computeOnClient(client -> PortalProjectiles.drawCount());
+            long settledStarts = context.computeOnClient(client -> PortalProjectiles.startedCount());
+            context.waitTicks(242);
+            var aged = arrowState(server, watched);
+            if (!aged.present() || aged.pickup() != AbstractArrow.Pickup.ALLOWED
+                    || aged.motion().lengthSqr() > 1e-8 || aged.position().distanceTo(impact.position()) > 1e-5
+                    || aged.nearbyArrows() != 1
+                    || context.computeOnClient(client -> PortalProjectiles.drawCount()) != settledDraws
+                    || context.computeOnClient(client -> PortalProjectiles.startedCount()) != settledStarts)
+                throw new AssertionError("A settled vanilla arrow changed or was replayed after 242 ticks: " + aged);
+
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(200));
+            server.runCommand(OW + "tp @a 4.3 83.5 3.2 0 0");
+            context.waitFor(client -> client.level.getEntity(watched) == null
+                    && client.player.getInventory().contains(Items.ARROW.getDefaultInstance()), 80);
+            boolean pickedUp = server.computeOnServer(instance -> instance.getPlayerList().getPlayers().getFirst()
+                    .getInventory().contains(Items.ARROW.getDefaultInstance())
+                    && instance.overworld().getEntity(watched) == null);
+            if (!pickedUp) throw new AssertionError("The player could not pick up the same settled vanilla arrow");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Stock arrow crossed the aperture and drew through the shared model path; vanilla wall impact left one pickupable arrow settled for 242 ticks, then the player recovered it; no cue was replayed");
+        } finally {
+            if (id >= 0) server.runCommand(OW + "kill @e[tag=csp_native_arrow_lifecycle]");
+            server.runCommand(OW + "fill 4 80 4 5 85 4 minecraft:air");
+            server.runCommand(OW + "clear @a minecraft:arrow");
+            server.runCommand(OW + "tp @a 4.0 82 -6.0 0 -6");
+            server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
+        }
     }
+
+    private static ArrowState arrowState(TestServerContext server, int id) {
+        return server.computeOnServer(instance -> {
+            var level = instance.overworld();
+            var entity = level.getEntity(id);
+            if (!(entity instanceof Arrow arrow))
+                return new ArrowState(false, Vec3.ZERO, Vec3.ZERO, null, 0);
+            int nearby = level.getEntitiesOfClass(Arrow.class, new net.minecraft.world.phys.AABB(3, 79, 0, 6, 88, 6),
+                    candidate -> true).size();
+            return new ArrowState(true, arrow.position(), arrow.getDeltaMovement(), arrow.pickup, nearby);
+        });
+    }
+
+    private record ArrowState(boolean present, Vec3 position, Vec3 motion, AbstractArrow.Pickup pickup,
+                              int nearbyArrows) {}
 
     private static void verifyThrownProjectiles(ClientGameTestContext context, TestServerContext server) {
         verifyProjectileCue(context, server, "snowball", ProjectileGeometry.ITEM);
