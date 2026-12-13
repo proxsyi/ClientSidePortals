@@ -2380,7 +2380,7 @@ final class PreviewSession {
     private record PipRenderable(PipView view, int depth, PipPaint paint) {
         void copyTo(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                     com.mojang.blaze3d.pipeline.RenderTarget target) {
-            pipCompositeCalls++;
+            if (PIP_VERTICAL_FIXTURE) pipCompositeCalls++;
             var geometry = view.geometry;
             var texture = view.edge.scene.target.target();
             var request = geometry.aperture() == null
@@ -2395,7 +2395,7 @@ final class PreviewSession {
 
         @Override public void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                   com.mojang.blaze3d.pipeline.RenderTarget outerTarget) {
-            pipFrameDrawCalls++;
+            if (PIP_VERTICAL_FIXTURE) pipFrameDrawCalls++;
             PipRenderable child = null;
             var sizes = new ArrayList<PipDepth>();
             var changed = new java.util.StringJoiner("; ");

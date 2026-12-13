@@ -3,6 +3,7 @@ package com.versyi.clientsideportals.snapshot;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -20,7 +21,6 @@ import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import org.joml.Matrix4f;
-import org.joml.Vector4f;
 
 /** A straight four-aperture sightline over scoped, exact saved Nether links. No production activation. */
 @SuppressWarnings("UnstableApiUsage")
@@ -116,18 +116,21 @@ public final class PipVerticalTest implements FabricClientGameTest {
             // A stationary camera can still contain animated portal films; allow
             // those visible layers to refresh, then verify offscreen children stop.
             long animated = context.computeOnClient(client -> PreviewSession.pipDrawCount());
+            long visibleFrameDraws = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
+            long visibleComposites = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
             context.waitTicks(6);
-            if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) <= animated)
-                throw new AssertionError("Stationary visible PIP failed to refresh its animated portal film");
+            if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) <= animated
+                    || context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount()) <= visibleFrameDraws
+                    || context.computeOnClient(client -> PreviewSession.pipCompositeCallCount()) <= visibleComposites)
+                throw new AssertionError("Visible nested PIP failed to refresh and compose its animated portal film");
             position(server, OW, -1.5, 180);
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 80);
-            context.waitFor(client -> {
-                var camera = client.gameRenderer.mainCamera();
-                var clip = camera.getViewRotationProjectionMatrix(new Matrix4f());
-                var offset = NetherViewTransform.center(OUTSIDE).subtract(camera.position());
-                var projected = new Vector4f((float) offset.x, (float) offset.y, (float) offset.z, 1).mul(clip);
-                return projected.w <= 0;
-            }, 80);
+            try {
+                context.waitFor(client -> rootPortalPixels(client) == 0, 80);
+            } catch (AssertionError timeout) {
+                throw new AssertionError(context.computeOnClient(client ->
+                        "The complete root aperture still covers " + rootPortalPixels(client) + " screen pixels"), timeout);
+            }
             long far = context.computeOnClient(client -> PreviewSession.pipDrawCount());
             long frameDrawsBeforeAway = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
             long compositesBeforeAway = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
@@ -193,6 +196,16 @@ public final class PipVerticalTest implements FabricClientGameTest {
             Files.createDirectories(file.getParent());
             NbtIo.writeCompressed(root, file);
         } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
+    private static double rootPortalPixels(Minecraft client) {
+        var camera = client.gameRenderer.mainCamera();
+        var target = client.gameRenderer.mainRenderTarget();
+        if (camera == null || target == null) return Double.NaN;
+        var mask = PipScreenMask.project(camera.getViewRotationProjectionMatrix(new Matrix4f()),
+                PreviewSession.mask(OUTSIDE, camera.position(), 0),
+                new com.versyi.clientsideportals.pip.PortalPixelPolicy.Framebuffer(target.width, target.height), null);
+        return mask == null ? Double.NaN : mask.coverage().coveredPixels();
     }
 
     private static void position(TestServerContext server, String dimension, double z, float yaw) {
