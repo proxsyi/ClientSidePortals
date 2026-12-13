@@ -183,7 +183,7 @@ if (!['', 'end', 'shadow'].contains(irisDiagnostic)
         || irisDiagnostic == 'shadow' && irisRoute != 'arrival')
     throw new GradleException('Select compatible Iris diagnostic and route.')
 
-if (!['', 'end', 'arrival'].contains(irisRoute)) throw new GradleException('Choose end or arrival for portalIrisRoute')
+if (!['', 'end', 'arrival', 'nested'].contains(irisRoute)) throw new GradleException('Choose end, arrival or nested for portalIrisRoute')
 def portalFixtureRunDir = irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
 loom.runs.named('clientGameTest') {
     runDir portalFixtureRunDir
@@ -337,6 +337,7 @@ tasks.named('processGametestResources', ProcessResources) {
                 : nestedFixtureOnly ? 'NestedPortalTest'
                 : netherPropsFixtureOnly ? 'NetherAperturePropsTest'
                 : weatherFixtureOnly ? 'DestinationWeatherTest'
+                : irisRoute == 'nested' ? 'NestedPortalTest'
                 : irisDiagnostic == 'shadow' ? 'UnequalFrameTest'
                 : irisRoute == 'end' || endFixtureOnly ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
         filesMatching('fabric.mod.json') {
@@ -390,6 +391,13 @@ tasks.named('runClientGameTest', JavaExec) {
     }
     if (providers.gradleProperty('portalApproachWarmFixture').isPresent())
         systemProperty 'clientSidePortals.testApproachWarmFixture', 'true'
+    def irisNetherResolve = providers.gradleProperty('portalIrisNetherPostResolve')
+    if ((irisRoute == 'arrival' || irisRoute == 'nested') && irisNetherResolve.isPresent()) {
+        def override = irisNetherResolve.get()
+        if (!['', 'true', 'false'].contains(override))
+            throw new GradleException('Choose true or false for portalIrisNetherPostResolve.')
+        systemProperty 'clientSidePortals.probeIrisNetherPostResolve', override == '' ? 'true' : override
+    }
     def irisEndResolve = providers.gradleProperty('portalIrisEndPostResolve')
     if (irisRoute == 'end' && irisEndResolve.isPresent()) {
         def override = irisEndResolve.get()

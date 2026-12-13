@@ -27,6 +27,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import javax.imageio.ImageIO;
 
 @SuppressWarnings("UnstableApiUsage")
 public final class EndRouteTest implements FabricClientGameTest {
@@ -323,38 +324,46 @@ public final class EndRouteTest implements FabricClientGameTest {
 
     private static void verifyShaderForegroundAndReload(ClientGameTestContext context,
             net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, EndPortalPatch entrance) {
-        var blocker = new BlockPos(4, 85, 4);
+        var blocker = new BlockPos(3, 81, 4);
         context.runOnClient(client -> {
             AutomaticPreviews.enable(false);
             PreviewSession.stop();
         });
-        server.runCommand("setblock 4 85 4 minecraft:iron_block");
+        server.runCommand("setblock 3 81 4 minecraft:iron_block");
         context.waitFor(c -> c.level.getBlockState(blocker).is(Blocks.IRON_BLOCK), 80);
         context.waitTicks(12);
-        int[] first = sampleCenter(context), stock = sampleCenter(context);
+        if (!PortalShowcaseCapture.enabled()) throw new AssertionError("Iris foreground diagnostic requires PNG capture");
+        PortalShowcaseCapture.still(context, "iris-end-foreground-stock-idle");
         PortalShowcaseCapture.still(context, "iris-end-foreground-stock");
+        var stockImage = readCapture("iris-end-foreground-stock");
+        var idleImage = readCapture("iris-end-foreground-stock-idle");
+        int witnessX = stockImage.getWidth() * 3 / 4;
+        int witnessY = stockImage.getHeight() / 2;
+        int[] first = pngRegionAt(idleImage, witnessX, witnessY);
+        int[] stock = pngRegionAt(stockImage, witnessX, witnessY);
         long frames = context.computeOnClient(c -> PreviewSession.endFrameCount());
-        // Discover the physical opening with normal sight first. A center blocker
-        // deliberately prevents cold discovery; that is not a compositor failure.
-        server.runCommand("setblock 4 85 4 minecraft:air");
+        // Temporarily clear the source-side blocker for cold discovery; it is not a portal-coverage failure.
+        server.runCommand("setblock 3 81 4 minecraft:air");
         context.waitFor(c -> c.level.getBlockState(blocker).isAir(), 80);
         context.runOnClient(c -> AutomaticPreviews.enable(true));
         context.waitFor(c -> PreviewSession.isActiveFor(c.level, entrance)
                 && PreviewSession.endFrameCount() > frames + 3 && PreviewSession.remainingEndCoverage() == 0, 480);
         long beforeBlock = context.computeOnClient(c -> PreviewSession.endFrameCount());
-        server.runCommand("setblock 4 85 4 minecraft:iron_block");
+        server.runCommand("setblock 3 81 4 minecraft:iron_block");
         context.waitFor(c -> c.level.getBlockState(blocker).is(Blocks.IRON_BLOCK)
                 && c.levelRenderer.isSectionCompiledAndVisible(blocker, 0L)
                 && PreviewSession.endFrameCount() > beforeBlock + 5, 160);
         context.waitTicks(12);
-        int[] preview = sampleCenter(context);
         PortalShowcaseCapture.still(context, "iris-end-foreground-preview");
-        int idle = compatiblePixels(first, stock), covered = compatiblePixels(stock, preview);
+        var previewImage = readCapture("iris-end-foreground-preview");
+        int[] preview = pngRegionAt(previewImage, witnessX, witnessY);
+        int stockMatch = compatiblePixels(first, stock), covered = compatiblePixels(stock, preview);
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "Iris End foreground: {} of {} blocker pixels match stock (idle control {}), active behind blocker",
-                covered, stock.length, idle);
-        if (idle < 214 || covered < 214) throw new AssertionError("Shader preview leaked in front of iron blocker");
-        server.runCommand("setblock 4 85 4 minecraft:air");
+                "Iris End foreground: stock face/control match {}/225; active preview match {}/225 behind blocker",
+                stockMatch, covered);
+        if (stockMatch < 214) throw new AssertionError("Iron blocker witness was not stable in the stock control");
+        if (covered < 214) throw new AssertionError("Shader preview leaked in front of iron blocker");
+        server.runCommand("setblock 3 81 4 minecraft:air");
         context.waitFor(c -> c.level.getBlockState(blocker).isAir(), 80);
         long beforeReload = context.computeOnClient(c -> PreviewSession.endFrameCount());
         IrisRouteFixture.reload(context, null);
@@ -643,6 +652,24 @@ public final class EndRouteTest implements FabricClientGameTest {
         return sampleCenter(context, 0);
     }
 
+    private static int[] pngRegionAt(java.awt.image.BufferedImage image, int cx, int cy) {
+        int[] pixels = new int[225];
+        int i = 0;
+        for (int y = cy - 7; y <= cy + 7; y++)
+            for (int x = cx - 7; x <= cx + 7; x++) pixels[i++] = image.getRGB(x, y);
+        return pixels;
+    }
+
+    private static java.awt.image.BufferedImage readCapture(String name) {
+        try {
+            var image = ImageIO.read(PortalShowcaseCapture.path(name).toFile());
+            if (image == null) throw new IOException("Unrecognized PNG: " + name);
+            return image;
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
     private static int[] sampleCenter(ClientGameTestContext context, int offset) {
         var result = new CompletableFuture<int[]>();
         context.runOnClient(client -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
@@ -650,9 +677,8 @@ public final class EndRouteTest implements FabricClientGameTest {
                 int cx = image.getWidth() / 2 + offset, cy = image.getHeight() / 2 + offset;
                 int[] pixels = new int[225];
                 int i = 0;
-                for (int y = cy - 7; y <= cy + 7; y++) {
+                for (int y = cy - 7; y <= cy + 7; y++)
                     for (int x = cx - 7; x <= cx + 7; x++) pixels[i++] = image.getPixel(x, y);
-                }
                 result.complete(pixels);
             } catch (RuntimeException ex) {
                 result.completeExceptionally(ex);

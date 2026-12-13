@@ -31,6 +31,11 @@ final class PortalShowcaseCapture {
         if (enabled()) capture(context, Path.of(DIRECTORY).resolve(name + ".png"), frame);
     }
 
+    static Path path(String name) {
+        if (!enabled()) throw new IllegalStateException("Media capture is not enabled");
+        return Path.of(DIRECTORY).resolve(name + ".png");
+    }
+
     static void clip(ClientGameTestContext context, String name, int frames, int ticksPerFrame) {
         if (!enabled()) return;
         Path dir = Path.of(DIRECTORY).resolve(name);

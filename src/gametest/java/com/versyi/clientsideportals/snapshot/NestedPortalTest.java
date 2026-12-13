@@ -31,6 +31,7 @@ public final class NestedPortalTest implements FabricClientGameTest {
         try (var game = context.worldBuilder().create()) {
             game.getConnection().waitForChunksRender();
             var server = game.getServer();
+            context.runOnClient(client -> IrisRouteFixture.verify());
             var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
             server.runCommand("gamemode creative @a");
             server.runCommand("tp @a 0.5 130 0.5 0 0");
@@ -152,9 +153,13 @@ public final class NestedPortalTest implements FabricClientGameTest {
                     && client.player.getY() > 144.5 && client.level.getBlockState(NETHER_OUTER).is(Blocks.NETHER_PORTAL), 240);
             long nestedBeforeNether = context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount());
             long outerBeforeNether = context.computeOnClient(client -> PreviewSession.frameCount());
+            long irisNetherBefore = System.getProperty("clientSidePortals.expectedIrisPack") == null ? 0
+                    : context.computeOnClient(client -> com.versyi.clientsideportals.compat.iris.IrisHostResolve.lateNetherFrameCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.isActiveFor(client.level, netherOuter)
-                    && PreviewSession.frameCount() > outerBeforeNether + 2, 350);
+                    && PreviewSession.frameCount() > outerBeforeNether + 2
+                    && (System.getProperty("clientSidePortals.expectedIrisPack") == null
+                    || com.versyi.clientsideportals.compat.iris.IrisHostResolve.lateNetherFrameCount() > irisNetherBefore), 350);
             context.waitTicks(16);
             if (context.computeOnClient(client -> PreviewSession.nestedCompositeFrameCount()) != nestedBeforeNether)
                 throw new AssertionError("A route which reverses directly to the outer opening was rendered");
