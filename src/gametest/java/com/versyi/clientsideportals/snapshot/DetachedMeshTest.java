@@ -47,6 +47,10 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         try (var singleplayer = context.worldBuilder().create()) {
             singleplayer.getConnection().waitForChunksRender();
             var fixture = fixture();
+            if (Boolean.getBoolean("clientSidePortals.testBroadMovementFixtureOnly")) {
+                assertBroadDistanceBudget(context, singleplayer.getServer(), fixture.tag());
+                return;
+            }
             var snapshot = fixture.region();
             var light = SnapshotBlockLight.rebuild(snapshot);
             // Use the same native compiled layers for both the mesh check and the isolated GPU pass.
@@ -736,6 +740,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         try {
             var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
                     .resolve("client-side-portals"));
+            Files.createDirectories(cache);
             NbtIo.writeCompressed(tag, NetherSnapshots.fileFor(cache, portal));
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
@@ -746,6 +751,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                 PreviewSession.stop();
                 client.options.renderDistance().set(2);
             });
+            server.runCommand("fill -4 79 -6 7 79 5 minecraft:stone");
             server.runCommand("fill -1 80 2 2 84 2 minecraft:obsidian");
             server.runCommand("fill 0 81 2 1 83 2 minecraft:air");
             server.runCommand("setblock 0 81 2 minecraft:fire");

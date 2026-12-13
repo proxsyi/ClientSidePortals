@@ -235,6 +235,19 @@ def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureO
 def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').isPresent()
 def warmBeforeTurnFixtureOnly = providers.gradleProperty('portalWarmBeforeTurnFixtureOnly').isPresent()
 def nativeProjectileFixtureOnly = providers.gradleProperty('portalNativeProjectileFixtureOnly').isPresent()
+def broadMovementFixtureOnly = providers.gradleProperty('portalBroadMovementFixtureOnly').isPresent()
+if (broadMovementFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || endFixtureOnly
+        || nestedHandoffFixtureOnly || nestedEndHandoffFixture || defaultEndNestedFixtureOnly
+        || pipEndCrossingFixtureOnly || pipSharpenFixture || pipLoopFixtureOnly || pipBranchFixtureOnly
+        || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDragonFireballFixtureOnly || nestedFixtureOnly
+        || customDimensionFixtureOnly || netherPropsFixtureOnly || contentFixturesOnly || warmBeforeTurnFixtureOnly
+        || nativeProjectileFixtureOnly || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent()))
+    throw new GradleException('Run the broad movement performance fixture independently.')
 if (warmBeforeTurnFixtureOnly && nativeProjectileFixtureOnly)
     throw new GradleException('Run the warm-before-turn and native-projectile fixtures separately.')
 tasks.named('processGametestResources', ProcessResources) {
@@ -284,6 +297,7 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalContentFixturesOnly', contentFixturesOnly)
     inputs.property('portalWarmBeforeTurnFixtureOnly', warmBeforeTurnFixtureOnly)
     inputs.property('portalNativeProjectileFixtureOnly', nativeProjectileFixtureOnly)
+    inputs.property('portalBroadMovementFixtureOnly', broadMovementFixtureOnly)
     if (contentFixturesOnly && (endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly
             || arrivalReplayIsolation || weatherFixtureOnly || !!irisRoute || netherPropsFixtureOnly
             || turnbackFixtureOnly || timedArrivalFixtureOnly || customDimensionFixtureOnly))
@@ -307,8 +321,9 @@ tasks.named('processGametestResources', ProcessResources) {
     if (defaultEndNestedFixtureOnly || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
             || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly
-            || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly) {
-        def route = defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
+            || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly) {
+        def route = broadMovementFixtureOnly ? 'DetachedMeshTest'
+                : defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
                 : warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly ? 'UnequalFrameTest'
                 : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
@@ -400,6 +415,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testWarmBeforeTurnOnly', 'true'
     if (nativeProjectileFixtureOnly)
         systemProperty 'clientSidePortals.testNativeProjectileFixtureOnly', 'true'
+    if (broadMovementFixtureOnly)
+        systemProperty 'clientSidePortals.testBroadMovementFixtureOnly', 'true'
     if (nestedEndHandoffFixture)
         systemProperty 'clientSidePortals.testNestedEndHandoff', 'true'
     if (providers.gradleProperty('portalTextFixture').isPresent())
