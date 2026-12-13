@@ -110,13 +110,12 @@ public final class PipVerticalTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP accepted four native/reduced depth targets {}; red/blue/yellow/lime pixels {}; three child links indexed",
                     extents, Arrays.toString(counts));
-            // Camera is held still before checking idle reuse, then turned completely away.
-            context.waitTicks(15);
-            long steady = context.computeOnClient(client -> PreviewSession.pipDrawCount());
+            // A stationary camera can still contain animated portal films; allow
+            // those visible layers to refresh, then verify offscreen children stop.
+            long animated = context.computeOnClient(client -> PreviewSession.pipDrawCount());
             context.waitTicks(6);
-            if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) != steady)
-                throw new AssertionError("Stationary unchanged pipeline kept repainting child textures: "
-                        + context.computeOnClient(client -> PreviewSession.pipLastDirty()));
+            if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) <= animated)
+                throw new AssertionError("Stationary visible PIP failed to refresh its animated portal film");
             position(server, OW, -1.5, 180);
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 80);
             long far = context.computeOnClient(client -> PreviewSession.pipDrawCount());
