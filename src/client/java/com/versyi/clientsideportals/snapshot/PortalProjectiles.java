@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.config.PortalSettings;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
@@ -44,6 +45,12 @@ final class PortalProjectiles {
 
     void tick(Minecraft client, ClientLevel level, PortalOpening opening, PortalOpening destination) {
         if (renderFailed) return;
+        if (!PortalSettings.projectilePreviews()) {
+            cues.clear();
+            recent.clear();
+            last = Map.of();
+            return;
+        }
         long now = System.nanoTime();
         expire(now);
         var transform = new NetherViewTransform(opening, destination);
@@ -139,6 +146,10 @@ final class PortalProjectiles {
     void draw(Minecraft client, CommandEncoder encoder, RenderTarget target, Vec3 origin,
               Vec3 eye, Matrix4f clip, Vector4f plane, long now, SnapshotBlockLight destinationLight,
               boolean netherLighting, GpuTextureView lightmap) {
+        if (!PortalSettings.projectilePreviews()) {
+            cues.clear();
+            return;
+        }
         if (cues.isEmpty() || destinationLight == null) return;
         var camera = new CameraRenderState();
         var sourceCamera = client.getEntityRenderDispatcher().camera;

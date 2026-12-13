@@ -22,6 +22,14 @@ public final class PortalSettingsCheck {
             expect(file, true, false, "Disabling weather survives reload");
             if (!PortalSettings.read(file).nestedPortalPreviews())
                 throw new AssertionError("Existing files must default to nested previews on");
+            if (!PortalSettings.read(file).projectilePreviews())
+                throw new AssertionError("Existing files must default to projectile previews on");
+            PortalSettings.write(file, "projectilePreviews", false);
+            if (PortalSettings.read(file).projectilePreviews())
+                throw new AssertionError("Disabling projectile previews must survive reload");
+            PortalSettings.write(file, "snapshotArrival", true);
+            if (PortalSettings.read(file).projectilePreviews())
+                throw new AssertionError("Unrelated writes must preserve the projectile-preview opt-out");
             PortalSettings.write(file, "nestedPortalPreviews", false);
             if (PortalSettings.read(file).nestedPortalPreviews())
                 throw new AssertionError("Disabling nested previews must survive reload");

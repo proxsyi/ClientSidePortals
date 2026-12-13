@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.config.PortalSettings;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.serialization.Codec;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -90,6 +91,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             verifyCapturedRoots(folder);
             verifyObservedProjectile(context, server);
             verifyThrownProjectiles(context, server);
+            verifyProjectilePreviewOptOut(context, server);
             verifyPropsThroughPortal(context, server);
             recordRootsWhileWalking(context, server);
             verifyWarmBeforeTurn(context, server);
@@ -443,6 +445,31 @@ public final class UnequalFrameTest implements FabricClientGameTest {
         }
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Local projectile previews submitted native vanilla items and textured models, expired, and rejected obstructed and outside trajectories");
+    }
+
+    private static void verifyProjectilePreviewOptOut(ClientGameTestContext context, TestServerContext server) {
+        context.waitTicks(12);
+        if (!context.computeOnClient(client -> PortalSettings.projectilePreviews()))
+            throw new AssertionError("Projectile previews should default on for the beta fixture");
+        long started = context.computeOnClient(client -> PortalProjectiles.startedCount());
+        long drawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
+        System.setProperty("clientSidePortals.testProjectilePreviews", "false");
+        try {
+            server.runCommand("summon minecraft:snowball 4.3 84 0.2 {Motion:[0.0d,0.0d,0.42d],NoGravity:1b,Tags:[\"csp_projectile_off_fixture\"]}");
+            context.waitTicks(18);
+            long actualStarted = context.computeOnClient(client -> PortalProjectiles.startedCount());
+            long actualDrawn = context.computeOnClient(client -> PortalProjectiles.drawCount());
+            if (actualStarted != started || actualDrawn != drawn)
+                throw new AssertionError("Projectile preview opt-out still created or drew a cue: starts "
+                        + (actualStarted - started) + ", draws " + (actualDrawn - drawn));
+            if (context.computeOnClient(client -> client.level.dimension()) != Level.OVERWORLD)
+                throw new AssertionError("Disabling projectile previews moved the observer");
+        } finally {
+            System.clearProperty("clientSidePortals.testProjectilePreviews");
+            server.runCommand("kill @e[tag=csp_projectile_off_fixture]");
+        }
+        LoggerFactory.getLogger("client_side_portals_test")
+                .info("Projectile preview opt-out suppressed cue creation and draw submissions");
     }
 
     private enum ProjectileGeometry {
