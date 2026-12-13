@@ -200,9 +200,25 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                             realEye, proof.eye(), childPixels);
                 });
             } else {
-                server.runCommand(END + "tp @a 103.5 90 -3.25 0 8");
+                // Use the qualified landing anchor here too. The former oblique
+                // pose mapped above the landing and missed the cached Nether child.
+                var window = EndViewTransform.Aperture.of(outside);
+                double x = window.minX() + window.columns() * .5;
+                double z = window.minZ() + window.rows() * .5;
+                double y = context.computeOnClient(client -> window.planeY()
+                        + EndApertureCamera.referenceHeight(window, client.options.fov().get())
+                        - client.player.getEyeHeight());
+                server.runOnServer(instance -> {
+                    var player = instance.getPlayerList().getPlayers().getFirst();
+                    player.getAbilities().flying = true;
+                    player.onUpdateAbilities();
+                });
+                server.runCommand(END + "tp @a " + x + " " + y + " " + z + " 0 90");
                 context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
-                        && Math.abs(client.player.getZ() + 3.25) < .025, 240);
+                        && client.player.getAbilities().flying && Math.abs(client.player.getX() - x) < .025
+                        && Math.abs(client.player.getY() - y) < .025 && Math.abs(client.player.getZ() - z) < .025
+                        && client.player.getXRot() == 90, 240);
+                context.waitTicks(3);
             }
             context.runOnClient(client -> {
                 if (ordinary && PreviewSession.normalPipMode(client) != com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.GRAPH)
