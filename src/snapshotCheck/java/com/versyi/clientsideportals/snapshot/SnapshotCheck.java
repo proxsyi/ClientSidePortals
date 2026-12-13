@@ -358,11 +358,12 @@ public final class SnapshotCheck {
         require(PipFilmPolicy.uncovered(exit, null, childTile)
                 && PipFilmPolicy.uncovered(exit, child, new BlockPos(1, 81, 9)),
                 "a missing child or repeated different portal still uses native animated film");
-        require(!PipFilmPolicy.animated(false, false, false, false, false)
-                && PipFilmPolicy.animated(false, true, false, false, false)
-                && PipFilmPolicy.animated(false, false, true, false, false)
-                && PipFilmPolicy.animated(true, false, false, false, false),
-                "irrelevant film doesn't repaint; other atlas sprites, weather and uncovered film do");
+        require(!PipFilmPolicy.animated(false, false, false, false, false, false)
+                && PipFilmPolicy.animated(false, false, false, false, false, true)
+                && PipFilmPolicy.animated(false, true, false, false, false, false)
+                && PipFilmPolicy.animated(false, false, true, false, false, false)
+                && PipFilmPolicy.animated(true, false, false, false, false, false),
+                "native particles, other atlas sprites, weather and uncovered film dirty PIP; irrelevant film doesn't");
     }
 
     private static void checkJoinPreviewWindow() {

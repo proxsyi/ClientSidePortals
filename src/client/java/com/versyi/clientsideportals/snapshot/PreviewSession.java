@@ -116,7 +116,8 @@ final class PreviewSession {
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
     static List<PipScreenMask> pipLastMasks() { return pipLastMasks; }
-    record PipBranchProof(int depth, String dimension, Object opening, PipScreenMask mask,
+    record PipBranchProof(int depth, String dimension, String destinationDimension, Object opening,
+                          PipScreenMask mask, Matrix4f destinationClip, Vec3 destinationOrigin,
                           com.mojang.blaze3d.pipeline.RenderTarget target, long published) {}
     private static List<PipBranchProof> pipBranchProofs = List.of();
     static List<PipBranchProof> pipBranchProofs() { return pipBranchProofs; }
@@ -1686,7 +1687,8 @@ final class PreviewSession {
                            PortalPixelPolicy.Framebuffer logicalViewport) {}
 
     private record PipDynamics(SnapshotAtmosphere atmosphere, SnapshotLighting lighting, SnapshotWeather weather,
-                               LocalPreviewProps.View props, long animationStep) {
+                               LocalPreviewProps.View props, long animationStep,
+                               NestedNativeParticles.Frame nativeParticles) {
         private static final Identifier PORTAL_SPRITE = Identifier.withDefaultNamespace("block/nether_portal");
         static PipDynamics observe(Minecraft client, PipView view, Set<PortalOpening> composedChildren, long now) {
             var scene = view.edge.scene;
@@ -1694,16 +1696,21 @@ final class PreviewSession {
             var clock = scene.observeOverworld(client, eye, now);
             var weather = scene.weatherFor(client);
             var props = scene.propsForRender();
+            var nativeParticles = view.edge.nativeParticles(client, view, now);
             // The conservative atlas palette still names the masked native exit.
             // Only a real remaining portal film can dirty a stationary PIP image.
             boolean atlas = scene.visibleSprites.stream().anyMatch(sprite -> !sprite.equals(PORTAL_SPRITE));
             boolean film = scene.visibleSprites.contains(PORTAL_SPRITE) && view.edge.uncoveredFilm(composedChildren);
             boolean animated = PipFilmPolicy.animated(film, atlas, weather.wet(),
-                    Active.hasProps(props), scene.projectiles.animating(now));
+                    Active.hasProps(props), scene.projectiles.animating(now), nativeParticles.visible());
             return new PipDynamics(scene.terrainAtmosphere(client, eye, clock),
-                    clock == null ? scene.lighting : clock.lighting(), weather, props, animated ? now / 33_333_333L : 0);
+                    clock == null ? scene.lighting : clock.lighting(), weather, props,
+                    animated ? now / 33_333_333L : 0, nativeParticles);
         }
     }
+
+    private record PipParticleProbe(ClientLevel level, String destination, Vec3 origin, Vec3 eye,
+                                    Matrix4f clip, TextCameraAngles angles) {}
 
     private record PipPaint(PipWork work, PortalPixelPolicy.Target extent, List<PreviewTarget.Layer> visible,
                             PipDynamics dynamics) {
@@ -2170,6 +2177,9 @@ final class PreviewSession {
         Set<SectionPos> checkedFilmSections;
         Set<PortalOpening> checkedChildFilm;
         boolean uncoveredFilm;
+        NestedNativeParticles.Frame nativeParticleFrame;
+        PipParticleProbe nativeParticleProbe;
+        long nativeParticleCapturedAt;
         String proof = "unprepared";
         SnapshotRegion indexedSnapshot;
         java.util.concurrent.CompletableFuture<PipApertureIndex> indexWork;
@@ -2226,6 +2236,20 @@ final class PreviewSession {
             return false;
         }
 
+        NestedNativeParticles.Frame nativeParticles(Minecraft client, PipView view, long now) {
+            var geometry = view.geometry;
+            var probe = new PipParticleProbe(client.level, prepared.region().destinationDimension(),
+                    sectionOrigin(scene.anchor), geometry.eye(), new Matrix4f(geometry.target()), geometry.textCamera());
+            if (nativeParticleFrame == null || now - nativeParticleCapturedAt >= 33_333_333L
+                    || !Objects.equals(nativeParticleProbe, probe)) {
+                nativeParticleProbe = probe;
+                nativeParticleCapturedAt = now;
+                nativeParticleFrame = NestedNativeParticles.capture(client, probe.destination(), probe.origin(),
+                        probe.eye(), probe.clip(), probe.angles());
+            }
+            return nativeParticleFrame;
+        }
+
         PipEdge(Active owner) { this.owner = owner; }
         void release() {
             if (sceneOwner != null) sceneOwner.retire();
@@ -2237,6 +2261,9 @@ final class PreviewSession {
             branchDirty = null;
             checkedFilmSections = null;
             checkedChildFilm = null;
+            nativeParticleFrame = null;
+            nativeParticleProbe = null;
+            nativeParticleCapturedAt = 0;
             published = 0;
         }
     }
@@ -2329,14 +2356,17 @@ final class PreviewSession {
                     var geometry = view.geometry;
                     boolean stable = geometry.aperture() != null;
                     scene.terrain(client, encoder, view.layers, geometry.target(), geometry.exit(), geometry.eye(),
-                            stable ? geometry.target() : geometry.source(), stable ? List.of() : geometry.points(), geometry.textCamera());
+                            stable ? geometry.target() : geometry.source(), stable ? List.of() : geometry.points(),
+                            geometry.textCamera(), null, draw.current.paint.dynamics.nativeParticles());
                     for (var child : draw.children) child.draw(encoder, scene.target.target());
                     edge.branchDirty = next;
                     edge.published = ++pipDraws;
                 }
                 if (PIP_BRANCH_FIXTURE) proofs.add(new PipBranchProof(draw.current.depth, view.edge.prepared.viewerDimension(),
+                        view.edge.prepared.region().destinationDimension(),
                         view.edge.prepared.nether() == null ? view.edge.prepared.end() : view.edge.prepared.nether(),
-                        view.clip, scene.target.target(), edge.published));
+                        view.clip, new Matrix4f(view.geometry.target()), sectionOrigin(scene.anchor),
+                        scene.target.target(), edge.published));
             }
             for (var child : roots) child.draw(encoder, outerTarget);
             if (PIP_BRANCH_FIXTURE) pipBranchProofs = List.copyOf(proofs);
@@ -2391,7 +2421,8 @@ final class PreviewSession {
                     boolean stable = geometry.aperture() != null;
                     scene.terrain(client, encoder, current.view.layers, geometry.target(), geometry.exit(),
                             geometry.eye(), stable ? geometry.target() : geometry.source(),
-                            stable ? List.of() : geometry.points(), geometry.textCamera());
+                            stable ? List.of() : geometry.points(), geometry.textCamera(), null,
+                            current.paint.dynamics.nativeParticles());
                     if (child != null) child.copyTo(encoder, scene.target.target());
                     edge.dirty = state;
                     edge.published = ++pipDraws;
@@ -2479,6 +2510,7 @@ final class PreviewSession {
         final ApertureTraversal traversal = new ApertureTraversal();
         final PortalProjectiles projectiles = new PortalProjectiles();
         boolean lastTargetHadProjectile;
+        NestedNativeParticles.Frame lastNativeParticleFrame;
         ApertureTraversal.Sample lastTraversal;
         Vec3 lastNetherCamera;
         net.minecraft.client.renderer.block.BlockStateModelSet models;
@@ -3074,6 +3106,13 @@ final class PreviewSession {
                      List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
                      Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera,
                      PipRenderFrame endGraph) {
+            terrain(client, encoder, layers, clip, plane, eye, sourceClip, mask, textCamera, endGraph, null);
+        }
+
+        void terrain(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
+                     List<PreviewTarget.Layer> layers, Matrix4f clip, Vector4f plane, Vec3 eye,
+                     Matrix4f sourceClip, List<? extends Vector3fc> mask, TextCameraAngles textCamera,
+                     PipRenderFrame endGraph, NestedNativeParticles.Frame nativeParticleFrame) {
             PreviewAnimatedSprites.markActive(client, visibleSprites);
             long now = System.nanoTime();
             var window = PortalRasterWindow.fromMask(sourceClip, mask, target.target().width, target.target().height);
@@ -3105,7 +3144,9 @@ final class PreviewSession {
                     ? null : nestedDraw(client, clip, plane, eye, sourceClip, mask, textCamera, now);
             boolean sameNested = child == null ? lastCompositedNested == null
                     : child.scene() == lastCompositedNested && child.scene().geometryRevision == lastCompositedNestedRevision;
+            boolean nativeParticlesChanged = nativeParticleFrame != lastNativeParticleFrame;
             if (sameNested && lastPipPaint.equals(pipPaint) && !movingProjectile && !lastTargetHadProjectile && weather == lastTargetWeather
+                    && !nativeParticlesChanged
                     && !propsFrameDue && !propsChanged
                     && renderDistance == lastTerrainRenderDistance
                     && Objects.equals(drawAtmosphere, lastDrawnAtmosphere)
@@ -3127,6 +3168,8 @@ final class PreviewSession {
                 }
             }
             target.drawUploaded(client, encoder, drawLayers, clip, plane, eye, window, drawAtmosphere);
+            if (nativeParticleFrame != null && nativeParticleFrame.visible())
+                NestedNativeParticles.draw(client, encoder, target.target(), nativeParticleFrame);
             lastCompositedNested = null;
             lastPipPaint = List.of();
             if (pipFrame != null) {
@@ -3169,6 +3212,7 @@ final class PreviewSession {
                     snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
                     target.lightmap(client));
             lastTargetHadProjectile = movingProjectile;
+            lastNativeParticleFrame = nativeParticleFrame;
             lastTargetWeather = weather;
             if (weather.wet())
                 drawWeather(client, encoder, drawAtmosphere, eye, clip, plane, window, now);

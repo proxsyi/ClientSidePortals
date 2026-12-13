@@ -11,7 +11,8 @@ final class PipFilmPolicy {
                 && (drawnChild == null || !drawnChild.contains(tile));
     }
 
-    static boolean animated(boolean uncoveredFilm, boolean otherAtlas, boolean weather, boolean props, boolean projectile) {
-        return uncoveredFilm || otherAtlas || weather || props || projectile;
+    static boolean animated(boolean uncoveredFilm, boolean otherAtlas, boolean weather, boolean props,
+                            boolean projectile, boolean nativeParticles) {
+        return uncoveredFilm || otherAtlas || weather || props || projectile || nativeParticles;
     }
 }

@@ -84,6 +84,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             if (Arrays.stream(readback).anyMatch(number -> number < 20))
                 throw new AssertionError("Missing red/cyan/lime in its own root polygon: " + Arrays.toString(readback));
             verifyNestedSplashPotionMotion(context, server);
+            verifyStockSplashPotionImpactParticles(context, server);
             position(server, OW, -1.5, -47);
             context.waitFor(client -> client.player.getYRot() < -45 && proof(LEFT) == null && proof(RIGHT) != null, 160);
             var rightOnly = context.computeOnClient(client -> proof(RIGHT));
@@ -167,6 +168,122 @@ public final class PipBranchTest implements FabricClientGameTest {
             server.runCommand(OW + "kill @e[type=minecraft:splash_potion]");
             server.runCommand(N + "kill @e[type=minecraft:splash_potion]");
         }
+    }
+
+    private static void verifyStockSplashPotionImpactParticles(ClientGameTestContext context, TestServerContext server) {
+        var id = new java.util.UUID(0, 63015);
+        var initialProof = context.computeOnClient(client -> proof(LEFT));
+        if (initialProof == null) throw new AssertionError("Nested impact fixture lost its inner-world view");
+        var impactTarget = initialProof.target();
+        server.runCommand(OW + "setblock -8 150 21 minecraft:stone");
+        var baselineCapture = screenshotPixels(context, impactTarget);
+        int baselineMagenta = magentaPixels(baselineCapture);
+        PortalShowcaseCapture.still(context, "nested-splash-impact-baseline-inner", client -> impactTarget);
+        context.runOnClient(client -> SplashPotionImpactWitness.reset());
+        server.runCommand(OW + "summon minecraft:splash_potion -8 152 21 {UUID:[I;0,0,0,63015],NoGravity:1b,Motion:[0d,-0.7d,0d],Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{custom_color:16711935}}}}");
+        try {
+            context.waitTicks(11);
+            var overworld = potionPosition(server, id);
+            int effectOptions = context.computeOnClient(client -> SplashPotionImpactWitness.effectOptionCount());
+            int magentaOptions = context.computeOnClient(client -> SplashPotionImpactWitness.magentaEffectOptionCount());
+            var firstEffectEvent = context.computeOnClient(client -> SplashPotionImpactWitness.firstEffectEvent());
+            var currentProof = context.computeOnClient(client -> proof(LEFT));
+            if (currentProof == null || currentProof.target() != impactTarget
+                    || !"minecraft:overworld".equals(initialProof.destinationDimension())
+                    || !initialProof.destinationDimension().equals(currentProof.destinationDimension()))
+                throw new AssertionError("Splash-impact oracle is not bound to the stable Overworld inner-view target: initial="
+                        + initialProof + ", current=" + currentProof);
+            var baselinePixel = projectIntoTarget(initialProof, firstEffectEvent);
+            var impactPixel = projectIntoTarget(currentProof, firstEffectEvent);
+            if (firstEffectEvent == null || !currentProof.destinationDimension().equals(firstEffectEvent.dimension())
+                    || baselinePixel == null || !baselinePixel.inTarget()
+                    || impactPixel == null || !impactPixel.inTarget())
+                throw new AssertionError("Splash-impact event is outside the sampled inner target: destination="
+                        + currentProof.destinationDimension() + ", event=" + firstEffectEvent
+                        + ", baselineProjected=" + baselinePixel + ", currentProjected=" + impactPixel
+                        + ", target=" + impactTarget.width + "x" + impactTarget.height);
+            var impactCapture = screenshotPixels(context, impactTarget);
+            int impactMagenta = magentaPixels(impactCapture);
+            int baselineLocalMagenta = magentaPixelsNear(baselineCapture, baselinePixel, 32);
+            int impactLocalMagenta = magentaPixelsNear(impactCapture, impactPixel, 32);
+            PortalShowcaseCapture.still(context, "nested-splash-impact-after-inner", client -> impactTarget);
+            PortalShowcaseCapture.still(context, "nested-splash-impact-after-main");
+            if (overworld != null || effectOptions != 100 || magentaOptions != 100
+                    || impactLocalMagenta <= baselineLocalMagenta + 3)
+                throw new AssertionError("Minecraft splash impact was not drawn into the inner PIP target; "
+                        + "destination=" + currentProof.destinationDimension() + ", entity=" + overworld
+                        + " native EFFECT options=" + effectOptions + ", custom-magenta options=" + magentaOptions
+                        + ", whole-target magenta pixels=" + baselineMagenta + " -> " + impactMagenta
+                        + ", event-local magenta pixels=" + baselineLocalMagenta + " -> " + impactLocalMagenta
+                        + ", baselineProjected impact pixel=" + baselinePixel
+                        + ", current projected impact pixel=" + impactPixel
+                        + ", same origin=" + initialProof.destinationOrigin().equals(currentProof.destinationOrigin())
+                        + ", same clip=" + initialProof.destinationClip().equals(currentProof.destinationClip())
+                        + ", first native event=" + firstEffectEvent);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "NESTED_SPLASH_POTION_IMPACT destination={}, native EFFECT options={}, custom-magenta options={}, "
+                            + "whole-target pixels {} -> {}, event-local pixels {} -> {}, first native event={}; entity removed",
+                    currentProof.destinationDimension(), effectOptions, magentaOptions, baselineMagenta, impactMagenta,
+                    baselineLocalMagenta, impactLocalMagenta, firstEffectEvent);
+        } finally {
+            server.runCommand(OW + "kill @e[type=minecraft:splash_potion]");
+            server.runCommand(N + "kill @e[type=minecraft:splash_potion]");
+            server.runCommand(OW + "setblock -8 150 21 minecraft:air");
+        }
+    }
+
+    private record PixelCapture(int width, int height, int[] argb) {}
+
+    private record ProjectedImpactPixel(int x, int y, float clipX, float clipY, float clipZ, float clipW,
+                                        boolean inTarget) {}
+
+    private static ProjectedImpactPixel projectIntoTarget(PreviewSession.PipBranchProof proof,
+            SplashPotionImpactWitness.NativeEvent event) {
+        if (proof == null || event == null) return null;
+        var position = event.position().subtract(proof.destinationOrigin());
+        var clip = new org.joml.Vector4f((float) position.x, (float) position.y, (float) position.z, 1)
+                .mul(proof.destinationClip());
+        if (!clip.isFinite() || clip.w <= 1e-4f) return new ProjectedImpactPixel(-1, -1,
+                clip.x, clip.y, clip.z, clip.w, false);
+        float x = clip.x / clip.w, y = clip.y / clip.w, z = clip.z / clip.w;
+        int pixelX = Math.round((x * 0.5f + 0.5f) * proof.target().width);
+        int pixelY = Math.round((0.5f - y * 0.5f) * proof.target().height);
+        boolean inTarget = x >= -1 && x <= 1 && y >= -1 && y <= 1 && z >= -1 && z <= 1
+                && pixelX >= 0 && pixelX < proof.target().width && pixelY >= 0 && pixelY < proof.target().height;
+        return new ProjectedImpactPixel(pixelX, pixelY, clip.x, clip.y, clip.z, clip.w, inTarget);
+    }
+
+    private static int magentaPixels(PixelCapture capture) {
+        return magentaPixelsNear(capture, new ProjectedImpactPixel(capture.width() / 2,
+                capture.height() / 2, 0, 0, 0, 1, true), Math.max(capture.width(), capture.height()));
+    }
+
+    private static int magentaPixelsNear(PixelCapture capture, ProjectedImpactPixel center, int radius) {
+        int matching = 0;
+        int minX = Math.max(0, center.x() - radius), maxX = Math.min(capture.width() - 1, center.x() + radius);
+        int minY = Math.max(0, center.y() - radius), maxY = Math.min(capture.height() - 1, center.y() + radius);
+        for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
+            int color = capture.argb()[y * capture.width() + x];
+            int red = color >>> 16 & 255, green = color >>> 8 & 255, blue = color & 255;
+            if (red > 100 && blue > 100 && green < 80 && red > green * 2 && blue > green * 2) matching++;
+        }
+        return matching;
+    }
+
+    private static PixelCapture screenshotPixels(ClientGameTestContext context,
+            com.mojang.blaze3d.pipeline.RenderTarget target) {
+        var result = new java.util.concurrent.CompletableFuture<PixelCapture>();
+        context.runOnClient(client -> Screenshot.takeScreenshot(target, image -> {
+            try (image) {
+                int width = image.getWidth(), height = image.getHeight();
+                var argb = new int[width * height];
+                for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
+                    argb[y * width + x] = image.getPixel(x, y);
+                result.complete(new PixelCapture(width, height, argb));
+            } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+        }));
+        context.waitFor(client -> result.isDone(), 100);
+        return result.join();
     }
 
     private static net.minecraft.world.phys.Vec3 potionPosition(TestServerContext server, java.util.UUID id) {
