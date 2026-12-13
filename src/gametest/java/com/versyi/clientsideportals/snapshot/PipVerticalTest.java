@@ -76,6 +76,8 @@ public final class PipVerticalTest implements FabricClientGameTest {
             marker(server, OW, "lime_concrete", -9, 68, 9);
             server.runCommand(N + "fill -13 150 7 12 150 7 minecraft:light[level=15]");
             server.runCommand(N + "fill -15 150 47 15 150 47 minecraft:light[level=15]");
+            if (Boolean.getBoolean("clientSidePortals.testPipDragonFireball"))
+                server.runCommand(OW + "setblock 0 150 29 minecraft:stone");
 
             capture(context, world.getConnection()::waitForChunksRender, server, cache, OUTSIDE, A0, 4);
             capture(context, world.getConnection()::waitForChunksRender, server, cache, A1, B0, 24);
@@ -118,6 +120,10 @@ public final class PipVerticalTest implements FabricClientGameTest {
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP accepted four native/reduced depth targets {}; red/blue/yellow/lime pixels {}; three child links indexed",
                     extents, Arrays.toString(counts));
+            if (Boolean.getBoolean("clientSidePortals.testPipDragonFireball")) {
+                verifyNestedDragonFireball(context, server);
+                return;
+            }
             // A stationary camera can still contain animated portal films; allow
             // those visible layers to refresh, then verify offscreen children stop.
             long animated = context.computeOnClient(client -> PreviewSession.pipDrawCount());
@@ -202,6 +208,173 @@ public final class PipVerticalTest implements FabricClientGameTest {
                     "PIP four actual aperture levels (red/blue/yellow/lime) pixels={}, target extents={}, returned pixels={}, exactly three indexed links",
                     Arrays.toString(counts), extents, Arrays.toString(returning));
         }
+    }
+
+    private static void verifyNestedDragonFireball(ClientGameTestContext context, TestServerContext server) {
+        // This same-level Overworld return is the inner B1 -> C0 view. Keep one
+        // real vanilla projectile in the client level while its render-only cue
+        // crosses that inner opening into the depth-three Nether target.
+        var staged = new net.minecraft.world.phys.Vec3(0.5, 150.5, 25.35);
+        var uuid = new java.util.UUID(0, 63019);
+        int id = server.computeOnServer(instance -> {
+            var world = instance.overworld();
+            var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE
+                    .getValue(net.minecraft.resources.Identifier.withDefaultNamespace("dragon_fireball"));
+            if (!(type.create(world, net.minecraft.world.entity.EntitySpawnReason.COMMAND)
+                    instanceof net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile projectile))
+                throw new AssertionError("minecraft:dragon_fireball did not create a stock projectile");
+            projectile.setPos(staged);
+            projectile.setUUID(uuid);
+            projectile.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+            projectile.accelerationPower = 0;
+            projectile.setNoGravity(true);
+            projectile.setPortalCooldown(200);
+            projectile.addTag("csp_nested_dragon_fireball");
+            if (!world.addFreshEntity(projectile)) throw new AssertionError("Could not stage stock dragon fireball");
+            return projectile.getId();
+        });
+        try {
+            server.runCommand(OW + "fill " + (B1.corner().getX()) + " " + B1.corner().getY() + " " + B1.corner().getZ()
+                    + " " + (B1.corner().getX() + B1.width() - 1) + " "
+                    + (B1.corner().getY() + B1.height() - 1) + " " + B1.corner().getZ() + " minecraft:air");
+            context.waitFor(client -> client.level.getBlockState(B1.corner()).isAir(), 60);
+            context.waitFor(client -> PreviewSession.pipLastDraw().size() == 4
+                    && PreviewSession.pipLastMasks().size() == 4, 60);
+            context.waitFor(client -> client.level.getEntity(id)
+                    instanceof net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile p
+                    && p.position().distanceToSqr(staged) < .1, 50);
+            var extentsBefore = context.computeOnClient(client -> PreviewSession.pipLastDraw());
+            var masks = context.computeOnClient(client -> PreviewSession.pipLastMasks());
+            if (extentsBefore.size() != 4 || masks.size() != 4)
+                throw new AssertionError("Expected four live PIP depths and four nested screen masks before launch: sizes="
+                        + extentsBefore + ", masks=" + masks.size());
+            var targets = context.computeOnClient(client ->
+                    java.util.List.of(client.gameRenderer.mainRenderTarget()));
+            var baseline = captureTargets(context, targets);
+            long customBefore = context.computeOnClient(client -> PortalProjectiles.customDrawCount());
+            long drawBefore = context.computeOnClient(client -> PortalProjectiles.drawCount());
+            double innerPlane = B1.corner().getZ() + 0.5;
+            server.computeOnServer(instance -> {
+                var projectile = instance.overworld().getEntity(id);
+                if (!(projectile instanceof net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile p))
+                    throw new AssertionError("Staged dragon fireball disappeared before launch");
+                p.setDeltaMovement(0, 0, 0.98);
+                p.needsSync = true;
+                return true;
+            });
+            var observedZ = new java.util.ArrayList<Double>();
+            observedZ.add(staged.z);
+            try {
+                context.waitFor(client -> {
+                    var projectile = client.level.getEntity(id);
+                    if (projectile != null) observedZ.add(projectile.getZ());
+                    return projectile != null && projectile.getZ() > innerPlane
+                            && PortalProjectiles.customDrawCount() > customBefore
+                            && PortalProjectiles.drawCount() > drawBefore;
+                }, 60);
+                context.waitFor(client -> !client.level.getEntitiesOfClass(
+                                net.minecraft.world.entity.AreaEffectCloud.class,
+                                new net.minecraft.world.phys.AABB(-16, 145, 26, 16, 160, 40),
+                                cloud -> cloud.getParticle().getType()
+                                        == net.minecraft.core.particles.ParticleTypes.DRAGON_BREATH).isEmpty(),
+                        60);
+            } catch (AssertionError failure) {
+                var serverState = server.computeOnServer(instance -> {
+                    var report = new java.util.ArrayList<String>();
+                    var area = new net.minecraft.world.phys.AABB(-32, 140, 16, 32, 165, 48);
+                    for (var level : java.util.List.of(instance.overworld(), instance.getLevel(Level.NETHER))) {
+                        var fireballs = level.getEntitiesOfClass(
+                                net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile.class, area).stream()
+                                .map(projectile -> projectile.getType() + "@" + projectile.position()).toList();
+                        var clouds = level.getEntitiesOfClass(net.minecraft.world.entity.AreaEffectCloud.class, area).stream()
+                                .map(cloud -> cloud.position() + "/" + cloud.getParticle()).toList();
+                        int portalBlocks = 0;
+                        for (int x = B1.corner().getX(); x < B1.corner().getX() + B1.width(); x++)
+                            for (int y = B1.corner().getY(); y < B1.corner().getY() + B1.height(); y++)
+                                if (level.getBlockState(new BlockPos(x, y, B1.corner().getZ()))
+                                        .is(net.minecraft.world.level.block.Blocks.NETHER_PORTAL)) portalBlocks++;
+                        report.add(level.dimension().identifier() + ":fireballs=" + fireballs + ", clouds=" + clouds
+                                + ", B1 live portal blocks=" + portalBlocks);
+                    }
+                    return report.toString();
+                });
+                throw new AssertionError("Nested dragon-fireball motion, shared custom-quad draw, or vanilla impact cloud missing; z="
+                        + observedZ + ", server=" + serverState + ", PIP=" + PreviewSession.pipStageSummary(), failure);
+            }
+            if (observedZ.stream().noneMatch(z -> z <= innerPlane)
+                    || observedZ.stream().noneMatch(z -> z > innerPlane))
+                throw new AssertionError("The stock fireball did not visibly cross the inner portal plane: " + observedZ);
+            var after = captureTargets(context, targets);
+            var masksAfter = context.computeOnClient(client -> PreviewSession.pipLastMasks());
+            var extentsAfter = context.computeOnClient(client -> PreviewSession.pipLastDraw());
+            int outerPixels = changedPixels(baseline.get(0), after.get(0), masks.get(0), targets.get(0).width);
+            int innerPortalPixels = changedPixels(baseline.get(0), after.get(0), masks.get(2), targets.get(0).width);
+            if (!masks.equals(masksAfter) || !extentsBefore.equals(extentsAfter)
+                    || outerPixels == 0 || innerPortalPixels == 0)
+                throw new AssertionError("Nested fireball/impact raster witness failed: stable masks/extents="
+                        + masks.equals(masksAfter) + "/" + extentsBefore.equals(extentsAfter)
+                        + ", outer-portal changed pixels=" + outerPixels
+                        + ", inner-portal changed pixels=" + innerPortalPixels);
+            saveScreenshot(context, targets.get(0), java.nio.file.Path.of("csp-nested-dragon-fireball.png"));
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Stock dragon fireball crossed inner plane {} with observed z {}; shared custom-quad draw delta {}; vanilla dragon-breath cloud present; outer/inner-portal changed pixels {}/{}; capture csp-nested-dragon-fireball.png",
+                    innerPlane, observedZ, PortalProjectiles.customDrawCount() - customBefore,
+                    outerPixels, innerPortalPixels);
+        } finally {
+            server.runCommand(OW + "kill @e[tag=csp_nested_dragon_fireball]");
+            server.runCommand(N + "kill @e[tag=csp_nested_dragon_fireball]");
+            server.runCommand(OW + "setblock 0 150 29 minecraft:air");
+            fillPortal(server, B1);
+        }
+    }
+
+    private static java.util.List<int[]> captureTargets(ClientGameTestContext context,
+            java.util.List<com.mojang.blaze3d.pipeline.RenderTarget> targets) {
+        var captures = new java.util.ArrayList<CompletableFuture<int[]>>(targets.size());
+        for (int i = 0; i < targets.size(); i++) captures.add(new CompletableFuture<>());
+        context.runOnClient(client -> {
+            for (int i = 0; i < targets.size(); i++) {
+                var result = captures.get(i);
+                net.minecraft.client.Screenshot.takeScreenshot(targets.get(i), image -> {
+                    try (image) {
+                        var pixels = new int[image.getWidth() * image.getHeight()];
+                        int at = 0;
+                        for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++)
+                            pixels[at++] = image.getPixel(x, y);
+                        result.complete(pixels);
+                    } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+                });
+            }
+        });
+        context.waitFor(client -> captures.stream().allMatch(CompletableFuture::isDone), 40);
+        return captures.stream().map(CompletableFuture::join).toList();
+    }
+
+    private static int changedPixels(int[] before, int[] after, PipScreenMask mask, int width) {
+        if (before.length != after.length) return 0;
+        int changed = 0;
+        for (int i = 0; i < before.length; i++) {
+            int x = i % width, y = i / width;
+            if (!mask.containsPixel(x, y)) continue;
+            int a = before[i], b = after[i];
+            if (Math.abs((a >>> 16 & 255) - (b >>> 16 & 255))
+                    + Math.abs((a >>> 8 & 255) - (b >>> 8 & 255))
+                    + Math.abs((a & 255) - (b & 255)) >= 24) changed++;
+        }
+        return changed;
+    }
+
+    private static void saveScreenshot(ClientGameTestContext context,
+            com.mojang.blaze3d.pipeline.RenderTarget target, java.nio.file.Path path) {
+        var result = new CompletableFuture<Void>();
+        context.runOnClient(client -> net.minecraft.client.Screenshot.takeScreenshot(target, image -> {
+            try (image) {
+                image.writeToFile(path);
+                result.complete(null);
+            } catch (IOException failure) { result.completeExceptionally(failure); }
+        }));
+        context.waitFor(client -> result.isDone(), 40);
+        result.join();
     }
 
     private static void capture(ClientGameTestContext context, Runnable waitForChunks, TestServerContext server, Path cache,

@@ -226,6 +226,9 @@ def pipLoopFixtureOnly = providers.gradleProperty('portalPipLoopFixtureOnly').is
 def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent()
 def pipMixedFixtureOnly = providers.gradleProperty('portalPipMixedFixtureOnly').isPresent()
 def pipVerticalFixtureOnly = providers.gradleProperty('portalPipVerticalFixtureOnly').isPresent()
+def pipDragonFireballFixtureOnly = providers.gradleProperty('portalPipDragonFireballFixtureOnly').isPresent()
+if (pipDragonFireballFixtureOnly && !pipVerticalFixtureOnly)
+    throw new GradleException('Select the four-level PIP fixture for the nested dragon-fireball proof.')
 def nestedFixtureOnly = providers.gradleProperty('portalNestedFixtureOnly').isPresent()
 def customDimensionFixtureOnly = providers.gradleProperty('portalCustomDimensionFixtureOnly').isPresent()
 def netherPropsFixtureOnly = providers.gradleProperty('portalNetherPropsFixtureOnly').isPresent()
@@ -236,6 +239,7 @@ if (warmBeforeTurnFixtureOnly && nativeProjectileFixtureOnly)
     throw new GradleException('Run the warm-before-turn and native-projectile fixtures separately.')
 tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipVerticalFixtureOnly', pipVerticalFixtureOnly)
+    inputs.property('portalPipDragonFireballFixtureOnly', pipDragonFireballFixtureOnly)
     inputs.property('portalPipMixedFixtureOnly', pipMixedFixtureOnly)
     inputs.property('portalPipBranchFixtureOnly', pipBranchFixtureOnly)
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
@@ -336,6 +340,8 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testNaturalEndForegroundWitness', 'true'
     if (pipVerticalFixtureOnly)
         systemProperty 'clientSidePortals.testPipVertical', 'true'
+    if (pipDragonFireballFixtureOnly)
+        systemProperty 'clientSidePortals.testPipDragonFireball', 'true'
     if (pipMixedFixtureOnly)
         systemProperty 'clientSidePortals.testPipMixed', 'true'
     if (pipBranchFixtureOnly || pipLoopFixtureOnly)

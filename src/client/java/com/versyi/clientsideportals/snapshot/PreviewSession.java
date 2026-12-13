@@ -2448,7 +2448,7 @@ final class PreviewSession {
             if (changed.length() > 0) pipLastDirty = changed.toString();
             sizes.add(outer);
             pipLastDraw = List.copyOf(sizes.reversed());
-            if (PIP_MIXED_FIXTURE) {
+            if (PIP_MIXED_FIXTURE || PIP_VERTICAL_FIXTURE) {
                 var masks = new ArrayList<PipScreenMask>();
                 masks.add(outerMask);
                 for (var draw : sorted.reversed()) masks.add(draw.view.clip);
