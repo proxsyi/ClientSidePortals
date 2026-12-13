@@ -96,7 +96,8 @@ public final class NativePreviewPropsTest implements FabricClientGameTest {
                     + destinationDark + " vs " + destinationSky + " vs " + destinationBlock);
         if (destinationDark.itemHash != first.itemHash || destinationSky.itemHash != first.itemHash
                 || destinationBlock.itemHash != first.itemHash)
-            throw new AssertionError("Destination boat lightmap changed native item pixels");
+            throw new AssertionError("Destination boat lightmap changed native item pixels: first=" + first
+                    + ", dark=" + destinationDark + ", sky=" + destinationSky + ", block=" + destinationBlock);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Destination lightmap isolated from host: oak boat RGB sum dark={} sky={} block={}; item unchanged",
                 destinationDark.boatRgb, destinationSky.boatRgb, destinationBlock.boatRgb);
