@@ -105,6 +105,11 @@ public final class PipVerticalTest implements FabricClientGameTest {
                     || extents.get(3).width() >= extents.get(2).width()
                     || extents.get(3).height() >= extents.get(2).height())
                 throw new AssertionError("Expected native-density depths 1–2 and lower target extents at 3–4: " + extents);
+            long allocatedPixels = extents.stream().mapToLong(depth -> (long) depth.width() * depth.height()).sum();
+            long pixelBudget = 4L * size[0] * size[1];
+            if (allocatedPixels > pixelBudget)
+                throw new AssertionError("Four-level PIP target allocation exceeded its 4x framebuffer budget: "
+                        + allocatedPixels + " > " + pixelBudget);
             var counts = colors(context);
             if (Arrays.stream(counts).anyMatch(pixels -> pixels < 20))
                 throw new AssertionError("Expected red / blue / yellow / lime terrain at all four depths: " + Arrays.toString(counts));
