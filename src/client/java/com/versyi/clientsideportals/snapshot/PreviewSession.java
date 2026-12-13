@@ -106,6 +106,8 @@ final class PreviewSession {
     private static final int PIP_DISCOVERY_WORK = 16;
     private static long pipDraws;
     private static long pipIndexedLinks;
+    private static long pipFrameDrawCalls;
+    private static long pipCompositeCalls;
     private static String pipLastDirty = "no paint yet";
     private static List<PipDepth> pipLastDraw = List.of();
     private static List<PipScreenMask> pipLastMasks = List.of();
@@ -114,6 +116,8 @@ final class PreviewSession {
     static long pipDrawCount() { return pipDraws; }
     static String pipLastDirty() { return pipLastDirty; }
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
+    static long pipFrameDrawCallCount() { return pipFrameDrawCalls; }
+    static long pipCompositeCallCount() { return pipCompositeCalls; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
     static List<PipScreenMask> pipLastMasks() { return pipLastMasks; }
     record PipBranchProof(int depth, String dimension, String destinationDimension, Object opening,
@@ -2376,6 +2380,7 @@ final class PreviewSession {
     private record PipRenderable(PipView view, int depth, PipPaint paint) {
         void copyTo(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                     com.mojang.blaze3d.pipeline.RenderTarget target) {
+            pipCompositeCalls++;
             var geometry = view.geometry;
             var texture = view.edge.scene.target.target();
             var request = geometry.aperture() == null
@@ -2390,6 +2395,7 @@ final class PreviewSession {
 
         @Override public void draw(Minecraft client, com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                   com.mojang.blaze3d.pipeline.RenderTarget outerTarget) {
+            pipFrameDrawCalls++;
             PipRenderable child = null;
             var sizes = new ArrayList<PipDepth>();
             var changed = new java.util.StringJoiner("; ");

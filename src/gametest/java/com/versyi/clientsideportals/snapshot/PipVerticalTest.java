@@ -18,6 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
 
 /** A straight four-aperture sightline over scoped, exact saved Nether links. No production activation. */
 @SuppressWarnings("UnstableApiUsage")
@@ -118,10 +121,25 @@ public final class PipVerticalTest implements FabricClientGameTest {
                 throw new AssertionError("Stationary visible PIP failed to refresh its animated portal film");
             position(server, OW, -1.5, 180);
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 80);
+            context.waitFor(client -> {
+                var camera = client.gameRenderer.mainCamera();
+                var clip = camera.getViewRotationProjectionMatrix(new Matrix4f());
+                var offset = NetherViewTransform.center(OUTSIDE).subtract(camera.position());
+                var projected = new Vector4f((float) offset.x, (float) offset.y, (float) offset.z, 1).mul(clip);
+                return projected.w <= 0;
+            }, 80);
             long far = context.computeOnClient(client -> PreviewSession.pipDrawCount());
+            long frameDrawsBeforeAway = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
+            long compositesBeforeAway = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
             context.waitTicks(8);
-            if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) != far)
-                throw new AssertionError("Turning away still painted PIP children");
+            long frameDrawsAfterAway = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
+            long compositesAfterAway = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
+            if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) != far
+                    || frameDrawsAfterAway != frameDrawsBeforeAway
+                    || compositesAfterAway != compositesBeforeAway)
+                throw new AssertionError("Turning away still drew or composited PIP children: frames "
+                        + frameDrawsBeforeAway + "→" + frameDrawsAfterAway + ", composites "
+                        + compositesBeforeAway + "→" + compositesAfterAway);
             position(server, OW, -1.5, 0);
             context.waitFor(client -> client.player.getYRot() == 0, 80);
             context.waitTicks(6);
@@ -130,6 +148,29 @@ public final class PipVerticalTest implements FabricClientGameTest {
                     || context.computeOnClient(client -> PreviewSession.pipIndexedLinkCount()) != loaded + 3)
                 throw new AssertionError("Returning view lost pixels or reopened its links: " + Arrays.toString(returning));
             assertForeground(context, server);
+            long terrainReuseBefore = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
+            context.computeOnClient(client -> PreviewTiming.startOrRead());
+            var pacingOn = FramePacing.measureSample(context);
+            var portalCpu = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            long terrainReuseAfter = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
+            var lastDirty = context.computeOnClient(client -> PreviewSession.pipLastDirty());
+            context.runOnClient(client -> {
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
+            context.computeOnClient(client -> PreviewTiming.startOrRead());
+            context.waitTicks(8);
+            var pacingOff = FramePacing.measureSample(context);
+            var portalCpuOff = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            long beforePipResumes = context.computeOnClient(client -> PreviewSession.pipDrawCount());
+            context.runOnClient(client -> AutomaticPreviews.enable(true));
+            context.waitFor(client -> PreviewSession.pipDrawCount() > beforePipResumes
+                    && PreviewSession.pipLastDraw().size() >= 4, 180);
+            var pacingOnAgain = FramePacing.measureSample(context);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Four-level PIP CPU timing visible/off: {} / {}; terrain-cache hits during visible sample {}; last branch dirty {}; wall-frame pacing on/off/on (80 intervals each): {} / {} / {}",
+                    portalCpu, portalCpuOff, terrainReuseAfter - terrainReuseBefore, lastDirty,
+                    pacingOn.report(), pacingOff.report(), pacingOnAgain.report());
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP four actual aperture levels (red/blue/yellow/lime) pixels={}, target extents={}, returned pixels={}, exactly three indexed links",
                     Arrays.toString(counts), extents, Arrays.toString(returning));
@@ -185,28 +226,34 @@ public final class PipVerticalTest implements FabricClientGameTest {
         boolean alreadyHidden = context.computeOnClient(client -> client.gui.hud.isHidden());
         if (!alreadyHidden) context.runOnClient(client -> client.gui.hud.toggle());
         try {
-            // Do not count the in-game crosshair as corrupt terrain pixels.
-            context.waitTicks(4);
-            var before = sampleCenter(context);
-            if (before.lime < 75) throw new AssertionError("Expected the deepest green landmark in the control: " + before);
+            var before = awaitCenter(context, pixels -> pixels.lime >= 75,
+                    "Expected the deepest green landmark in the control");
             server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:snow_block");
             context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 152, 0))
                     .is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK), 100);
-            context.waitTicks(8);
-            var blocked = sampleCenter(context);
-            if (blocked.white < 75 || blocked.portalPalette != 0)
-                throw new AssertionError("Deep PIP pixels covered opaque nearer host terrain: " + blocked);
+            var blocked = awaitCenter(context, pixels -> pixels.white >= 75 && pixels.portalPalette == 0,
+                    "Deep PIP pixels covered opaque nearer host terrain");
             server.runCommand(OW + "fill -1 151 0 1 153 0 minecraft:air");
             context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 152, 0)).isAir(), 90);
-            context.waitTicks(5);
-            var revealed = sampleCenter(context);
-            if (revealed.lime < 75) throw new AssertionError("Deep PIP did not resume after removing near terrain: " + revealed);
+            var revealed = awaitCenter(context, pixels -> pixels.lime >= 75,
+                    "Deep PIP did not resume after removing near terrain");
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP host depth witness: {} deepest pixels before, {} opaque host pixels with {} leaked palette pixels, {} deepest pixels restored",
                     before.lime, blocked.white, blocked.portalPalette, revealed.lime);
         } finally {
             if (!alreadyHidden) context.runOnClient(client -> client.gui.hud.toggle());
         }
+    }
+
+    private static CenterPixels awaitCenter(ClientGameTestContext context, Predicate<CenterPixels> expected,
+                                            String failure) {
+        CenterPixels latest = null;
+        for (int frame = 0; frame < 30; frame++) {
+            latest = sampleCenter(context);
+            if (expected.test(latest)) return latest;
+            context.waitTicks(1);
+        }
+        throw new AssertionError(failure + ": " + latest);
     }
 
     private record CenterPixels(int white, int lime, int portalPalette) {}
