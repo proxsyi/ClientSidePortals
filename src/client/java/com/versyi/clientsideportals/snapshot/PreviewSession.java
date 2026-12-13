@@ -108,6 +108,7 @@ final class PreviewSession {
     private static long pipIndexedLinks;
     private static long pipFrameDrawCalls;
     private static long pipCompositeCalls;
+    private static long pipChildUpdateTerrainReuseCalls;
     private static String pipLastDirty = "no paint yet";
     private static List<PipDepth> pipLastDraw = List.of();
     private static List<PipScreenMask> pipLastMasks = List.of();
@@ -118,6 +119,7 @@ final class PreviewSession {
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
     static long pipFrameDrawCallCount() { return pipFrameDrawCalls; }
     static long pipCompositeCallCount() { return pipCompositeCalls; }
+    static long pipChildUpdateTerrainReuseCount() { return pipChildUpdateTerrainReuseCalls; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
     static List<PipScreenMask> pipLastMasks() { return pipLastMasks; }
     record PipBranchProof(int depth, String dimension, String destinationDimension, Object opening,
@@ -1721,7 +1723,7 @@ final class PreviewSession {
         PipPaint { visible = List.copyOf(visible); }
     }
 
-    private record PipDirty(PipPaint paint, long childRevision) {}
+    private record PipDirty(PipPaint paint, PipEdge childSource, long childRevision) {}
 
     /** The fixture uses the standard snapshot reader, but materializes one sightline per parent. */
     private static final class PipChain {
@@ -2386,7 +2388,7 @@ final class PreviewSession {
             var request = geometry.aperture() == null
                     ? PortalDrawRequest.screen(texture, target, geometry.source(), geometry.quads(), 0)
                     : PortalDrawRequest.stable(texture, target, geometry.source(), geometry.quads(), geometry.apertureUvs());
-            DetachedPortalRenderer.compose(encoder, request);
+            DetachedPortalRenderer.composePreservingDepth(encoder, request);
         }
     }
 
@@ -2403,7 +2405,8 @@ final class PreviewSession {
                 var edge = current.view.edge;
                 var scene = edge.scene;
                 var extent = current.paint.extent;
-                var state = new PipDirty(current.paint, child == null ? 0 : child.view.edge.published);
+                var childSource = child == null ? null : child.view.edge;
+                var state = new PipDirty(current.paint, childSource, childSource == null ? 0 : childSource.published);
                 if (!state.equals(edge.dirty)) {
                     var previous = edge.dirty;
                     var work = current.paint.work;
@@ -2422,13 +2425,18 @@ final class PreviewSession {
                                 + ", child=" + state.childRevision + "/" + previous.childRevision));
                     var geometry = current.view.geometry;
                     scene.target(extent.width(), extent.height());
-                    // Reinitialise depth before compositing a differently painted child.
-                    scene.terrainCache.invalidate();
+                    boolean childOnly = previous != null && state.paint.equals(previous.paint)
+                            && state.childSource != null && state.childSource == previous.childSource
+                            && state.childRevision != previous.childRevision;
+                    if (!childOnly) scene.terrainCache.invalidate();
+                    long reusedBefore = reusedTerrainFrames;
                     boolean stable = geometry.aperture() != null;
                     scene.terrain(client, encoder, current.view.layers, geometry.target(), geometry.exit(),
                             geometry.eye(), stable ? geometry.target() : geometry.source(),
                             stable ? List.of() : geometry.points(), geometry.textCamera(), null,
                             current.paint.dynamics.nativeParticles());
+                    if (childOnly && reusedTerrainFrames > reusedBefore && PIP_VERTICAL_FIXTURE)
+                        pipChildUpdateTerrainReuseCalls++;
                     if (child != null) child.copyTo(encoder, scene.target.target());
                     edge.dirty = state;
                     edge.published = ++pipDraws;

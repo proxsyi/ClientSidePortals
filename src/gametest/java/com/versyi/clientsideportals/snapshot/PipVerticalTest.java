@@ -123,11 +123,16 @@ public final class PipVerticalTest implements FabricClientGameTest {
             long animated = context.computeOnClient(client -> PreviewSession.pipDrawCount());
             long visibleFrameDraws = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
             long visibleComposites = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
+            long childReuseBefore = context.computeOnClient(client -> PreviewSession.pipChildUpdateTerrainReuseCount());
             context.waitTicks(6);
             if (context.computeOnClient(client -> PreviewSession.pipDrawCount()) <= animated
                     || context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount()) <= visibleFrameDraws
                     || context.computeOnClient(client -> PreviewSession.pipCompositeCallCount()) <= visibleComposites)
                 throw new AssertionError("Visible nested PIP failed to refresh and compose its animated portal film");
+            long childReuseAfter = context.computeOnClient(client -> PreviewSession.pipChildUpdateTerrainReuseCount());
+            if (childReuseAfter <= childReuseBefore)
+                throw new AssertionError("Child-only PIP updates did not reuse unchanged terrain: "
+                        + childReuseBefore + "→" + childReuseAfter);
             position(server, OW, -1.5, 180);
             context.waitFor(client -> Math.abs(client.player.getYRot()) > 170, 80);
             try {
@@ -162,6 +167,9 @@ public final class PipVerticalTest implements FabricClientGameTest {
             var portalCpu = context.computeOnClient(client -> PreviewTiming.startOrRead());
             long terrainReuseAfter = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
             var lastDirty = context.computeOnClient(client -> PreviewSession.pipLastDirty());
+            long pipFramesOffStart = context.computeOnClient(client -> PreviewSession.pipDrawCount());
+            long frameDrawsOffStart = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
+            long compositesOffStart = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
             context.runOnClient(client -> {
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
@@ -170,14 +178,25 @@ public final class PipVerticalTest implements FabricClientGameTest {
             context.waitTicks(8);
             var pacingOff = FramePacing.measureSample(context);
             var portalCpuOff = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            long pipFramesOffEnd = context.computeOnClient(client -> PreviewSession.pipDrawCount());
+            long frameDrawsOffEnd = context.computeOnClient(client -> PreviewSession.pipFrameDrawCallCount());
+            long compositesOffEnd = context.computeOnClient(client -> PreviewSession.pipCompositeCallCount());
+            if (pipFramesOffEnd != pipFramesOffStart || frameDrawsOffEnd != frameDrawsOffStart
+                    || compositesOffEnd != compositesOffStart)
+                throw new AssertionError("Disabled PIP still drew during off pacing sample: PIP "
+                        + pipFramesOffStart + "→" + pipFramesOffEnd + ", frame draws "
+                        + frameDrawsOffStart + "→" + frameDrawsOffEnd + ", composites "
+                        + compositesOffStart + "→" + compositesOffEnd);
             long beforePipResumes = context.computeOnClient(client -> PreviewSession.pipDrawCount());
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             context.waitFor(client -> PreviewSession.pipDrawCount() > beforePipResumes
                     && PreviewSession.pipLastDraw().size() >= 4, 180);
             var pacingOnAgain = FramePacing.measureSample(context);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Four-level PIP CPU timing visible/off: {} / {}; terrain-cache hits during visible sample {}; last branch dirty {}; wall-frame pacing on/off/on (80 intervals each): {} / {} / {}",
-                    portalCpu, portalCpuOff, terrainReuseAfter - terrainReuseBefore, lastDirty,
+                    "Four-level PIP CPU timing visible/off: {} / {}; terrain-cache hits during visible sample {}; child-only update terrain reuses {}; PIP/frame/composite deltas while off {}/{}/{}; last branch dirty {}; wall-frame pacing on/off/on (80 intervals each): {} / {} / {}",
+                    portalCpu, portalCpuOff, terrainReuseAfter - terrainReuseBefore, childReuseAfter - childReuseBefore,
+                    pipFramesOffEnd - pipFramesOffStart, frameDrawsOffEnd - frameDrawsOffStart,
+                    compositesOffEnd - compositesOffStart, lastDirty,
                     pacingOn.report(), pacingOff.report(), pacingOnAgain.report());
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP four actual aperture levels (red/blue/yellow/lime) pixels={}, target extents={}, returned pixels={}, exactly three indexed links",

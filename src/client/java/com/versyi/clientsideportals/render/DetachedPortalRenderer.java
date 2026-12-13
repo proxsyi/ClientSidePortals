@@ -25,20 +25,27 @@ import java.util.OptionalDouble;
 /** Samples a camera-aligned preview only on the aperture, using the host scene's depth. */
 public final class DetachedPortalRenderer {
     private static final Identifier SHADER = Identifier.fromNamespaceAndPath("client_side_portals", "core/portal_aperture");
-    private static final RenderPipeline PIPELINE = RenderPipelines.register(RenderPipeline.builder()
-            .withLocation(Identifier.fromNamespaceAndPath("client_side_portals", "pipeline/portal_aperture"))
-            .withVertexShader(SHADER).withFragmentShader(SHADER)
-            .withBindGroupLayout(BindGroupLayout.builder()
-                    .withUniform("ApertureView", UniformType.UNIFORM_BUFFER)
-                    .withUniform("PortalColor", UniformType.COMBINED_IMAGE_SAMPLER)
-                    .withUniform("VanillaFilm", UniformType.COMBINED_IMAGE_SAMPLER)
-                    .build())
-            .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX)
-            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-            .withColorTargetState(ColorTargetState.DEFAULT)
-            .withDepthStencilState(DepthStencilState.DEFAULT)
-            .withCull(false)
-            .build());
+    private static final RenderPipeline PIPELINE = pipeline(true);
+    private static final RenderPipeline PRESERVE_DEPTH_PIPELINE = pipeline(false);
+
+    private static RenderPipeline pipeline(boolean writeDepth) {
+        return RenderPipelines.register(RenderPipeline.builder()
+                .withLocation(Identifier.fromNamespaceAndPath("client_side_portals",
+                        writeDepth ? "pipeline/portal_aperture" : "pipeline/portal_aperture_preserve_depth"))
+                .withVertexShader(SHADER).withFragmentShader(SHADER)
+                .withBindGroupLayout(BindGroupLayout.builder()
+                        .withUniform("ApertureView", UniformType.UNIFORM_BUFFER)
+                        .withUniform("PortalColor", UniformType.COMBINED_IMAGE_SAMPLER)
+                        .withUniform("VanillaFilm", UniformType.COMBINED_IMAGE_SAMPLER)
+                        .build())
+                .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX)
+                .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                .withColorTargetState(ColorTargetState.DEFAULT)
+                .withDepthStencilState(writeDepth ? DepthStencilState.DEFAULT
+                        : new DepthStencilState(DepthStencilState.DEFAULT.depthTest(), false))
+                .withCull(false)
+                .build());
+    }
 
     private static final Identifier PORTAL_SPRITE = Identifier.withDefaultNamespace("block/nether_portal");
 
@@ -81,6 +88,15 @@ public final class DetachedPortalRenderer {
 
     /** Records rendering only. The caller still orders scene preparation, child frames and submission. */
     public static void compose(CommandEncoder encoder, PortalDrawRequest request) {
+        compose(encoder, request, PIPELINE);
+    }
+
+    /** Refresh an unchanged nested aperture over retained scene depth without rewriting the terrain depth. */
+    public static void composePreservingDepth(CommandEncoder encoder, PortalDrawRequest request) {
+        compose(encoder, request, PRESERVE_DEPTH_PIPELINE);
+    }
+
+    private static void compose(CommandEncoder encoder, PortalDrawRequest request, RenderPipeline selectedPipeline) {
         var preview = request.source();
         var host = request.target();
         var geometry = request.geometry();
@@ -102,7 +118,7 @@ public final class DetachedPortalRenderer {
                     .putFloat(96, film.columns()).putFloat(100, film.rows()).putFloat(104, geometry.stable() ? 1 : 0).putFloat(108, 0);
             view = mapped.slice();
         }
-        var pipeline = RenderSystem.getCompiledPipeline(PIPELINE);
+        var pipeline = RenderSystem.getCompiledPipeline(selectedPipeline);
         try (var pass = encoder.createRenderPass(() -> "Portal aperture composite", host.getColorTextureView(),
                 Optional.empty(), host.getDepthTextureView(), OptionalDouble.empty())) {
             pass.setPipeline(pipeline);
