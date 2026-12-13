@@ -75,7 +75,6 @@ public final class PipMixedTest implements FabricClientGameTest {
 
             server.runCommand(END + "fill 90 49 -7 105 62 7 minecraft:air");
             server.runCommand(END + "fill 90 48 -7 105 48 7 minecraft:stone");
-            server.runCommand(END + "fill 92 51 -6 92 58 6 minecraft:cyan_concrete");
             server.runCommand(END + "fill 93 49 -1 95 49 1 minecraft:end_portal");
 
             long endCaptures = EndSnapshotCapture.completedCount();
@@ -84,9 +83,13 @@ public final class PipMixedTest implements FabricClientGameTest {
                     && client.level.getBlockState(ENTRANCE).is(Blocks.END_PORTAL), 240);
             var entrance = context.computeOnClient(client -> EndPortalPatch.at(client.level, ENTRANCE).orElseThrow());
             clearCooldown(server);
-            server.runCommand(OW + "tp @a 64.5 85 6.5 0 9");
-            context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null
-                    && EndSnapshotCapture.completedCount() > endCaptures, 320);
+            // The initial 0/9 arrival points away from the End exit in the nested view.
+            // Record a camera pose whose projected exit footprint intersects that viewport.
+            server.runCommand(OW + "tp @a 64.5 85 6.5 60 -42");
+            context.waitFor(client -> client.level.dimension().equals(Level.END) && client.gui.screen() == null, 320);
+            // Set the cyan witness after vanilla has created the End arrival platform, before capture settles.
+            server.runCommand(END + "fill 96 49 -1 98 49 1 minecraft:cyan_concrete");
+            context.waitFor(client -> EndSnapshotCapture.completedCount() > endCaptures, 320);
             var exit = context.computeOnClient(client -> EndPortalPatch.at(client.level, EXIT).orElseThrow());
             clearCooldown(server);
             server.runCommand(END + "tp @a 94.5 49 0.5 90 9");
@@ -101,6 +104,9 @@ public final class PipMixedTest implements FabricClientGameTest {
             var codec = PalettedContainer.codecRW(BlockState.CODEC,
                     Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
             verifyEnd(cache, entrance, codec, "minecraft:the_end", EXIT);
+            verifyEndBlock(cache, entrance, codec, new BlockPos(98, 49, 0),
+                    net.minecraft.core.registries.BuiltInRegistries.BLOCK.getValue(
+                            net.minecraft.resources.Identifier.withDefaultNamespace("cyan_concrete")));
             verifyEnd(cache, exit, codec, "minecraft:overworld", new BlockPos(64, 89, 40));
 
             // Vanilla Nether crossing from the Overworld teaches the viewing portal in the Nether.
@@ -137,12 +143,14 @@ public final class PipMixedTest implements FabricClientGameTest {
             }
             var masks = context.computeOnClient(client -> PreviewSession.pipLastDraw());
             var readback = pixels(context);
+            var projectedMasks = context.computeOnClient(client -> PreviewSession.pipLastMasks().stream()
+                    .map(PipScreenMask::coverage).toList());
             if (masks.size() != 3 || masks.get(1).width() != masks.get(1).height()
                     || masks.get(2).width() != masks.get(2).height()
                     || masks.get(2).width() > masks.get(1).width()
                     || Arrays.stream(readback).anyMatch(count -> count < 20)) {
                 throw new AssertionError("Mixed native screen/stable targets and red/cyan/green landmarks: "
-                        + masks + " " + Arrays.toString(readback));
+                        + masks + " screen masks=" + projectedMasks + " pixels=" + Arrays.toString(readback));
             }
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP observed mixed Nether → End entrance → End exit: targets={}, red/cyan/green readback={}",
@@ -162,6 +170,23 @@ public final class PipMixedTest implements FabricClientGameTest {
         } catch (IOException failure) { throw new UncheckedIOException(failure); }
     }
 
+    private static void verifyEndBlock(Path cache, EndPortalPatch opening,
+                                       com.mojang.serialization.Codec<PalettedContainer<BlockState>> codec,
+                                       BlockPos position, Block expected) {
+        try {
+            var observed = SnapshotRegion.readEnd(NetherSnapshots.fileFor(cache.resolve("end-routes"), opening.key()), opening, codec);
+            var actual = observed.region().blockState(position);
+            var state = actual.orElse(Blocks.AIR.defaultBlockState());
+            long column = net.minecraft.world.level.ChunkPos.pack(position.getX() >> 4, position.getZ() >> 4);
+            if (!state.is(expected)) throw new AssertionError("End snapshot witness at " + position
+                    + " expected " + expected + " but observed " + state + ", present=" + actual.isPresent()
+                    + ", anchor=" + observed.region().destinationAnchor() + ", capturedColumns="
+                    + observed.region().columns().size() + ", witnessColumnCaptured="
+                    + observed.region().columns().contains(column) + ", minY=" + observed.region().minBlockY()
+                    + ", height=" + observed.region().height());
+        } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
     private static void clearCooldown(TestServerContext server) {
         server.runOnServer(instance -> instance.getPlayerList().getPlayers().getFirst().setPortalCooldown(0));
     }
@@ -176,12 +201,19 @@ public final class PipMixedTest implements FabricClientGameTest {
     }
 
     private static int[] pixels(ClientGameTestContext context) {
+        var screenshot = System.getProperty("clientSidePortals.mediaDir");
+        Path output = screenshot == null ? null : Path.of(screenshot).resolve("pip-mixed-main.png");
+        if (output != null) {
+            try { Files.createDirectories(output.getParent()); }
+            catch (IOException failure) { throw new UncheckedIOException(failure); }
+        }
         var result = new CompletableFuture<int[]>();
         context.runOnClient(client -> {
             var masks = PreviewSession.pipLastMasks();
             if (masks.size() != 3) throw new AssertionError("Missing exact root-space masks: " + masks.size());
             Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
             try (image) {
+                if (output != null) image.writeToFile(output);
                 var counts = new int[3];
                 // Use projected portal geometry, never an arbitrary centered screenshot crop.
                 var outer = masks.getFirst().coverage();
@@ -198,7 +230,7 @@ public final class PipMixedTest implements FabricClientGameTest {
                     }
                 }
                 result.complete(counts);
-            } catch (RuntimeException failure) { result.completeExceptionally(failure); }
+            } catch (IOException | RuntimeException failure) { result.completeExceptionally(failure); }
             });
         });
         context.waitFor(client -> result.isDone(), 100);
