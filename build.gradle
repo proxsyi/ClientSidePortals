@@ -138,6 +138,83 @@ sourceSets {
         compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
         runtimeClasspath += sourceSets.client.output + sourceSets.client.runtimeClasspath
     }
+    // Deliberately does NOT pull in sourceSets.client.output: this QA-only probe mod must
+    // never carry the dev-compiled client_side_portals classes on its own classpath, so a
+    // run built from this sourceSet with the packaged candidate jar added separately proves
+    // the candidate jar (not dev classes) is what actually gets loaded as the real mod.
+    qaProbe {
+        compileClasspath += sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.client.runtimeClasspath
+    }
+}
+
+def candidateJarFile = file('build/libs/ClientSidePortals-0.0.0-dev.jar')
+def requireCandidateJar = tasks.register('requireCandidateJarForSmokeTest') {
+    doLast {
+        if (!candidateJarFile.isFile())
+            throw new GradleException('Build the candidate jar first: ' +
+                    './gradlew --offline build -x test -x checkPortalSnapshots -x runClientGameTest')
+    }
+}
+// The packaged candidate jar is the ONLY source of client_side_portals classes for this
+// run -- added directly to the probe's own runtime classpath, never copied/exploded into
+// any shared dev-output directory, so normal dev builds are never touched by this lane.
+sourceSets.qaProbe.runtimeClasspath += files(candidateJarFile)
+
+def portalJarSmokeRunDir = 'build/portal-jar-smoke-test2'
+def candidateJarSmokeOptions = layout.projectDirectory.file("${portalJarSmokeRunDir}/options.txt").asFile
+def muteCandidateJarSmoke = tasks.register('muteCandidateJarSmoke') {
+    doLast {
+        def lines = candidateJarSmokeOptions.isFile() ? candidateJarSmokeOptions.readLines('UTF-8') : []
+        lines = lines.findAll { !it.startsWith('soundCategory_master:') }
+        lines.add('soundCategory_master:0.0')
+        candidateJarSmokeOptions.parentFile.mkdirs()
+        candidateJarSmokeOptions.setText(lines.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+    }
+}
+loom.runs.create('candidateJarSmoke') {
+    client()
+    source sourceSets.qaProbe
+    runDir portalJarSmokeRunDir
+    ideConfigGenerated(false)
+}
+tasks.named('runCandidateJarSmoke') {
+    dependsOn requireCandidateJar, muteCandidateJarSmoke
+    def preflight = providers.gradleProperty('portalPreflightClasspath').isPresent()
+    def preflightOutFile = new File('/Users/cashm/Documents/Projects/Personal/.csp-combined-qa-02e357e/build/candidate-jar-smoke-preflight.txt')
+    doFirst {
+        if (preflight) {
+            preflightOutFile.text = "mainClass=${mainClass.getOrNull()}\n" +
+                    "jvmArgs=${getJvmArgs()}\n" +
+                    "args=${getArgs()}\n" +
+                    "classpath:\n" + classpath.files.collect { it.absolutePath }.join('\n') + '\n'
+        }
+    }
+}
+
+// Genuine production-style launch (Loom's own ClientProductionRunTask, not the dev run
+// config): no loom.mods{} involvement, no fabric.classPathGroups dev-mod injection, no
+// build/classes or build/resources on the classpath at all. The candidate jar and an
+// optional throwaway origin-probe jar are added as real mods-folder entries via a
+// genuinely separate, disposable run directory outside the normal dev run dirs.
+def qaProbeStandaloneJar = tasks.register('qaProbeStandaloneJar', Jar) {
+    dependsOn tasks.named('qaProbeClasses')
+    archiveBaseName = 'csp-qa-probe-standalone'
+    destinationDirectory = layout.buildDirectory.dir('portal-plain-client-smoke-jars')
+    from sourceSets.qaProbe.output
+}
+tasks.register('runCandidatePlainClientSmoke', net.fabricmc.loom.task.prod.ClientProductionRunTask) {
+    dependsOn requireCandidateJar, qaProbeStandaloneJar
+    minecraftVersion = project.minecraft_version
+    runDir = layout.buildDirectory.dir('portal-plain-client-smoke')
+    mods.from(candidateJarFile)
+    mods.from(qaProbeStandaloneJar.flatMap { it.archiveFile })
+    def fabricApiJar = file('/Users/cashm/.gradle/caches/modules-2/files-2.1/net.fabricmc.fabric-api/fabric-api/0.169.0+26.3/c44058a55280aea963774abe2861bdb21a22620f/fabric-api-0.169.0+26.3.jar')
+    if (fabricApiJar.isFile()) mods.from(fabricApiJar)
+    // Reuses the already-cached Sodium jar already proven safe in the existing GameTest
+    // run dirs this whole session -- no new download, same file already on local disk.
+    def sodiumJar = file('build/portal-client-test/mods/sodium-fabric-0.9.4+mc26.3.jar')
+    if (sodiumJar.isFile()) mods.from(sodiumJar)
 }
 
 def snapshotCheck = tasks.register('checkPortalSnapshots', JavaExec) {
@@ -177,6 +254,7 @@ fabricApi {
 }
 
 def irisRoute = providers.gradleProperty('portalIrisRoute').getOrElse('')
+def irisControl = providers.gradleProperty('portalIrisControl').getOrElse('')
 def irisDiagnostic = providers.gradleProperty('portalIrisDiagnostic').getOrElse('')
 if (!['', 'end', 'shadow'].contains(irisDiagnostic)
         || irisDiagnostic == 'end' && irisRoute != 'end'
@@ -184,9 +262,14 @@ if (!['', 'end', 'shadow'].contains(irisDiagnostic)
     throw new GradleException('Select compatible Iris diagnostic and route.')
 
 if (!['', 'end', 'arrival', 'nested'].contains(irisRoute)) throw new GradleException('Choose end, arrival or nested for portalIrisRoute')
+if (!['', 'shader-off', 'no-iris'].contains(irisControl) || irisControl && !irisRoute)
+    throw new GradleException('Choose shader-off or no-iris with a portalIrisRoute.')
 def portalFixtureRunDir = irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
 loom.runs.named('clientGameTest') {
     runDir portalFixtureRunDir
+}
+loom.runs.named('server') {
+    runDir providers.gradleProperty('portalQaHubServerDir').getOrElse('build/portal-qa-hub-server')
 }
 
 def portalFixtureOptions = layout.projectDirectory.file("${portalFixtureRunDir}/options.txt").asFile
@@ -224,6 +307,7 @@ if (pipSharpenFixture && !pipEndCrossingFixtureOnly)
     throw new GradleException('Select the stock End crossing fixture to test PIP sharpening.')
 def pipLoopFixtureOnly = providers.gradleProperty('portalPipLoopFixtureOnly').isPresent()
 def pipBranchFixtureOnly = providers.gradleProperty('portalPipBranchFixtureOnly').isPresent()
+def pipDiscoveryBudgetFixtureOnly = providers.gradleProperty('portalPipDiscoveryBudgetFixtureOnly').isPresent()
 def pipMixedFixtureOnly = providers.gradleProperty('portalPipMixedFixtureOnly').isPresent()
 def pipVerticalFixtureOnly = providers.gradleProperty('portalPipVerticalFixtureOnly').isPresent()
 def pipDragonFireballFixtureOnly = providers.gradleProperty('portalPipDragonFireballFixtureOnly').isPresent()
@@ -236,11 +320,157 @@ def contentFixturesOnly = providers.gradleProperty('portalContentFixturesOnly').
 def warmBeforeTurnFixtureOnly = providers.gradleProperty('portalWarmBeforeTurnFixtureOnly').isPresent()
 def nativeProjectileFixtureOnly = providers.gradleProperty('portalNativeProjectileFixtureOnly').isPresent()
 def broadMovementFixtureOnly = providers.gradleProperty('portalBroadMovementFixtureOnly').isPresent()
+// Controlled comparison lever: same scene/camera/renderer/warm-up/timing code (zero
+// changes to DetachedMeshTest itself), varying only whether it is the sole entrypoint
+// ("first") or the last of the real 9 preceding default-suite fixtures ("after prior
+// fixtures", exact fabric.mod.json order up to and including this one). No broad/blind
+// full-suite rerun -- a minimal, exact predecessor set only.
+def broadMovementWarmSequence = broadMovementFixtureOnly
+        && providers.gradleProperty('portalBroadMovementWarmSequence').isPresent()
+// Disposable offline Sodium-only lane: no Iris jar at all (reuses the existing
+// build/portal-client-test mods dir, which already has Sodium and never had Iris --
+// no new downloads or permissions needed), asserting both at runtime rather than
+// trusting configuration. Reuses CreativeReturnReadinessTest's existing real
+// Nether-return/End-readiness pixel proof unchanged.
+def sodiumOnlyFixtureOnly = providers.gradleProperty('portalSodiumOnlyFixtureOnly').isPresent()
+def fallingBlockFixtureOnly = providers.gradleProperty('portalFallingBlockFixtureOnly').isPresent()
+def primedTntFixtureOnly = providers.gradleProperty('portalPrimedTntFixtureOnly').isPresent()
+def pigFixtureOnly = providers.gradleProperty('portalPigFixtureOnly').isPresent()
+def cowFixtureOnly = providers.gradleProperty('portalCowFixtureOnly').isPresent()
+def sheepFixtureOnly = providers.gradleProperty('portalSheepFixtureOnly').isPresent()
+def armorStandFixtureOnly = providers.gradleProperty('portalArmorStandFixtureOnly').isPresent()
+def minecartFixtureOnly = providers.gradleProperty('portalMinecartFixtureOnly').isPresent()
+def itemFrameFixtureOnly = providers.gradleProperty('portalItemFrameFixtureOnly').isPresent()
+def itemDisplayFixtureOnly = providers.gradleProperty('portalItemDisplayFixtureOnly').isPresent()
+def blockDisplayFixtureOnly = providers.gradleProperty('portalBlockDisplayFixtureOnly').isPresent()
+def textDisplayFixtureOnly = providers.gradleProperty('portalTextDisplayFixtureOnly').isPresent()
+def paintingFixtureOnly = providers.gradleProperty('portalPaintingFixtureOnly').isPresent()
+def leashKnotFixtureOnly = providers.gradleProperty('portalLeashKnotFixtureOnly').isPresent()
+def experienceOrbFixtureOnly = providers.gradleProperty('portalExperienceOrbFixtureOnly').isPresent()
+def fireworkFixtureOnly = providers.gradleProperty('portalFireworkFixtureOnly').isPresent()
+def lightningFixtureOnly = providers.gradleProperty('portalLightningFixtureOnly').isPresent()
+def chickenFixtureOnly = providers.gradleProperty('portalChickenFixtureOnly').isPresent()
+def endCrystalFixtureOnly = providers.gradleProperty('portalEndCrystalFixtureOnly').isPresent()
+def itemFixtureOnly = providers.gradleProperty('portalItemFixtureOnly').isPresent()
+def endermanFixtureOnly = providers.gradleProperty('portalEndermanFixtureOnly').isPresent()
+def slimeFixtureOnly = providers.gradleProperty('portalSlimeFixtureOnly').isPresent()
+if (minecartFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly
+        || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly))
+    throw new GradleException('Run the minecart native-preview fixture independently.')
+if (itemFrameFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly
+        || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly))
+    throw new GradleException('Run the item-frame native-preview fixture independently.')
+if (itemDisplayFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly
+        || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly))
+    throw new GradleException('Run the item-display native-preview fixture independently.')
+if (blockDisplayFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly
+        || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly))
+    throw new GradleException('Run the block-display native-preview fixture independently.')
+if (chickenFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly || lightningFixtureOnly)) throw new GradleException('Run the chicken native-preview fixture independently.')
+if (endCrystalFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly || lightningFixtureOnly || chickenFixtureOnly)) throw new GradleException('Run the end crystal native-preview fixture independently.')
+if (itemFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly || lightningFixtureOnly || chickenFixtureOnly || endCrystalFixtureOnly)) throw new GradleException('Run the dropped-item native-preview fixture independently.')
+if (endermanFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly || lightningFixtureOnly || chickenFixtureOnly || endCrystalFixtureOnly || itemFixtureOnly)) throw new GradleException('Run the enderman native-preview fixture independently.')
+if (slimeFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly || lightningFixtureOnly || chickenFixtureOnly || endCrystalFixtureOnly || itemFixtureOnly || endermanFixtureOnly)) throw new GradleException('Run the slime native-preview fixture independently.')
+if (lightningFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly)) throw new GradleException('Run the lightning native-preview fixture independently.')
+if (fireworkFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly)) throw new GradleException('Run the firework native-preview fixture independently.')
+if (experienceOrbFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly)) throw new GradleException('Run the experience-orb native-preview fixture independently.')
+if (leashKnotFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly)) throw new GradleException('Run the leash-knot native-preview fixture independently.')
+    if (paintingFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly)) throw new GradleException('Run the painting native-preview fixture independently.')
+if (textDisplayFixtureOnly && (fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly
+        || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly))
+    throw new GradleException('Run the text-display native-preview fixture independently.')
+def savedRejoinFixtureOnly = providers.gradleProperty('portalSavedRejoinFixtureOnly').isPresent()
+def savedRejoinBuild = savedRejoinFixtureOnly && providers.gradleProperty('portalSavedRejoinBuild').isPresent()
+def savedRejoinFirst = savedRejoinFixtureOnly && providers.gradleProperty('portalSavedRejoinFirst').isPresent()
+def savedRejoinPark = providers.gradleProperty('portalSavedRejoinPark').getOrElse('nether')
+if (fallingBlockFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || naturalEndForegroundWitness
+        || providers.gradleProperty('portalEndFixtureOnly').isPresent() || nestedHandoffFixtureOnly
+        || nestedEndHandoffFixture || defaultEndNestedFixtureOnly || pipEndCrossingFixtureOnly || pipSharpenFixture
+        || pipLoopFixtureOnly || pipBranchFixtureOnly || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly
+        || pipDragonFireballFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+        || contentFixturesOnly || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly
+        || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent() || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly))
+    throw new GradleException('Run the falling-block native-preview fixture independently.')
+if (primedTntFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || naturalEndForegroundWitness
+        || providers.gradleProperty('portalEndFixtureOnly').isPresent() || nestedHandoffFixtureOnly
+        || nestedEndHandoffFixture || defaultEndNestedFixtureOnly || pipEndCrossingFixtureOnly || pipSharpenFixture
+        || pipLoopFixtureOnly || pipBranchFixtureOnly || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly
+        || pipDragonFireballFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+        || contentFixturesOnly || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly
+        || fallingBlockFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || savedRejoinFixtureOnly
+        || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent()))
+    throw new GradleException('Run the primed-TNT native-preview fixture independently.')
+if (pigFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || naturalEndForegroundWitness
+        || providers.gradleProperty('portalEndFixtureOnly').isPresent() || nestedHandoffFixtureOnly
+        || nestedEndHandoffFixture || defaultEndNestedFixtureOnly || pipEndCrossingFixtureOnly || pipSharpenFixture
+        || pipLoopFixtureOnly || pipBranchFixtureOnly || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly
+        || pipDragonFireballFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+        || contentFixturesOnly || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly
+        || fallingBlockFixtureOnly || primedTntFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || savedRejoinFixtureOnly
+        || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent()))
+    throw new GradleException('Run the pig native-preview fixture independently.')
+if (cowFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || naturalEndForegroundWitness
+        || providers.gradleProperty('portalEndFixtureOnly').isPresent() || nestedHandoffFixtureOnly
+        || nestedEndHandoffFixture || defaultEndNestedFixtureOnly || pipEndCrossingFixtureOnly || pipSharpenFixture
+        || pipLoopFixtureOnly || pipBranchFixtureOnly || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly
+        || pipDragonFireballFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+        || contentFixturesOnly || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly
+        || fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || savedRejoinFixtureOnly
+        || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent()))
+    throw new GradleException('Run the cow native-preview fixture independently.')
+if (sheepFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || naturalEndForegroundWitness
+        || providers.gradleProperty('portalEndFixtureOnly').isPresent() || nestedHandoffFixtureOnly
+        || nestedEndHandoffFixture || defaultEndNestedFixtureOnly || pipEndCrossingFixtureOnly || pipSharpenFixture
+        || pipLoopFixtureOnly || pipBranchFixtureOnly || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly
+        || pipDragonFireballFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+        || contentFixturesOnly || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly
+        || fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || armorStandFixtureOnly || savedRejoinFixtureOnly
+        || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent()))
+    throw new GradleException('Run the sheep native-preview fixture independently.')
+if (armorStandFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
+        || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || naturalEndForegroundWitness
+        || providers.gradleProperty('portalEndFixtureOnly').isPresent() || nestedHandoffFixtureOnly
+        || nestedEndHandoffFixture || defaultEndNestedFixtureOnly || pipEndCrossingFixtureOnly || pipSharpenFixture
+        || pipLoopFixtureOnly || pipBranchFixtureOnly || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly
+        || pipDragonFireballFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
+        || contentFixturesOnly || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly
+        || fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || savedRejoinFixtureOnly
+        || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
+        || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
+        || providers.gradleProperty('portalPreviewWeather').isPresent()
+        || providers.gradleProperty('portalTextFixture').isPresent()
+        || providers.gradleProperty('portalApproachWarmFixture').isPresent()))
+    throw new GradleException('Run the armor-stand native-preview fixture independently.')
 if (broadMovementFixtureOnly && (maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly
         || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly || endFixtureOnly
         || nestedHandoffFixtureOnly || nestedEndHandoffFixture || defaultEndNestedFixtureOnly
         || pipEndCrossingFixtureOnly || pipSharpenFixture || pipLoopFixtureOnly || pipBranchFixtureOnly
-        || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDragonFireballFixtureOnly || nestedFixtureOnly
+        || pipMixedFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly || pipDragonFireballFixtureOnly || nestedFixtureOnly
         || customDimensionFixtureOnly || netherPropsFixtureOnly || contentFixturesOnly || warmBeforeTurnFixtureOnly
         || nativeProjectileFixtureOnly || irisRoute || irisDiagnostic || providers.gradleProperty('portalVanillaPort').isPresent()
         || providers.gradleProperty('portalBetaFixtureOnly').isPresent()
@@ -255,19 +485,21 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalPipDragonFireballFixtureOnly', pipDragonFireballFixtureOnly)
     inputs.property('portalPipMixedFixtureOnly', pipMixedFixtureOnly)
     inputs.property('portalPipBranchFixtureOnly', pipBranchFixtureOnly)
+    inputs.property('portalPipDiscoveryBudgetFixtureOnly', pipDiscoveryBudgetFixtureOnly)
+    inputs.property('portalPipDiscoveryBudgetSiblings', providers.gradleProperty('portalPipDiscoveryBudgetSiblings').getOrElse(''))
     inputs.property('portalPipLoopFixtureOnly', pipLoopFixtureOnly)
     inputs.property('portalPipEndCrossingFixtureOnly', pipEndCrossingFixtureOnly)
     inputs.property('portalDefaultEndNestedFixtureOnly', defaultEndNestedFixtureOnly)
     if (defaultEndNestedFixtureOnly && (pipSharpenFixture || pipEndCrossingFixtureOnly || pipLoopFixtureOnly
-            || pipMixedFixtureOnly || pipBranchFixtureOnly || pipVerticalFixtureOnly || nestedHandoffFixtureOnly
+            || pipMixedFixtureOnly || pipBranchFixtureOnly || pipVerticalFixtureOnly || pipDiscoveryBudgetFixtureOnly || nestedHandoffFixtureOnly
             || maximumPortalFixtureOnly || turnbackFixtureOnly || timedArrivalFixtureOnly || arrivalReplayIsolation
             || nativeFallbackFixtureOnly || weatherFixtureOnly || endFixtureOnly || nestedFixtureOnly
             || customDimensionFixtureOnly || netherPropsFixtureOnly || contentFixturesOnly || irisRoute
             || providers.gradleProperty('portalVanillaPort').isPresent()))
         throw new GradleException('Run the ordinary End nested crossing fixture independently.')
-    if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly].count { it } > 1)
+    if ([pipMixedFixtureOnly, pipVerticalFixtureOnly, pipBranchFixtureOnly, pipLoopFixtureOnly, pipEndCrossingFixtureOnly, pipDiscoveryBudgetFixtureOnly].count { it } > 1)
         throw new GradleException('Choose one PIP fixture.')
-    if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
+    if ((pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly || pipDiscoveryBudgetFixtureOnly) && (nestedHandoffFixtureOnly || maximumPortalFixtureOnly || turnbackFixtureOnly
             || timedArrivalFixtureOnly || arrivalReplayIsolation || nativeFallbackFixtureOnly || weatherFixtureOnly
             || endFixtureOnly || nestedFixtureOnly || customDimensionFixtureOnly || netherPropsFixtureOnly
             || contentFixturesOnly || irisRoute || providers.gradleProperty('portalVanillaPort').isPresent()))
@@ -292,12 +524,40 @@ tasks.named('processGametestResources', ProcessResources) {
     inputs.property('portalEndFixtureOnly', endFixtureOnly)
     inputs.property('portalNativeFallbackFixtureOnly', nativeFallbackFixtureOnly)
     inputs.property('portalIrisRoute', irisRoute)
+    inputs.property('portalIrisControl', irisControl)
     inputs.property('portalIrisDiagnostic', irisDiagnostic)
     inputs.property('portalNetherPropsFixtureOnly', netherPropsFixtureOnly)
     inputs.property('portalContentFixturesOnly', contentFixturesOnly)
     inputs.property('portalWarmBeforeTurnFixtureOnly', warmBeforeTurnFixtureOnly)
     inputs.property('portalNativeProjectileFixtureOnly', nativeProjectileFixtureOnly)
     inputs.property('portalBroadMovementFixtureOnly', broadMovementFixtureOnly)
+    inputs.property('portalBroadMovementWarmSequence', broadMovementWarmSequence)
+    inputs.property('portalSodiumOnlyFixtureOnly', sodiumOnlyFixtureOnly)
+    inputs.property('portalFallingBlockFixtureOnly', fallingBlockFixtureOnly)
+    inputs.property('portalPrimedTntFixtureOnly', primedTntFixtureOnly)
+    inputs.property('portalPigFixtureOnly', pigFixtureOnly)
+    inputs.property('portalCowFixtureOnly', cowFixtureOnly)
+    inputs.property('portalSheepFixtureOnly', sheepFixtureOnly)
+    inputs.property('portalArmorStandFixtureOnly', armorStandFixtureOnly)
+    inputs.property('portalMinecartFixtureOnly', minecartFixtureOnly)
+    inputs.property('portalItemFrameFixtureOnly', itemFrameFixtureOnly)
+    inputs.property('portalItemDisplayFixtureOnly', itemDisplayFixtureOnly)
+    inputs.property('portalBlockDisplayFixtureOnly', blockDisplayFixtureOnly)
+    inputs.property('portalTextDisplayFixtureOnly', textDisplayFixtureOnly)
+    inputs.property('portalPaintingFixtureOnly', paintingFixtureOnly)
+        inputs.property('portalLeashKnotFixtureOnly', leashKnotFixtureOnly)
+        inputs.property('portalExperienceOrbFixtureOnly', experienceOrbFixtureOnly)
+        inputs.property('portalFireworkFixtureOnly', fireworkFixtureOnly)
+        inputs.property('portalLightningFixtureOnly', lightningFixtureOnly)
+        inputs.property('portalChickenFixtureOnly', chickenFixtureOnly)
+        inputs.property('portalEndCrystalFixtureOnly', endCrystalFixtureOnly)
+        inputs.property('portalItemFixtureOnly', itemFixtureOnly)
+        inputs.property('portalEndermanFixtureOnly', endermanFixtureOnly)
+        inputs.property('portalSlimeFixtureOnly', slimeFixtureOnly)
+    inputs.property('portalSavedRejoinFixtureOnly', savedRejoinFixtureOnly)
+    inputs.property('portalSavedRejoinBuild', savedRejoinBuild)
+    inputs.property('portalSavedRejoinFirst', savedRejoinFirst)
+    inputs.property('portalSavedRejoinPark', savedRejoinPark)
     if (contentFixturesOnly && (endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly
             || arrivalReplayIsolation || weatherFixtureOnly || !!irisRoute || netherPropsFixtureOnly
             || turnbackFixtureOnly || timedArrivalFixtureOnly || customDimensionFixtureOnly))
@@ -320,14 +580,29 @@ tasks.named('processGametestResources', ProcessResources) {
     }
     if (defaultEndNestedFixtureOnly || arrivalReplayIsolation || weatherFixtureOnly || irisRoute || netherPropsFixtureOnly || turnbackFixtureOnly
             || endFixtureOnly || nativeFallbackFixtureOnly || nestedFixtureOnly || timedArrivalFixtureOnly || nestedHandoffFixtureOnly
-            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly
-            || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly) {
-        def route = broadMovementFixtureOnly ? 'DetachedMeshTest'
+            || maximumPortalFixtureOnly || customDimensionFixtureOnly || pipVerticalFixtureOnly || pipMixedFixtureOnly || pipBranchFixtureOnly || pipDiscoveryBudgetFixtureOnly || pipLoopFixtureOnly || pipEndCrossingFixtureOnly
+            || warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly || broadMovementFixtureOnly || sodiumOnlyFixtureOnly || fallingBlockFixtureOnly || primedTntFixtureOnly || pigFixtureOnly || cowFixtureOnly || sheepFixtureOnly || armorStandFixtureOnly || minecartFixtureOnly || itemFrameFixtureOnly || itemDisplayFixtureOnly || blockDisplayFixtureOnly || textDisplayFixtureOnly || paintingFixtureOnly || leashKnotFixtureOnly || experienceOrbFixtureOnly || fireworkFixtureOnly || lightningFixtureOnly || chickenFixtureOnly || endCrystalFixtureOnly || itemFixtureOnly || endermanFixtureOnly || slimeFixtureOnly || savedRejoinFixtureOnly) {
+        def route = savedRejoinFixtureOnly ? 'SavedRejoinWarmTest'
+                : slimeFixtureOnly ? 'SlimePreviewTest' : endermanFixtureOnly ? 'EndermanPreviewTest' : itemFixtureOnly ? 'ItemPreviewTest' : endCrystalFixtureOnly ? 'EndCrystalPreviewTest' : chickenFixtureOnly ? 'ChickenPreviewTest' : lightningFixtureOnly ? 'LightningPreviewTest' : fireworkFixtureOnly ? 'FireworkPreviewTest' : experienceOrbFixtureOnly ? 'ExperienceOrbPreviewTest' : leashKnotFixtureOnly ? 'LeashKnotPreviewTest' : paintingFixtureOnly ? 'PaintingPreviewTest'
+                : textDisplayFixtureOnly ? 'TextDisplayPreviewTest'
+                : blockDisplayFixtureOnly ? 'BlockDisplayPreviewTest'
+                : itemDisplayFixtureOnly ? 'ItemDisplayPreviewTest'
+                : itemFrameFixtureOnly ? 'ItemFramePreviewTest'
+                : minecartFixtureOnly ? 'MinecartPreviewTest'
+                : armorStandFixtureOnly ? 'ArmorStandPreviewTest'
+                : sheepFixtureOnly ? 'SheepPreviewTest'
+                : cowFixtureOnly ? 'CowPreviewTest'
+                : pigFixtureOnly ? 'PigPreviewTest'
+                : primedTntFixtureOnly ? 'PrimedTntPreviewTest'
+                : sodiumOnlyFixtureOnly ? 'CreativeReturnReadinessTest'
+                : fallingBlockFixtureOnly ? 'FallingBlockPreviewTest'
+                : broadMovementFixtureOnly ? 'DetachedMeshTest'
                 : defaultEndNestedFixtureOnly ? 'DefaultEndNestedCrossingTest'
                 : warmBeforeTurnFixtureOnly || nativeProjectileFixtureOnly ? 'UnequalFrameTest'
                 : pipEndCrossingFixtureOnly ? 'PipEndCrossingTest'
                 : pipLoopFixtureOnly ? 'PipLoopTest'
                 : pipBranchFixtureOnly ? 'PipBranchTest'
+                : pipDiscoveryBudgetFixtureOnly ? 'PipDiscoveryBudgetTest'
                 : pipMixedFixtureOnly ? 'PipMixedTest'
                 : pipVerticalFixtureOnly ? 'PipVerticalTest'
                 : maximumPortalFixtureOnly ? 'MaximumPortalTest'
@@ -340,10 +615,17 @@ tasks.named('processGametestResources', ProcessResources) {
                 : irisRoute == 'nested' ? 'NestedPortalTest'
                 : irisDiagnostic == 'shadow' ? 'UnequalFrameTest'
                 : irisRoute == 'end' || endFixtureOnly ? 'EndRouteTest' : 'CreativeReturnReadinessTest'
+        def entrypointClasses = broadMovementWarmSequence
+                ? ['DestinationWeatherTest', 'NetherAperturePropsTest', 'NativeNetherFrameTest',
+                   'DestinationAtmosphereTest', 'SurvivalFilmTest', 'PortalSpriteAnimationTest',
+                   'NativePreviewPropsTest', 'SnapshotCaptureCoverageTest', 'LocalPreviewPropsTest',
+                   'DetachedMeshTest']
+                : [route]
+        def entrypointsStr = entrypointClasses.collect { "\"com.versyi.clientsideportals.snapshot.${it}\"" }.join(', ')
         filesMatching('fabric.mod.json') {
             filter { line ->
                 line.contains('"fabric-client-gametest"')
-                        ? "    \"fabric-client-gametest\": [\"com.versyi.clientsideportals.snapshot.${route}\"]"
+                        ? "    \"fabric-client-gametest\": [${entrypointsStr}]"
                         : line
             }
         }
@@ -352,6 +634,17 @@ tasks.named('processGametestResources', ProcessResources) {
 
 tasks.named('runClientGameTest', JavaExec) {
     dependsOn mutePortalFixture
+    def fullSuiteJfr = providers.gradleProperty('portalFullSuiteJfr').isPresent()
+    if (fullSuiteJfr) {
+        // Bounded, disposable, this-JVM-only diagnostic recording for the stationary
+        // dense-portal slowdown decision gate. dumponexit=true means it writes out
+        // automatically when this one JavaExec's JVM exits -- no separate start/stop
+        // step, no effect on any other run, nothing retained beyond this build dir.
+        def jfrFile = new File('/Users/cashm/Documents/Projects/Personal/.csp-combined-qa-02e357e/build/portal-full-suite-jfr/recording.jfr')
+        jfrFile.parentFile.mkdirs()
+        jvmArgs '-XX:+FlightRecorder',
+                "-XX:StartFlightRecording=disk=true,dumponexit=true,filename=${jfrFile.absolutePath},settings=profile"
+    }
     if (naturalEndForegroundWitness)
         systemProperty 'clientSidePortals.testNaturalEndForegroundWitness', 'true'
     if (pipVerticalFixtureOnly)
@@ -362,10 +655,27 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testPipMixed', 'true'
     if (pipBranchFixtureOnly || pipLoopFixtureOnly)
         systemProperty 'clientSidePortals.testPipBranches', 'true'
+    if (pipDiscoveryBudgetFixtureOnly) {
+        systemProperty 'clientSidePortals.testPipDiscoveryBudget', 'true'
+        def pipDiscoveryBudgetSiblings = providers.gradleProperty('portalPipDiscoveryBudgetSiblings')
+        if (pipDiscoveryBudgetSiblings.isPresent())
+            systemProperty 'clientSidePortals.testPipDiscoveryBudgetSiblings', pipDiscoveryBudgetSiblings.get()
+        // One-off Sodium render-distance sweep lever for the frame-pacing measurement only;
+        // does not touch the discovery-unit cap or any correctness assertion.
+        def pipDiscoveryRenderDistance = providers.gradleProperty('portalPipDiscoveryRenderDistance')
+        if (pipDiscoveryRenderDistance.isPresent())
+            systemProperty 'clientSidePortals.testPipDiscoveryRenderDistance', pipDiscoveryRenderDistance.get()
+    }
     if (pipLoopFixtureOnly)
         systemProperty 'clientSidePortals.testPipLoop', 'true'
     if (pipEndCrossingFixtureOnly)
         systemProperty 'clientSidePortals.testPipEndRoot', 'true'
+    if (savedRejoinFixtureOnly) {
+        systemProperty 'clientSidePortals.testSavedRejoin', savedRejoinBuild ? 'build' : (savedRejoinFirst ? 'first' : 'rejoin')
+        systemProperty 'clientSidePortals.testSavedRejoinPark', savedRejoinPark
+        def srw = providers.gradleProperty('portalSavedRejoinWorld')
+        if (srw.isPresent()) systemProperty 'clientSidePortals.testSavedRejoinWorld', srw.get()
+    }
     if (pipSharpenFixture)
         systemProperty 'clientSidePortals.testPipSharpen', 'true'
     if (timedArrivalFixtureOnly)
@@ -407,7 +717,9 @@ tasks.named('runClientGameTest', JavaExec) {
     }
     if (irisDiagnostic)
         systemProperty 'clientSidePortals.irisDiagnostic', irisDiagnostic
-    if (irisRoute)
+    if (irisRoute && irisControl)
+        systemProperty 'clientSidePortals.expectedIrisMode', irisControl
+    if (irisRoute && !irisControl)
         systemProperty 'clientSidePortals.expectedIrisPack', providers.gradleProperty('portalIrisPack').getOrElse('csp-iris-fixture')
     if (irisRoute == 'arrival' && providers.gradleProperty('portalIrisArrivalRawPipeline').isPresent())
         systemProperty 'clientSidePortals.probeIrisArrivalRawPipeline', 'true'
@@ -425,6 +737,10 @@ tasks.named('runClientGameTest', JavaExec) {
         systemProperty 'clientSidePortals.testNativeProjectileFixtureOnly', 'true'
     if (broadMovementFixtureOnly)
         systemProperty 'clientSidePortals.testBroadMovementFixtureOnly', 'true'
+    if (sodiumOnlyFixtureOnly)
+        systemProperty 'clientSidePortals.assertSodiumOnlyRuntime', 'true'
+    if (nestedHandoffFixtureOnly)
+        systemProperty 'clientSidePortals.testLegacyNested', 'true'
     if (nestedEndHandoffFixture)
         systemProperty 'clientSidePortals.testNestedEndHandoff', 'true'
     if (providers.gradleProperty('portalTextFixture').isPresent())

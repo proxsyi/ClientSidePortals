@@ -9,5 +9,7 @@
   "client_side_portals.settings.nested_portal_previews": "Nested portal previews",
   "client_side_portals.settings.nested_portal_previews.tooltip": "Show one additional portal view inside a preview when that portal has a confirmed cached destination.",
   "client_side_portals.settings.projectile_previews": "Projectile previews",
-  "client_side_portals.settings.projectile_previews.tooltip": "Show short render-only previews of locally observed vanilla projectiles crossing a portal. This does not create or control entities."
+  "client_side_portals.settings.projectile_previews.tooltip": "Show short render-only previews of locally observed vanilla projectiles crossing a portal. This does not create or control entities.",
+  "client_side_portals.settings.native_entity_previews": "Native entity previews",
+  "client_side_portals.settings.native_entity_previews.tooltip": "Show bounded, locally observed item, boat, and falling-block models inside portal views. Visual-only: this does not transfer or control entities or mutate destination terrain."
 }

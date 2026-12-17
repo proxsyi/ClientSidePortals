@@ -198,5 +198,6 @@ A later server implementation needs a reliable server/world identity
 through reconnect and resets, trustworthy nearby portal geometry after
 the position and chunk packets, and a destination snapshot previously
 observed by this client. Address alone is not a safe cache key. This
-change adds neither remote cache persistence nor new packets, and does
-not change the development-only loopback fixture.
+change adds neither ordinary remote cache persistence nor new packets.
+The opt-in development loopback fixture uses a fresh local cache directory
+per login, so an unverifiable route from a prior session remains vanilla.
