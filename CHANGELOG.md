@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-16
+
+- Render any native entity, effect, or projectile type through one bounded preview path instead of per-type special casing.
+- Gate preview/snapshot startup on the level loading screen clearing, with the related toggles exposed through Mod Menu.
+- Let a portal view graph node that does not fit its remaining render-pixel budget fall back to its own prior same-branch content, or a bounded adaptive degrade, before giving up its slot.
+- Fix equal-depth PIP siblings that could go hundreds of ticks without ever rendering: rotate contended sibling groups fairly at both admission guards (including the literal root's own direct children), with independent cursors per guard so they cannot jointly re-starve the same branch.
+- Fix a production sibling list longer than the remaining per-call discovery budget only ever exposing its fixed prefix to the view graph; sweep a same-size circular window across the list instead, at no extra discovery-unit cost.
 - Show saved Overworld rain and snow through portals by default, while preserving the explicit opt-out.
 
 - Reuse unchanged section draw lists and animated-sprite sets after exact portal culling, while moving views still render at their current camera pose.
