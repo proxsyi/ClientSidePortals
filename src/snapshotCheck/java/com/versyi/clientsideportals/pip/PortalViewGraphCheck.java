@@ -18,7 +18,8 @@ public final class PortalViewGraphCheck {
         cycles();
         budgets();
         leases();
-        System.out.println("PIP policy passed: native/deep resolution, 3/5/8 and 2048 levels, clipped masks, branches, feedback, budgets and exact leases");
+        fairness();
+        System.out.println("PIP policy passed: native/deep resolution, 3/5/8 and 2048 levels, clipped masks, branches, feedback, budgets, exact leases and fair refresh turns");
     }
 
     private static void ladders() {
@@ -134,6 +135,67 @@ public final class PortalViewGraphCheck {
         var bounded = PortalViewGraph.build(frame, new PortalViewGraph.Budget(100, 27), endless, ignored -> List.of());
         require(bounded.examined() == 27 && pulls.get() == 27 && bounded.discoveryDeferred(),
                 "lazy discovery is capped by its per-frame budget even for a malicious/unending supplier");
+    }
+
+    private static void fairness() {
+        var frame = new PortalPixelPolicy.Framebuffer(100, 100);
+        var midMask = mask(40, 40);
+        var laneMask = mask(10, 10);
+        // One depth-2 node hosting 4 identical depth-3 siblings -- exactly the demonstrated bug's
+        // shape: several equal-depth siblings under the same node, all genuinely visible and
+        // within THIS graph's own (generous) discovery/pixel budget, so every one is a real
+        // RENDER decision here -- contention lives entirely in a second, tighter guard outside
+        // this graph (a caller re-measuring real/full extent), which is exactly what
+        // fairAdmissionOrder exists to coordinate.
+        var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 100),
+                List.of(view("root", mask(100, 100))), parent -> switch (parent.view().work()) {
+                    case "root" -> List.of(view("mid", midMask));
+                    case "mid" -> List.of(view("lane-0", laneMask), view("lane-1", laneMask),
+                            view("lane-2", laneMask), view("lane-3", laneMask));
+                    default -> List.of();
+                });
+        require(plan.occurrences().stream().filter(n -> n.decision() == RENDER).count() == 6,
+                "root, mid and all four lanes are genuine RENDER decisions in this graph's own budget");
+
+        // Simulate a second, tighter guard that can only admit 3 of the 4 lanes per call (the
+        // exact "fourth lane" shape, over successive calls on an unchanged scene -- the graph is
+        // built once above and never rebuilt, matching "under unchanged camera/scene state").
+        // Without fairAdmissionOrder, the graph's own fixed priority order always drops the same
+        // lane forever. With it, a persisted cursor keyed by a stable parent identity must rotate
+        // who is dropped so every lane is admitted within a bounded number of calls.
+        var midIdentity = new Object(); // stands in for a real, frame-stable cached edge/identity
+        var cursors = new java.util.HashMap<Object, Integer>();
+        java.util.function.IntFunction<Object> parentIdentity = parentId ->
+                "mid".equals(plan.occurrences().get(parentId).view().work()) ? midIdentity : null;
+        java.util.function.ToIntFunction<Object> nextCursor = identity ->
+                cursors.merge(identity, 1, Integer::sum) - 1;
+
+        var everAdmitted = new java.util.HashSet<Object>();
+        var droppedEachCall = new java.util.ArrayList<Object>();
+        for (int tick = 0; tick < 8; tick++) {
+            var order = PortalViewGraph.fairAdmissionOrder(plan.occurrences(), parentIdentity, nextCursor);
+            var lanes = order.stream().filter(n -> n.parent() >= 0
+                    && "mid".equals(plan.occurrences().get(n.parent()).view().work())).toList();
+            require(lanes.size() == 4, "all four lanes still present, only reordered -- none invented, none lost");
+            require(Set.copyOf(lanes.stream().map(n -> n.view().work()).toList())
+                    .equals(Set.of("lane-0", "lane-1", "lane-2", "lane-3")),
+                    "the rotated set is exactly the original four lanes -- no neighbor-tile substitution");
+            for (int i = 0; i < 3; i++) everAdmitted.add(lanes.get(i).view().work());
+            droppedEachCall.add(lanes.get(3).view().work());
+        }
+        require(everAdmitted.size() == 4, "every equal-depth sibling under the same node got a refresh "
+                + "turn within a bounded number of calls -- the fourth-lane-never-renders gap is closed");
+        require(java.util.Set.copyOf(droppedEachCall).size() > 1,
+                "the dropped slot itself rotates -- it is not the same lane losing identically forever");
+
+        // An uncontended group (root's own single "mid" child) or a group whose parent has no
+        // stable identity yet must pass straight through unchanged -- never touched, never crash.
+        var singleChild = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 100),
+                List.of(view("solo-root", mask(100, 100))), parent -> "solo-root".equals(parent.view().work())
+                        ? List.of(view("only-child", laneMask)) : List.of());
+        var untouched = PortalViewGraph.fairAdmissionOrder(singleChild.occurrences(), ignored -> null, ignored -> 0);
+        require(untouched.equals(singleChild.occurrences()),
+                "an uncontended group or an unresolvable parent identity passes through byte-for-byte unchanged");
     }
 
     private static void leases() {

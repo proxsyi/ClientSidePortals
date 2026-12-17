@@ -1917,7 +1917,26 @@ final class PreviewSession {
             var parents = new java.util.HashMap<Integer, List<PipBorrow>>();
             long allocated = pixels; // Live root target is already native.
             admitted.add(0);
-            for (var occurrence : graph.occurrences()) {
+            // Fair refresh turns: when this second guard's own real-extent pixel budget (below)
+            // is tighter than the graph's own estimate and several equal-depth siblings under the
+            // same node contend for it, the graph's fixed priority order would let the same subset
+            // win every single frame forever (deterministic starvation -- the exact, demonstrated
+            // "fourth depth-three lane never renders" gap). Rotate contended sibling groups by a
+            // cursor kept on their own parent's edge (frame-stable -- the same PipEdge instance is
+            // reused for the same sighting every frame, see branchChildren), so every sibling leads
+            // the admission race in turn instead of losing identically forever. Keyed by each
+            // occurrence's own full identity (its parent's cached edge plus its position within
+            // that exact sibling list), never by anything that could alias a neighbor's content --
+            // this only permutes WHICH already-decided RENDER slot is tried first; it never invents
+            // a new slot, never reorders across parents/depths (ancestor-admitted gating below is
+            // untouched), and a root with no cached edge yet simply opts out of rotation, not fails.
+            var admissionOrder = PortalViewGraph.fairAdmissionOrder(graph.occurrences(),
+                    parentId -> {
+                        var parentView = views.get(graph.occurrences().get(parentId).view());
+                        return parentView == null ? null : parentView.edge;
+                    },
+                    identity -> ((PipEdge) identity).siblingAdmitCursor++);
+            for (var occurrence : admissionOrder) {
                 if (occurrence.parent() < 0 || !admitted.contains(occurrence.parent())) continue;
                 var view = views.get(occurrence.view());
                 if (view == null) continue;
@@ -2263,6 +2282,13 @@ final class PreviewSession {
         long touched;
         long visible;
         long published;
+        /**
+         * Round-robin cursor for fairness among this edge's OWN rendered children when they
+         * contend for the second admission guard's real pixel budget (see
+         * {@link PortalViewGraph#fairAdmissionOrder}). Stable across frames for the same owner --
+         * mirrors the existing {@code branchPumpCursor} idiom used for native-pump fairness.
+         */
+        int siblingAdmitCursor;
         Set<SectionPos> checkedFilmSections;
         Set<PortalOpening> checkedChildFilm;
         boolean uncoveredFilm;

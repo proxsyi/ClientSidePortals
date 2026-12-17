@@ -3,11 +3,15 @@ package com.versyi.clientsideportals.pip;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.function.IntFunction;
+import java.util.function.ToIntFunction;
 
 /** Builds one renderer-neutral graph from exact, clipped, already confirmed views. */
 public final class PortalViewGraph {
@@ -64,6 +68,73 @@ public final class PortalViewGraph {
 
     public record Plan<K>(List<Occurrence<K>> occurrences, List<Occurrence<K>> renderOrder,
                           long renderedPixels, int examined, boolean discoveryDeferred) {}
+
+    /**
+     * Bounded, deterministic refresh-turn fairness for a second admission guard that re-checks a
+     * budget this graph already approved (e.g. a caller re-measuring real/full extent against its
+     * own separate pixel budget). {@code occurrences} is this {@link Plan}'s own list, unmodified.
+     * {@code RENDER}-decision occurrences sharing the same {@code parent} are exactly "equal-depth
+     * siblings under the same node" -- they were enqueued together by one {@code children.of(...)}
+     * call and therefore share one depth and one competing budget. Everything else (non-RENDER
+     * decisions, roots) passes through at its original position, unordered and unaffected.
+     * <p>
+     * For each contended sibling group (size &gt;= 2), {@code parentIdentity} supplies a stable
+     * identity for the group's parent (frame-stable across rebuilt graphs -- e.g. a cached render
+     * target object reused by sighting/identity from frame to frame; returning {@code null} opts
+     * that group out of rotation and leaves it in the graph's own priority order, never crashes).
+     * {@code nextCursor} returns and advances a small persisted counter keyed by that identity (the
+     * caller owns the storage, mirroring how a stable per-branch cursor is already kept elsewhere in
+     * this codebase). The group is rotated by {@code cursor mod group size}, so a sibling that lost
+     * the admission race last call leads next call instead of losing identically forever -- every
+     * sibling gets a turn within {@code group size} calls, deterministically, with no new unbounded
+     * state and no change to this graph's own decisions, budgets, or any other ordering guarantee.
+     * <p>
+     * This method only reorders WHICH occurrence fills each already-decided slot inside a sibling
+     * group; it never moves a slot across depths or parents, so ancestor-before-child admission
+     * order (enforced by the caller checking its own parent-admitted set) is unaffected, and an
+     * occurrence this graph marked {@code NOT_VISIBLE}/deferred is never promoted into a group (it
+     * was never a {@code RENDER} decision to begin with).
+     */
+    public static <K> List<Occurrence<K>> fairAdmissionOrder(List<Occurrence<K>> occurrences,
+            IntFunction<Object> parentIdentity, ToIntFunction<Object> nextCursor) {
+        Objects.requireNonNull(occurrences);
+        Objects.requireNonNull(parentIdentity);
+        Objects.requireNonNull(nextCursor);
+        var byParent = new LinkedHashMap<Integer, List<Occurrence<K>>>();
+        for (var occurrence : occurrences) {
+            if (occurrence.decision() != Decision.RENDER || occurrence.parent() < 0) continue;
+            byParent.computeIfAbsent(occurrence.parent(), ignored -> new ArrayList<>()).add(occurrence);
+        }
+        if (byParent.isEmpty()) return occurrences;
+        var rotated = new HashMap<Integer, List<Occurrence<K>>>();
+        for (var entry : byParent.entrySet()) {
+            var siblings = entry.getValue();
+            if (siblings.size() < 2) {
+                rotated.put(entry.getKey(), siblings);
+                continue;
+            }
+            Object identity = parentIdentity.apply(entry.getKey());
+            if (identity == null) {
+                rotated.put(entry.getKey(), siblings); // no stable key -- leave this group's order alone
+                continue;
+            }
+            var copy = new ArrayList<>(siblings);
+            int cursor = Math.floorMod(nextCursor.applyAsInt(identity), copy.size());
+            if (cursor != 0) Collections.rotate(copy, -cursor);
+            rotated.put(entry.getKey(), copy);
+        }
+        var slot = new HashMap<Integer, Integer>();
+        var result = new ArrayList<Occurrence<K>>(occurrences.size());
+        for (var occurrence : occurrences) {
+            if (occurrence.decision() != Decision.RENDER || occurrence.parent() < 0) {
+                result.add(occurrence);
+                continue;
+            }
+            int index = slot.merge(occurrence.parent(), 1, Integer::sum) - 1;
+            result.add(rotated.get(occurrence.parent()).get(index));
+        }
+        return List.copyOf(result);
+    }
 
     private record QueueEntry<K>(int parent, int depth, int order, Projection<K> projection) {}
     private record Work<K>(K key, PortalPixelPolicy.Mask mask) {}
