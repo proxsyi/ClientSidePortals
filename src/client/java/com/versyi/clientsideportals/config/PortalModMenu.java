@@ -44,6 +44,11 @@ public final class PortalModMenu implements ModMenuApi {
                     .create(width / 2 - 100, height / 2 + 36, 200, 20,
                             Component.translatable("client_side_portals.settings.projectile_previews"),
                             (button, value) -> PortalSettings.setProjectilePreviews(value)));
+            addRenderableWidget(CycleButton.onOffBuilder(PortalSettings.nativeEntityPreviews())
+                    .withTooltip(value -> Tooltip.create(Component.translatable("client_side_portals.settings.native_entity_previews.tooltip")))
+                    .create(width / 2 - 100, height / 2 + 60, 200, 20,
+                            Component.translatable("client_side_portals.settings.native_entity_previews"),
+                            (button, value) -> PortalSettings.setNativeEntityPreviews(value)));
             addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
                     .bounds(width / 2 - 100, height - 35, 200, 20).build());
         }

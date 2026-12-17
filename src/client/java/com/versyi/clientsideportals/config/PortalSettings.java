@@ -14,6 +14,7 @@ public final class PortalSettings {
     private static final String DESTINATION_PRECIPITATION = "destinationPrecipitation";
     private static final String NESTED_PORTAL_PREVIEWS = "nestedPortalPreviews";
     private static final String PROJECTILE_PREVIEWS = "projectilePreviews";
+    private static final String NATIVE_ENTITY_PREVIEWS = "nativeEntityPreviews";
 
     /** Keep disk I/O separate from Fabric initialization for isolated settings tests. */
     private static final class ClientConfig {
@@ -22,7 +23,7 @@ public final class PortalSettings {
     }
 
     record Values(boolean snapshotArrival, boolean destinationPrecipitation, boolean nestedPortalPreviews,
-                  boolean projectilePreviews) {}
+                  boolean projectilePreviews, boolean nativeEntityPreviews) {}
 
     private PortalSettings() {}
 
@@ -50,6 +51,12 @@ public final class PortalSettings {
                 ? Boolean.parseBoolean(fixture) : ClientConfig.values.projectilePreviews();
     }
 
+    public static boolean nativeEntityPreviews() {
+        String fixture = System.getProperty("clientSidePortals.testNativeEntityPreviews");
+        return fixture != null && FabricLoader.getInstance().isDevelopmentEnvironment()
+                ? Boolean.parseBoolean(fixture) : ClientConfig.values.nativeEntityPreviews();
+    }
+
     public static boolean legacyTransitionTest() {
         return FabricLoader.getInstance().isDevelopmentEnvironment()
                 && Boolean.getBoolean("clientSidePortals.testLegacyTransition");
@@ -61,46 +68,62 @@ public final class PortalSettings {
         return new Values(!"false".equalsIgnoreCase(settings.getProperty(SNAPSHOT_ARRIVAL)),
                 Boolean.parseBoolean(settings.getProperty(DESTINATION_PRECIPITATION, "true")),
                 Boolean.parseBoolean(settings.getProperty(NESTED_PORTAL_PREVIEWS, "true")),
-                Boolean.parseBoolean(settings.getProperty(PROJECTILE_PREVIEWS, "true")));
+                Boolean.parseBoolean(settings.getProperty(PROJECTILE_PREVIEWS, "true")),
+                Boolean.parseBoolean(settings.getProperty(NATIVE_ENTITY_PREVIEWS, "true")));
     }
 
     private static Properties readProperties(Path file) {
         try {
-            var settings = new Properties();
-            if (Files.isRegularFile(file)) {
-                try (var input = Files.newBufferedReader(file)) {
-                    settings.load(input);
-                }
-            }
-            return settings;
+            return loadProperties(file);
         } catch (IOException | IllegalArgumentException problem) {
             LoggerFactory.getLogger("client_side_portals").warn("Could not read portal settings", problem);
             return new Properties();
         }
     }
 
+    private static Properties loadProperties(Path file) throws IOException {
+        var settings = new Properties();
+        if (Files.isRegularFile(file)) {
+            try (var input = Files.newBufferedReader(file)) {
+                settings.load(input);
+            }
+        }
+        return settings;
+    }
+
     static void setSnapshotArrival(boolean enabled) {
         ClientConfig.values = new Values(enabled, ClientConfig.values.destinationPrecipitation(),
-                ClientConfig.values.nestedPortalPreviews(), ClientConfig.values.projectilePreviews());
+                ClientConfig.values.nestedPortalPreviews(), ClientConfig.values.projectilePreviews(),
+                ClientConfig.values.nativeEntityPreviews());
         save(SNAPSHOT_ARRIVAL, enabled);
     }
 
     static void setDestinationPrecipitation(boolean enabled) {
         ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(), enabled,
-                ClientConfig.values.nestedPortalPreviews(), ClientConfig.values.projectilePreviews());
+                ClientConfig.values.nestedPortalPreviews(), ClientConfig.values.projectilePreviews(),
+                ClientConfig.values.nativeEntityPreviews());
         save(DESTINATION_PRECIPITATION, enabled);
     }
 
     static void setNestedPortalPreviews(boolean enabled) {
         ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(),
-                ClientConfig.values.destinationPrecipitation(), enabled, ClientConfig.values.projectilePreviews());
+                ClientConfig.values.destinationPrecipitation(), enabled, ClientConfig.values.projectilePreviews(),
+                ClientConfig.values.nativeEntityPreviews());
         save(NESTED_PORTAL_PREVIEWS, enabled);
     }
 
     static void setProjectilePreviews(boolean enabled) {
         ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(),
-                ClientConfig.values.destinationPrecipitation(), ClientConfig.values.nestedPortalPreviews(), enabled);
+                ClientConfig.values.destinationPrecipitation(), ClientConfig.values.nestedPortalPreviews(), enabled,
+                ClientConfig.values.nativeEntityPreviews());
         save(PROJECTILE_PREVIEWS, enabled);
+    }
+
+    static void setNativeEntityPreviews(boolean enabled) {
+        ClientConfig.values = new Values(ClientConfig.values.snapshotArrival(),
+                ClientConfig.values.destinationPrecipitation(), ClientConfig.values.nestedPortalPreviews(),
+                ClientConfig.values.projectilePreviews(), enabled);
+        save(NATIVE_ENTITY_PREVIEWS, enabled);
     }
 
     private static void save(String key, boolean enabled) {
@@ -114,7 +137,12 @@ public final class PortalSettings {
     static void write(Path file, String key, boolean enabled) throws IOException {
         Path directory = file.toAbsolutePath().getParent();
         Files.createDirectories(directory);
-        var settings = readProperties(file);
+        Properties settings;
+        try {
+            settings = loadProperties(file);
+        } catch (IllegalArgumentException malformed) {
+            throw new IOException("Refusing to overwrite malformed portal settings", malformed);
+        }
         settings.setProperty(key, Boolean.toString(enabled));
         var staged = Files.createTempFile(directory, "client_side_portals", ".tmp");
         try {

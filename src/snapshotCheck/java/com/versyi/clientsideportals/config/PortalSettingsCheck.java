@@ -24,6 +24,14 @@ public final class PortalSettingsCheck {
                 throw new AssertionError("Existing files must default to nested previews on");
             if (!PortalSettings.read(file).projectilePreviews())
                 throw new AssertionError("Existing files must default to projectile previews on");
+            if (!PortalSettings.read(file).nativeEntityPreviews())
+                throw new AssertionError("Existing files must default to native entity previews on");
+            PortalSettings.write(file, "nativeEntityPreviews", false);
+            if (PortalSettings.read(file).nativeEntityPreviews())
+                throw new AssertionError("Disabling native entity previews must survive reload");
+            PortalSettings.write(file, "destinationPrecipitation", true);
+            if (PortalSettings.read(file).nativeEntityPreviews())
+                throw new AssertionError("Unrelated writes must preserve the native-entity opt-out");
             PortalSettings.write(file, "projectilePreviews", false);
             if (PortalSettings.read(file).projectilePreviews())
                 throw new AssertionError("Disabling projectile previews must survive reload");
@@ -44,6 +52,16 @@ public final class PortalSettingsCheck {
             }
             Files.writeString(file, "destinationPrecipitation=unexpected\n");
             expect(file, true, false, "Unrecognized weather values remain off");
+
+            String malformed = "snapshotArrival=false\notherSetting=preserve-me\nbroken=" + "\\" + "u12G4\n";
+            Files.writeString(file, malformed);
+            try {
+                PortalSettings.write(file, "projectilePreviews", false);
+                throw new AssertionError("A settings write must not replace a malformed file with partial defaults");
+            } catch (java.io.IOException expected) {
+                if (!malformed.equals(Files.readString(file)))
+                    throw new AssertionError("A rejected settings write changed the original file", expected);
+            }
         } finally {
             Files.deleteIfExists(file);
             Files.delete(folder);
