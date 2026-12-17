@@ -362,16 +362,19 @@ public final class EndRouteTest implements FabricClientGameTest {
                 "Iris End foreground: stock face/control match {}/225; active preview match {}/225 behind blocker",
                 stockMatch, covered);
         if (stockMatch < 214) throw new AssertionError("Iron blocker witness was not stable in the stock control");
-        if (covered < 214) throw new AssertionError("Shader preview leaked in front of iron blocker");
+        if (covered < 214) throw new AssertionError("Portal preview leaked in front of iron blocker");
         server.runCommand("setblock 3 81 4 minecraft:air");
         context.waitFor(c -> c.level.getBlockState(blocker).isAir(), 80);
         long beforeReload = context.computeOnClient(c -> PreviewSession.endFrameCount());
         IrisRouteFixture.reload(context, null);
         context.waitFor(c -> PreviewSession.endFrameCount() > beforeReload + 5
                 && PreviewSession.remainingEndCoverage() == 0, 480);
-        PortalShowcaseCapture.still(context, "iris-end-after-same-pack-reload");
-        LoggerFactory.getLogger("client_side_portals_test").info(
-                "Iris End resumed exact native terrain after reloading the real shader pack");
+        boolean shaderOff = "shader-off".equals(System.getProperty("clientSidePortals.expectedIrisMode"));
+        PortalShowcaseCapture.still(context, shaderOff
+                ? "iris-end-after-shader-off-reload" : "iris-end-after-same-pack-reload");
+        LoggerFactory.getLogger("client_side_portals_test").info(shaderOff
+                ? "Iris End resumed exact native terrain after reload with shaders disabled"
+                : "Iris End resumed exact native terrain after reloading the real shader pack");
     }
 
     private static int compatiblePixels(int[] a, int[] b) {

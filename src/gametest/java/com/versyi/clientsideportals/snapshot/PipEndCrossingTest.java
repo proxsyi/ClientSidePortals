@@ -62,6 +62,10 @@ public final class PipEndCrossingTest implements FabricClientGameTest {
                 if (ordinary) client.options.framerateLimit().set(40);
                 AutomaticPreviews.enable(false);
                 PreviewSession.stop();
+                if (!ordinary && PreviewSession.normalPipMode(client)
+                        != com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.GRAPH)
+                    throw new AssertionError("The focused child-retention run requires GRAPH mode, got "
+                            + PreviewSession.normalPipMode(client));
             });
             server.runCommand("gamemode creative @a");
             server.runCommand("gamerule minecraft:advance_time false");

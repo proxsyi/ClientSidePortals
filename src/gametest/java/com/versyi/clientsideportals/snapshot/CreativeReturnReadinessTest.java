@@ -40,6 +40,20 @@ public final class CreativeReturnReadinessTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         if (Boolean.getBoolean("clientSidePortals.betaFixtureOnly")
                 || Integer.getInteger("clientSidePortals.loopbackPort", 0) != 0) return;
+        if (Boolean.getBoolean("clientSidePortals.assertSodiumOnlyRuntime")) {
+            // Disposable offline Sodium-only lane: assert the *actual runtime*, not the
+            // build config -- Iris genuinely absent (no jar on this run dir's classpath)
+            // and Sodium genuinely present, before reusing the real Nether-return/End-
+            // readiness pixel proof below on this exact runtime unchanged.
+            var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
+            if (loader.isModLoaded("iris"))
+                throw new AssertionError("Sodium-only lane unexpectedly loaded Iris");
+            if (!loader.isModLoaded("sodium"))
+                throw new AssertionError("Sodium-only lane did not load Sodium");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Sodium-only runtime verified: iris absent, sodium present ({})",
+                    loader.getModContainer("sodium").map(m -> m.getMetadata().getVersion().getFriendlyString()).orElse("?"));
+        }
         ArrivalBlendCheck.verify();
         if (RESIDENCY) context.runOnClient(c -> {
             // Advertise the real QA distance in the initial local login packet.

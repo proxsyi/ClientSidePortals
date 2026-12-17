@@ -92,9 +92,76 @@ public final class PipBranchTest implements FabricClientGameTest {
                 throw new AssertionError("An offscreen sibling forced the visible branch to reload");
             var rightPixels = colors(context, null, rightOnly, null)[1];
             if (rightPixels < 20) throw new AssertionError("Visible remaining sibling went blank: " + rightPixels);
+            // Detach/reattach + stale-view cleanup through the real client path: look back at
+            // LEFT after it went stale (null proof) offscreen, and verify it cleanly reattaches
+            // (a fresh, non-null proof reappears) without corrupting the surviving RIGHT branch
+            // or leaking the retired target identity from before the detach.
+            var staleLeftTarget = left.target();
+            position(server, OW, -1.5, 0);
+            try {
+                context.waitFor(client -> proof(LEFT) != null && proof(RIGHT) != null, 160);
+            } catch (AssertionError timeout) {
+                throw new AssertionError(context.computeOnClient(client -> "Reattach after detach failed: "
+                        + PreviewSession.pipBranchProofs() + ", " + PreviewSession.pipStageSummary()), timeout);
+            }
+            var reattachedLeft = context.computeOnClient(client -> proof(LEFT));
+            var reattachedRight = context.computeOnClient(client -> proof(RIGHT));
+            // Reusing the retained target identity on a quick reattach is valid resource reuse,
+            // not a defect — the actual invariant is correctness: RIGHT (never detached) must
+            // keep its exact identity, and both branches must show their own correct content.
+            if (reattachedRight.target() != rightOnly.target())
+                throw new AssertionError("Reattach disturbed the branch that stayed visible throughout: expected stable "
+                        + "RIGHT target to persist, got a different identity");
+            var reattachedColors = colors(context, reattachedLeft, reattachedRight, null);
+            if (reattachedColors[0] < 20 || reattachedColors[1] < 20)
+                throw new AssertionError("Reattached branches missing their own distinct marker pixels: "
+                        + Arrays.toString(reattachedColors));
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "PIP detach/reattach: LEFT went stale offscreen (null proof, target identity {}), reattached "
+                            + "cleanly (target identity {}, reuse={}), RIGHT stayed stable throughout (same target "
+                            + "identity), both branches' own marker pixels present after reattach: {}",
+                    System.identityHashCode(staleLeftTarget), System.identityHashCode(reattachedLeft.target()),
+                    reattachedLeft.target() == staleLeftTarget, Arrays.toString(reattachedColors));
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP branches painted left/right/deeper in disjoint host polygons {}, surviving sibling pixels={}",
                     Arrays.toString(readback), rightPixels);
+            verifyProjectilePreviewOptOut(context, server);
+        }
+    }
+
+    /** Opt-out: with projectile previews disabled, nested item-draw must not increase, but
+     *  ordinary (non-nested) server-side simulation of the same vanilla entity must proceed
+     *  unaffected — the feature gate must not alter the real simulation, only the preview. */
+    private static void verifyProjectilePreviewOptOut(ClientGameTestContext context, TestServerContext server) {
+        var id = new java.util.UUID(0, 63016);
+        context.runOnClient(client -> System.setProperty("clientSidePortals.testProjectilePreviews", "false"));
+        String state = context.computeOnClient(client -> "projectiles="
+                + com.versyi.clientsideportals.config.PortalSettings.projectilePreviews());
+        if (!state.equals("projectiles=false"))
+            throw new AssertionError("Opt-out property did not take effect: " + state);
+        long drawStart = context.computeOnClient(client -> PortalProjectiles.itemDrawCount());
+        server.runCommand(OW + "fill -10 145 20 -6 158 20 minecraft:air");
+        server.runCommand(OW + "summon minecraft:splash_potion -8 151 18 {UUID:[I;0,0,0,63016],NoGravity:1b,Motion:[0d,0d,0.7d],Item:{id:\"minecraft:splash_potion\",count:1}}");
+        try {
+            var first = potionPosition(server, id);
+            context.waitTicks(1);
+            var second = potionPosition(server, id);
+            if (first == null || second == null)
+                throw new AssertionError("Opt-out fixture lost the vanilla entity entirely: " + first + " -> " + second);
+            if (first.distanceToSqr(second) < 0.05)
+                throw new AssertionError("Ordinary (non-preview) server simulation stalled with previews disabled: "
+                        + first + " -> " + second);
+            long drawsWithOptOut = context.computeOnClient(client -> PortalProjectiles.itemDrawCount()) - drawStart;
+            if (drawsWithOptOut > 0)
+                throw new AssertionError("Nested item-draw fired despite projectilePreviews being disabled: "
+                        + drawsWithOptOut + " submissions");
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "PIP projectile-preview opt-out: previews disabled -> nested item-draw stayed at 0 "
+                            + "({} submissions), ordinary vanilla server simulation proceeded unaffected ({} -> {})",
+                    drawsWithOptOut, first, second);
+        } finally {
+            server.runCommand(OW + "kill @e[type=minecraft:splash_potion]");
+            context.runOnClient(client -> System.clearProperty("clientSidePortals.testProjectilePreviews"));
         }
     }
 

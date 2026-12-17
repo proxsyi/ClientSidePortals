@@ -57,7 +57,13 @@ public final class NestedHandoffTest implements FabricClientGameTest {
             var directory = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
             if (context.computeOnClient(client -> client.options.getSoundSourceVolume(SoundSource.MASTER)) != 0f)
                 throw new AssertionError("Disposable graphics client must be muted");
-            context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });
+            context.runOnClient(client -> {
+                if (PreviewSession.normalPipMode(client) != com.versyi.clientsideportals.pip.PortalGraphFeature.Mode.LEGACY)
+                    throw new AssertionError("Nested handoff fixture must exercise the legacy NestedDraw path: mode="
+                            + PreviewSession.normalPipMode(client));
+                AutomaticPreviews.enable(false);
+                PreviewSession.stop();
+            });
             server.runCommand("forceload add 48 -16 80 31");
             server.runCommand(NETHER + "forceload add -16 -16 31 31");
             context.waitTicks(45);

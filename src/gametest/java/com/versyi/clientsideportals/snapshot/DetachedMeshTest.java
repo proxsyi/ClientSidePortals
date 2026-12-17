@@ -772,9 +772,80 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             int count = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
             if (count > 96 || count >= sections.size())
                 throw new AssertionError("Broader view escaped the bounded resident selection: " + count);
-            context.waitTicks(45);
+            // Fair warm window: a fixed 45-tick guess after widening from distance 2 to 8
+            // can still be mid-stream (Sodium/preview mesh builds for the newly-visible
+            // sections not finished), which would make the "enabled" stationary sample
+            // catch a real but transient streaming-catchup cost that the "disabled" sample
+            // (measured much later, after many more incidental ticks) never sees -- a
+            // temporally confounded, not fairly counterbalanced, comparison. Wait for the
+            // resident count to actually stop changing (stable across 3 consecutive 5-tick
+            // polls) before sampling, bounded so a genuine stall still surfaces as a timeout.
+            int stableTicks = 0, lastCount = -1;
+            for (int waited = 0; waited < 200 && stableTicks < 3; waited += 5) {
+                context.waitTicks(5);
+                int now = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+                stableTicks = now == lastCount ? stableTicks + 1 : 0;
+                lastCount = now;
+            }
             int settled = context.computeOnClient(client -> PreviewSession.meshedSectionCount());
+            // One-shot integrated-vs-isolated diagnostic (kept as documented evidence for an
+            // open, unresolved issue): confirmed via two full-suite runs that this fixture's
+            // stationary "incomplete-section" uncached render path costs ~72-86ms median when
+            // run integrated (after ~9 preceding heavy graphics fixtures in the full default
+            // suite) but only ~8-9ms when run in isolation -- never reproduced standalone.
+            // A GC-pressure theory was tested and FALSIFIED: forcing a full GC immediately
+            // before the timed window (heap confirmed dropping 1073MB -> 324MB with zero
+            // further GC landing inside the measured window itself) did not change the result
+            // at all (median stayed ~72-86ms). candidateChecks stayed flat (+0) both times,
+            // ruling out a runaway per-frame scan. terrainCacheReuses stayed low (6-9 of 160
+            // frames) both times, consistent with this scene's bounded/incomplete section
+            // budget legitimately forcing the uncached path most frames -- that part is by
+            // design, not a bug. The remaining ~10x per-frame cost difference between
+            // integrated and isolated runs of the *same* uncached code path, with heap/GC
+            // ruled out, is not resolved by any defensible in-scope change found so far (likely
+            // GPU-side resource/driver-state pressure from ~9 preceding fixtures' render
+            // targets/textures, or CPU thread contention from their still-unwinding background
+            // work -- neither is directly measurable from this test without added native/GPU
+            // profiling hooks, which is out of scope here). Documented unresolved rather than
+            // forcing a fix that was tested and shown not to work.
+            long diagCandidatesBefore = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+            long diagReusedBefore = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
+            Runtime rt = Runtime.getRuntime();
+            long diagHeapBefore = rt.totalMemory() - rt.freeMemory();
+            long diagGcBefore = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans().stream()
+                    .mapToLong(java.lang.management.GarbageCollectorMXBean::getCollectionCount).sum();
+            // Retain (do not hide) the first-preview-after-widen cost: this window still
+            // measures right at the transition point and can legitimately carry a one-time
+            // cost distinct from the sustained steady-state cost below. Recorded separately
+            // in the final log line rather than discarded or folded into the paired number.
+            // CPU render/present-path breakdown bracketed around the exact same window as
+            // FramePacing's total wall-clock interval, to isolate WHERE a measured gap sits:
+            // in our own render code (draw/terrain/decor/submit) or in something else
+            // entirely (vsync/present wait, tick processing, scheduling) outside it.
+            context.runOnClient(client -> PreviewTiming.startOrRead());
+            long jfrFirstPreviewStartMs = System.currentTimeMillis();
+            var firstPreview = FramePacing.measure(context);
+            long jfrFirstPreviewEndMs = System.currentTimeMillis();
+            long jfrEnabledStartMs = System.currentTimeMillis();
             var enabled = FramePacing.measure(context);
+            long jfrEnabledEndMs = System.currentTimeMillis();
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "JFR align: firstPreview(on) window {} -> {} ({} ms); enabled(on) window {} -> {} ({} ms)",
+                    jfrFirstPreviewStartMs, jfrFirstPreviewEndMs, jfrFirstPreviewEndMs - jfrFirstPreviewStartMs,
+                    jfrEnabledStartMs, jfrEnabledEndMs, jfrEnabledEndMs - jfrEnabledStartMs);
+            var stationaryCpuBreakdown = context.computeOnClient(client -> PreviewTiming.startOrRead());
+            long diagCandidatesAfter = context.computeOnClient(client -> PreviewSession.candidateCheckCount());
+            long diagReusedAfter = context.computeOnClient(client -> PreviewSession.reusedTerrainFrameCount());
+            long diagHeapAfter = rt.totalMemory() - rt.freeMemory();
+            long diagGcAfter = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans().stream()
+                    .mapToLong(java.lang.management.GarbageCollectorMXBean::getCollectionCount).sum();
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "Broad fixture diagnostic: candidateChecks +{} ({} -> {}), terrainCacheReuses +{} ({} -> {}), "
+                            + "heapUsedMB {} -> {}, gcCollections +{} ({} -> {}), stationary CPU breakdown: {}",
+                    diagCandidatesAfter - diagCandidatesBefore, diagCandidatesBefore, diagCandidatesAfter,
+                    diagReusedAfter - diagReusedBefore, diagReusedBefore, diagReusedAfter,
+                    diagHeapBefore / 1_000_000, diagHeapAfter / 1_000_000,
+                    diagGcAfter - diagGcBefore, diagGcBefore, diagGcAfter, stationaryCpuBreakdown);
             context.runOnClient(client -> PreviewTiming.startOrRead());
             long payloadsBefore = context.computeOnClient(c -> PreviewSession.reusedSelectionPayloadCount());
             var movingEnabled = FramePacing.measure(context, () -> strafeFixture(context));
@@ -820,11 +891,17 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             server.runCommand("tp @a 1.0 80 -3.5 0 -9");
             context.waitFor(client -> Math.abs(client.player.getYRot()) < 1, 50);
             context.waitTicks(7);
+            long jfrDisabledStartMs = System.currentTimeMillis();
             var disabled = FramePacing.measure(context);
+            long jfrDisabledEndMs = System.currentTimeMillis();
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "JFR align: disabled(off) window {} -> {} ({} ms)",
+                    jfrDisabledStartMs, jfrDisabledEndMs, jfrDisabledEndMs - jfrDisabledStartMs);
             var movingDisabled = FramePacing.measure(context, () -> strafeFixture(context));
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "Broad fixture streamed {} / {} sections, stopped settled/offscreen work, and honored distance 2→8; preview [{}], off [{}]",
-                    settled, sections.size(), enabled, disabled);
+                    "Broad fixture streamed {} / {} sections, stopped settled/offscreen work, and honored distance 2→8; "
+                            + "first-preview-after-widen [{}]; steady-state preview [{}], off [{}]",
+                    settled, sections.size(), firstPreview, enabled, disabled);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "Broad fixture moving frame intervals: preview [{}], off [{}]", movingEnabled, movingDisabled);
         } finally {

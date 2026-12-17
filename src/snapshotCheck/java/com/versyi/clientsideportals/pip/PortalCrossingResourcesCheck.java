@@ -64,9 +64,9 @@ public final class PortalCrossingResourcesCheck {
                     for (int i = 0; i < held.size(); i++)
                         require(sharp.get(i).scene() == held.get(i).scene() && sharp.get(i).target() != held.get(i).target(),
                                 "only finished texture changed; exact scene meshes remained");
-                    lease.retireIfInvalid(wrong, false, true);
+                    lease.retireIfInvalid(null, false, true);
                     require(lease.state() == PortalLease.State.RETIRED && lease.borrow(true).isEmpty() && fence.isEmpty(),
-                            "changed loaded geometry retires future draws after in-flight borrowers finish");
+                            "disappeared child portal retires future draws while in-flight borrowers finish");
                 }
                 require(fence.size() == 2, "sharpened targets fence only after last frame using them");
             }
@@ -76,7 +76,70 @@ public final class PortalCrossingResourcesCheck {
         lease.close(); child.retire(); childTarget.retire();
         while (!fence.isEmpty()) fence.remove().run();
         require(destroyed.stream().distinct().count() == 6, "fence retires exact six independent objects once");
+        verifyDimensionChange(scope);
+
+        // Feature-off closes only the retained nested graph. A submitted nested frame
+        // stays pinned until its fence, while the separate ordinary direct view remains borrowable.
+        var lifecycleFence = new ArrayDeque<Runnable>();
+        var lifecycleDestroyed = new ArrayList<String>();
+        var directIdentity = new PortalLease.Identity<>(scope, "direct-view", "direct-destination", 1L);
+        var nestedIdentity = new PortalLease.Identity<>(scope, "nested-view", "nested-destination", 1L);
+        var directScene = resource("direct-scene", lifecycleFence, lifecycleDestroyed);
+        var directTarget = resource("direct-target", lifecycleFence, lifecycleDestroyed);
+        var nestedScene = resource("nested-scene", lifecycleFence, lifecycleDestroyed);
+        var nestedTarget = resource("nested-target", lifecycleFence, lifecycleDestroyed);
+        var direct = PortalCrossingResources.retainPresented(directIdentity, directIdentity,
+                List.of(new Presented<>("direct", directScene, directTarget)), 1L, true).orElseThrow();
+        var nested = PortalCrossingResources.retainPresented(nestedIdentity, nestedIdentity,
+                List.of(new Presented<>("nested", nestedScene, nestedTarget)), 1L, true).orElseThrow();
+        try (var directFrame = direct.borrow(true).orElseThrow(); var nestedFrame = nested.borrow(true).orElseThrow()) {
+            nested.close();
+            // The active PipChain is the producer; disabling it retires these owners too.
+            nestedScene.retire();
+            nestedTarget.retire();
+            require(nested.borrow(true).isEmpty() && !nested.adoptLive(nestedIdentity, true, true),
+                    "feature-off cannot draw or reattach a closed nested graph");
+            require(nestedFrame.draws().size() == 1 && lifecycleFence.isEmpty(),
+                    "already-submitted nested frame remains pinned until its fence");
+            try (var stillDirect = direct.borrow(true).orElseThrow()) {
+                require(directFrame.draws().getFirst().view().equals("direct")
+                                && stillDirect.draws().getFirst().target() == directTarget.value(),
+                        "nested teardown leaves the ordinary direct view borrowable");
+            }
+        }
+        require(lifecycleFence.size() == 2, "nested resources retire only after the in-flight frame closes");
+        direct.close();
+        directScene.retire();
+        directTarget.retire();
+        while (!lifecycleFence.isEmpty()) lifecycleFence.remove().run();
+        require(lifecycleDestroyed.stream().distinct().count() == 4,
+                "nested and direct resources each retire once under independent ownership");
         System.out.println("PIP crossing pins exact child/grandchild through held/live/look-away; atomic sharpen and fenced retirement verified");
+        System.out.println("PIP feature-off closes nested lease without disabling direct-view borrows; in-flight frame remains fenced");
+    }
+
+    private static void verifyDimensionChange(Object scope) {
+        var fence = new ArrayDeque<Runnable>();
+        var destroyed = new ArrayList<String>();
+        var nether = new PortalLease.Identity<>(scope, "outer", "minecraft:the_nether child", 1L);
+        var overworld = new PortalLease.Identity<>(scope, "outer", "minecraft:overworld child", 1L);
+        var scene = resource("dimension-child-scene", fence, destroyed);
+        var target = resource("dimension-child-target", fence, destroyed);
+        var held = PortalCrossingResources.retainPresented(nether, nether,
+                List.of(new Presented<>("child", scene, target)), 1L, true).orElseThrow();
+        try (var inFlight = held.borrow(true).orElseThrow()) {
+            held.retireIfInvalid(overworld, false, false);
+            require(held.state() == PortalLease.State.RETIRED && held.borrow(true).isEmpty()
+                            && !held.adoptLive(overworld, true, true),
+                    "dimension change retires the stale child and rejects reattachment");
+            scene.retire();
+            target.retire();
+            require(fence.isEmpty() && inFlight.draws().size() == 1,
+                    "dimension teardown preserves resources only for the submitted frame");
+        }
+        require(fence.size() == 2, "dimension-stale resources fence after the final in-flight draw");
+        while (!fence.isEmpty()) fence.remove().run();
+        require(destroyed.stream().distinct().count() == 2, "dimension-stale scene and target each retire once");
     }
 
     private static void equalIdentity(List<PortalCrossingResources.Draw<String, Object, Object>> first,

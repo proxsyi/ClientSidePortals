@@ -33,13 +33,21 @@ public final class SnapshotCheck {
     private static void checkVerifiedCacheSurvivesRejectedReplacement(
             PortalOpening viewer, PortalOpening destination, Codec<PalettedContainer<BlockState>> codec,
             Strategy<BlockState> strategy, PalettedContainer<BlockState> states) throws Exception {
-        Path directory = Files.createTempDirectory("portal-cache-replacement-check");
+        Path worldRoot = Files.createTempDirectory("portal-cache-replacement-check");
+        Path directory = PortalCacheScope.localWorldDirectory(worldRoot);
         var writer = NetherSnapshots.class.getDeclaredMethod(
                 "write", Path.class, PortalOpening.class, PortalOpening.class, NetherSnapshots.Capture.class);
         writer.setAccessible(true);
         try {
             var valid = cacheCapture(destination, codec, states);
             Path file = (Path) writer.invoke(null, directory, destination, viewer, valid);
+            var reopened = new PortalCacheScope(new Object(), PortalCacheScope.localWorldDirectory(worldRoot));
+            require(CachedPortalRoute.NETHER.prepare(reopened.directory(), viewer, codec) != null,
+                    "a valid same-save cached view warms after a new local session");
+            var otherWorld = new PortalCacheScope(new Object(),
+                    PortalCacheScope.localWorldDirectory(worldRoot.resolve("different-world")));
+            require(CachedPortalRoute.NETHER.prepare(otherWorld.directory(), viewer, codec) == null,
+                    "a different world with no verifiable cache stays on vanilla");
             byte[] previous = Files.readAllBytes(file);
             var missingPortal = cacheCapture(destination, codec,
                     new PalettedContainer<>(Blocks.AIR.defaultBlockState(), strategy));
@@ -55,10 +63,9 @@ public final class SnapshotCheck {
                 require(entries.toList().equals(java.util.List.of(file)), "rejected replacement cleans staged file");
             }
         } finally {
-            try (var entries = Files.list(directory)) {
-                for (Path path : entries.toList()) Files.deleteIfExists(path);
+            try (var entries = Files.walk(worldRoot)) {
+                for (Path path : entries.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
-            Files.deleteIfExists(directory);
         }
     }
 
@@ -424,6 +431,7 @@ public final class SnapshotCheck {
 
     public static void main(String[] args) throws Exception {
         RememberedEndOpeningsCheck.run();
+        PortalCacheScopeCheck.verify();
         checkJoinPreviewWindow();
         EndApertureCameraCheck.run();
         checkDefaultEndBranchOwnership();
@@ -527,6 +535,7 @@ public final class SnapshotCheck {
             var white = new org.joml.Vector3f(1, 1, 1);
             skyRoot.put("lighting", new SnapshotLighting(1, white, white, new org.joml.Vector3f()).toTag());
             NbtIo.writeCompressed(skyRoot, file);
+            PortalCacheScopeCheck.verifyEndRoute(endViewer, skyRoot, codec);
             var custom = SnapshotRegion.readEnd(file, endViewer, codec).region();
             require(custom.hasSkyLight() && custom.lighting().skyFactor() == 1.0f,
                     "saved dimension skylight is independent of its identifier and skybox");

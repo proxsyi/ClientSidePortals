@@ -159,6 +159,11 @@ public final class MaximumPortalTest implements FabricClientGameTest {
     }
 
     private static void verifyFrameBudget(ClientGameTestContext context) {
+        // Fair paired measurement: each of the three windows gets the same
+        // post-transition settle (12 ticks) before sampling, so a transient
+        // post-screenshot/post-prepare hitch from the preceding step cannot
+        // bias one measurement relative to the others.
+        context.waitTicks(12);
         String enabledBefore = FramePacing.measure(context);
         String disabled;
         context.runOnClient(client -> {
@@ -172,6 +177,7 @@ public final class MaximumPortalTest implements FabricClientGameTest {
             context.runOnClient(client -> AutomaticPreviews.enable(true));
         }
         context.waitFor(client -> PreviewSession.isPreparedFor(client.level, OVERWORLD), 220);
+        context.waitTicks(12);
         String enabledAfter = FramePacing.measure(context);
         LoggerFactory.getLogger("client_side_portals_test").info(
                 "Maximum aperture stationary wall-frame pacing (preview on / off / on, JVM processors {}): {} / {} / {}",

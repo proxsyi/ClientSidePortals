@@ -24,6 +24,27 @@ final class IrisRouteFixture {
     }
 
     static void verify() {
+        String mode = System.getProperty("clientSidePortals.expectedIrisMode");
+        if ("no-iris".equals(mode)) {
+            if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris"))
+                throw new AssertionError("No-Iris control loaded Iris");
+            LoggerFactory.getLogger("client_side_portals_test").info("Iris route verified Iris-absent control");
+            return;
+        }
+        if ("shader-off".equals(mode)) {
+            if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris"))
+                throw new AssertionError("Shader-off control did not load Iris");
+            try {
+                var api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+                var instance = api.getMethod("getInstance").invoke(null);
+                if (Boolean.TRUE.equals(api.getMethod("isShaderPackInUse").invoke(instance)))
+                    throw new AssertionError("Shader-off control is still using a shader pack");
+                LoggerFactory.getLogger("client_side_portals_test").info("Iris route verified shader-off control");
+                return;
+            } catch (ReflectiveOperationException | LinkageError failure) {
+                throw new AssertionError("Could not verify Iris shader-off control", failure);
+            }
+        }
         String expected = System.getProperty("clientSidePortals.expectedIrisPack");
         if (expected == null) return;
         try {
