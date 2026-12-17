@@ -27,6 +27,10 @@ final class JoinPreviewWindow {
         return true;
     }
 
+    boolean scansExhausted() {
+        return scans >= MAX_SCANS;
+    }
+
     boolean claimScan(Object connection, Object level, long tick) {
         if (!current(connection, level, tick) || !positioned || scans >= MAX_SCANS || tick < nextScan)
             return false;

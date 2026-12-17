@@ -66,6 +66,18 @@ final class AutomaticPreviews {
     private static final RememberedEndOpenings END_OPENINGS = new RememberedEndOpenings();
     private static final JoinPreviewWindow JOIN = new JoinPreviewWindow();
     private static Vec3 initialJoinPosition;
+    // Spawn-facing join startup: while a JOIN discovery is in flight, the
+    // loading screen is held (see PreviewStartupGate) until that session has
+    // drawn its first native frame, so the first playable frame composites
+    // instead of flashing the vanilla portal. Bounded failsafe.
+    private static Object joinHoldOpening;
+    private static long joinHoldBaselineDraw;
+    private static long joinHoldBaselineEndFrames;
+    private static long joinHoldDeadlineTick;
+    // Precautionary hold: from initial-position acceptance until the JOIN
+    // scan resolves (empty with columns ready, or a discovery takes over).
+    // Covers fast logins where the tracker reports ready before discovery.
+    private static boolean joinHoldPrecautionary;
     private static FreshCapture fresh;
     private static boolean enabled = true;
     private static boolean busy;
@@ -113,6 +125,7 @@ final class AutomaticPreviews {
 
     static void onLogin(Minecraft client, ClientPacketListener listener) {
         clearJoin();
+        joinHoldPrecautionary = false;
         if (privateLocal(client)) JOIN.open(listener, client.level, tick);
     }
 
@@ -120,7 +133,61 @@ final class AutomaticPreviews {
         if (!privateLocal(client) || client.player == null
                 || !JOIN.acceptInitialPosition(listener, client.level, tick)) return;
         initialJoinPosition = client.player.position();
+        // Precautionary first-frame hold until the JOIN scan resolves.
+        joinHoldPrecautionary = true;
+        joinHoldDeadlineTick = tick + 40;
         tickJoin(client, listener);
+    }
+
+    // Consulted by the LevelLoadingScreen close gate (PreviewStartupGate).
+    // True only while a spawn-facing JOIN session is still owed its first
+    // native draw: the vanilla loading screen must not clear yet, or the
+    // first playable frame flashes the vanilla portal. Releases as soon as
+    // the session draws, the prepare is rejected, or the failsafe expires.
+    static boolean holdLoadingScreen(Minecraft client) {
+        if (joinHoldOpening == null) {
+            // Precautionary phase: hold only until the JOIN scan resolves or
+            // its own deadline expires; ordinary no-portal spawns release
+            // as soon as a columns-ready scan budget finds nothing. The
+            // JOIN lane itself stays strictly time-boxed (SnapshotCheck);
+            // this loading hold is separately deadline-bounded.
+            if (!joinHoldPrecautionary || !enabled()) return false;
+            if (client.level == null || tick > joinHoldDeadlineTick) {
+                joinHoldPrecautionary = false;
+                return false;
+            }
+            return true;
+        }
+        boolean drawn = switch (joinHoldOpening) {
+            case EndPortalPatch ignored -> PreviewSession.endFrameCount() > joinHoldBaselineEndFrames;
+            default -> PreviewSession.frameCount() > joinHoldBaselineDraw;
+        };
+        if (!enabled() || drawn || tick > joinHoldDeadlineTick) {
+            joinHoldOpening = null;
+            return false;
+        }
+        var level = client.level;
+        if (level == null || client.player == null) {
+            joinHoldOpening = null;
+            return false;
+        }
+        boolean active = switch (joinHoldOpening) {
+            case PortalOpening opening -> PreviewSession.isActiveFor(level, opening);
+            case EndPortalPatch opening -> PreviewSession.isActiveFor(level, opening);
+            default -> false;
+        };
+        if (!busy && !active) { // JOIN prepare finished without activating (rejected/stale)
+            joinHoldOpening = null;
+            return false;
+        }
+        return true;
+    }
+
+    static String holdState() {
+        return "opening=" + joinHoldOpening + ",precautionary=" + joinHoldPrecautionary
+                + ",baseline=" + joinHoldBaselineDraw
+                + ",deadline=" + joinHoldDeadlineTick + ",tick=" + tick + ",busy=" + busy
+                + ",frames=" + PreviewSession.frameCount();
     }
 
     private static boolean privateLocal(Minecraft client) {
@@ -131,6 +198,10 @@ final class AutomaticPreviews {
     private static void clearJoin() {
         JOIN.clear();
         initialJoinPosition = null;
+        joinHoldOpening = null;
+        // Deliberately not joinHoldPrecautionary: the loading hold outlives
+        // the strictly time-boxed JOIN lane (see SnapshotCheck) by at most
+        // its own deadline, and a new login resets it in onLogin.
     }
 
     private static boolean joinPositionCurrent(Minecraft client, Vec3 initial) {
@@ -150,7 +221,19 @@ final class AutomaticPreviews {
         if (scope == null || level == null || !hasJoinColumns(client, level)
                 || PreviewSession.keepsNearbyReturn(client, level) || !JOIN.claimScan(listener, level, tick)) return;
         var near = joinSight(client, level);
-        if (near == null || near.route.active(level)) return;
+        if (near == null || near.route.active(level)) {
+            // Portal blocks can arrive between scans; only an exhausted scan
+            // budget resolves the precautionary hold as empty.
+            if (JOIN.scansExhausted()) joinHoldPrecautionary = false;
+            return;
+        }
+        if (!faced(client, near)) {
+            // A nearer opening behind the player must not claim the lane
+            // while a faced opening may still arrive in later scans. The
+            // ordinary sight scan warms unfaced nearby portals after load.
+            if (JOIN.scansExhausted()) joinHoldPrecautionary = false;
+            return;
+        }
 
         // Use the existing single reader and renderer. No extra worker or parallel upload.
         wantedLevel = level;
@@ -159,6 +242,12 @@ final class AutomaticPreviews {
         Vec3 initial = initialJoinPosition;
         clearJoin();
         prepare(client, level, scope, near, initial);
+        // Hold the loading screen until this spawn-facing session draws once.
+        joinHoldOpening = near.route.opening();
+        joinHoldBaselineDraw = PreviewSession.frameCount();
+        joinHoldBaselineEndFrames = PreviewSession.endFrameCount();
+        joinHoldDeadlineTick = tick + 200;
+        joinHoldPrecautionary = false;
     }
 
     private static void tick(Minecraft client) {
@@ -516,6 +605,15 @@ final class AutomaticPreviews {
         var endRoute = CachedPortalRoute.END;
         var endSighting = end == null ? Optional.<CachedPortalRoute.Sighting<EndPortalPatch>>empty()
                 : endRoute.sight(level, end, eye);
+        if (endSighting.isPresent() && nether != null) {
+            // At spawn the player rotation is packet-authoritative even before
+            // the first camera render. Prefer the opening actually faced over
+            // a nearer one behind the player.
+            var look = player.getLookAngle();
+            boolean endFaced = look.dot(Vec3.atCenterOf(end).subtract(eye).normalize()) > 0.5;
+            boolean netherFaced = look.dot(Vec3.atCenterOf(nether).subtract(eye).normalize()) > 0.5;
+            if (endFaced && !netherFaced) return new Observed(endSighting.get(), Discovery.JOIN);
+        }
         if (endDistance < netherDistance && endSighting.isPresent())
             return new Observed(endSighting.get(), Discovery.JOIN);
         if (nether != null) {
@@ -526,6 +624,31 @@ final class AutomaticPreviews {
                     new CachedPortalRoute.Sighting<>(CachedPortalRoute.NETHER, opening.get()), Discovery.JOIN);
         }
         return endSighting.map(sighting -> new Observed(sighting, Discovery.JOIN)).orElse(null);
+    }
+
+    // Packet-authoritative spawn view: is the discovered opening's center
+    // within roughly 60 degrees of the player's look direction?
+    private static boolean faced(Minecraft client, Observed observed) {
+        var player = client.player;
+        if (player == null) return false;
+        var eye = player.getEyePosition();
+        Vec3 center = switch (observed.route.opening()) {
+            case PortalOpening opening -> NetherViewTransform.center(opening);
+            case EndPortalPatch patch -> {
+                var tiles = patch.tiles();
+                if (tiles.isEmpty()) yield null;
+                double x = 0, y = 0, z = 0;
+                for (var tile : tiles) {
+                    var c = Vec3.atCenterOf(tile);
+                    x += c.x;
+                    y += c.y;
+                    z += c.z;
+                }
+                yield new Vec3(x / tiles.size(), y / tiles.size(), z / tiles.size());
+            }
+            default -> null;
+        };
+        return center != null && player.getLookAngle().dot(center.subtract(eye).normalize()) > 0.5;
     }
 
     private static boolean sameJoinOpening(Minecraft client, ClientLevel level, CachedPortalRoute.Sighting<?> sighting) {
