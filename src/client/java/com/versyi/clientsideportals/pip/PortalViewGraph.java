@@ -15,7 +15,7 @@ public final class PortalViewGraph {
 
     public enum Availability { RESIDENT, PREPARING, UNKNOWN }
     public enum Decision {
-        RENDER, REUSE, NOT_VISIBLE, DEFERRED_LINK, DEFERRED_BUDGET, DEFERRED_FEEDBACK
+        RENDER, REUSE, RETAIN, NOT_VISIBLE, DEFERRED_LINK, DEFERRED_BUDGET, DEFERRED_FEEDBACK
     }
 
     /**
@@ -39,6 +39,17 @@ public final class PortalViewGraph {
         Iterable<Projection<K>> of(Occurrence<K> parent);
     }
 
+    /**
+     * Queried only when a node's reference-resolution target does not fit the remaining render-
+     * pixel budget AND no bounded-adaptive degrade above the usable floor fits either. Must answer
+     * based on this exact branch's own prior, still-valid content -- same work key, same mask, same
+     * pose/geometry/snapshot/session as whatever was last actually rendered for it. Returning true
+     * for stale or cross-branch content is a correctness bug, not a budget tradeoff.
+     */
+    @FunctionalInterface public interface Retain<K> {
+        boolean valid(Projection<K> projection);
+    }
+
     public record Budget(long renderPixels, int discoveryUnits) {
         public Budget {
             if (renderPixels < 0 || discoveryUnits < 0) throw new IllegalArgumentException("Negative budget");
@@ -59,10 +70,22 @@ public final class PortalViewGraph {
 
     public static <K> Plan<K> build(PortalPixelPolicy.Framebuffer framebuffer, Budget budget,
                                     Iterable<Projection<K>> roots, Children<K> children) {
+        return build(framebuffer, budget, roots, children, null);
+    }
+
+    /**
+     * {@code retain} is strictly opt-in: pass {@code null} for the original, unconditional
+     * DEFERRED_BUDGET-on-overflow behavior (every other existing caller). Only a caller that
+     * actually supplies a retain predicate gets bounded-adaptive degrade and same-branch retained-
+     * frame fallback instead of a hard drop once the render-pixel budget is exceeded.
+     */
+    public static <K> Plan<K> build(PortalPixelPolicy.Framebuffer framebuffer, Budget budget,
+                                    Iterable<Projection<K>> roots, Children<K> children, Retain<K> retain) {
         Objects.requireNonNull(framebuffer);
         Objects.requireNonNull(budget);
         Objects.requireNonNull(roots);
         Objects.requireNonNull(children);
+        boolean adaptive = retain != null;
         var queue = new PriorityQueue<QueueEntry<K>>(Comparator.<QueueEntry<K>>comparingInt(QueueEntry::depth)
                 .thenComparing(Comparator.comparingDouble((QueueEntry<K> entry) ->
                         entry.projection.mask.coveredPixels()).reversed()).thenComparingInt(QueueEntry::order));
@@ -89,18 +112,46 @@ public final class PortalViewGraph {
                     // Shallower work with identical projected coverage has equal or better pixel density.
                     source = duplicate;
                     decision = Decision.REUSE;
-                } else if (target.pixels() > budget.renderPixels - pixels) decision = Decision.DEFERRED_BUDGET;
-                else {
-                    equivalent.put(work, id);
-                    pixels += target.pixels();
-                    source = id;
-                    decision = Decision.RENDER;
+                } else {
+                    long remaining = budget.renderPixels - pixels;
+                    if (target.pixels() <= remaining) {
+                        equivalent.put(work, id);
+                        pixels += target.pixels();
+                        source = id;
+                        decision = Decision.RENDER;
+                    } else if (!adaptive) {
+                        decision = Decision.DEFERRED_BUDGET;
+                    } else {
+                        // Reserve what already-admitted ancestors/siblings hold; a late-ordered node
+                        // never forces them out. Instead, degrade its own resolution to whatever
+                        // remains (bounded, never below a usable floor), or if even that floor does
+                        // not fit, fall back to this exact branch's own still-valid prior content
+                        // rather than a blank -- never another branch's, never stale.
+                        var degraded = target.scaledToFit(Math.max(0, remaining));
+                        if (remaining >= PortalPixelPolicy.Target.MIN_USABLE_PIXELS
+                                && degraded.pixels() >= PortalPixelPolicy.Target.MIN_USABLE_PIXELS) {
+                            target = degraded;
+                            equivalent.put(work, id);
+                            pixels += target.pixels();
+                            source = id;
+                            decision = Decision.RENDER;
+                        } else if (retain.valid(projection)) {
+                            source = id;
+                            decision = Decision.RETAIN; // zero marginal pixel cost -- not added to `pixels`
+                        } else {
+                            decision = Decision.DEFERRED_BUDGET;
+                        }
+                    }
                 }
             }
             var node = new Occurrence<>(id, next.parent, next.depth, projection, target, decision, source);
             nodes.add(node);
-            if (decision != Decision.RENDER) continue;
+            if (decision != Decision.RENDER && decision != Decision.RETAIN) continue;
             rendered.add(node);
+            // A retained node shows its own last-proven content as-is this frame; it does not get a
+            // fresh discovery/render turn to explore further, so it cannot out-compete its own
+            // siblings for the very budget it was just excused from.
+            if (decision == Decision.RETAIN) continue;
             // A scheduled node may have cached children even if no new discovery slots remain.
             // Do not consult its supplier once exhausted; renderer can keep prior proven coverage.
             if (examined == budget.discoveryUnits) {

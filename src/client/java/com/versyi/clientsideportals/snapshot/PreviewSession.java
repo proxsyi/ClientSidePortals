@@ -65,11 +65,14 @@ final class PreviewSession {
     private static Active active;
     private static final boolean PIP_MIXED_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipMixed");
     private static final boolean PIP_SHARPEN_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipSharpen");
+    private static final boolean LEGACY_NESTED_FIXTURE = Boolean.getBoolean("clientSidePortals.testLegacyNested")
+            && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
     private static final boolean PIP_END_ROOT_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipEndRoot")
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
     private static final boolean PIP_NETHER_HANDOFF_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipNetherHandoff")
             && net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment();
     private static final boolean PIP_BRANCH_FIXTURE = Boolean.getBoolean("clientSidePortals.testPipBranches")
+            || Boolean.getBoolean("clientSidePortals.testPipDiscoveryBudget")
             || PIP_END_ROOT_FIXTURE || PIP_NETHER_HANDOFF_FIXTURE;
     private static final boolean PIP_VERTICAL_FIXTURE =
             (Boolean.getBoolean("clientSidePortals.testPipVertical") || PIP_MIXED_FIXTURE || PIP_BRANCH_FIXTURE)
@@ -83,6 +86,7 @@ final class PreviewSession {
 
     static PortalGraphFeature.Mode normalPipMode(Minecraft client) {
         if (!PortalSettings.nestedPortalPreviews()) return PortalGraphFeature.Mode.OFF;
+        if (LEGACY_NESTED_FIXTURE) return PortalGraphFeature.Mode.LEGACY;
         return PortalGraphFeature.select(true, client.hasSingleplayerServer(), PipHost.SODIUM, PipHost.IRIS,
                 RenderSystem.getDevice().getDeviceInfo().backendName());
     }
@@ -119,6 +123,11 @@ final class PreviewSession {
     static long pipIndexedLinkCount() { return pipIndexedLinks; }
     static long pipFrameDrawCallCount() { return pipFrameDrawCalls; }
     static long pipCompositeCallCount() { return pipCompositeCalls; }
+    static void resetPipCompositeCallCountForGameTest() {
+        if (!net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment())
+            throw new IllegalStateException("PIP composite counter reset is only available in development");
+        pipCompositeCalls = 0;
+    }
     static long pipChildUpdateTerrainReuseCount() { return pipChildUpdateTerrainReuseCalls; }
     static List<PipDepth> pipLastDraw() { return pipLastDraw; }
     static List<PipScreenMask> pipLastMasks() { return pipLastMasks; }
@@ -127,6 +136,15 @@ final class PreviewSession {
                           com.mojang.blaze3d.pipeline.RenderTarget target, long published) {}
     private static List<PipBranchProof> pipBranchProofs = List.of();
     static List<PipBranchProof> pipBranchProofs() { return pipBranchProofs; }
+    private static boolean pipDiscoveryDeferred;
+    private static int pipDiscoveryExamined;
+    private static long pipDiscoveryDeferredCount;
+    /** True when the last branch-graph build hit the per-frame discovery-unit budget before examining every visible candidate. */
+    static boolean pipDiscoveryDeferred() { return pipDiscoveryDeferred; }
+    /** Number of graph nodes actually examined in the last branch-graph build (bounded by the discovery-unit budget). */
+    static int pipDiscoveryExamined() { return pipDiscoveryExamined; }
+    /** Count of occurrences the last branch-graph build explicitly marked DEFERRED_BUDGET (render-pixel budget, not discovery). */
+    static long pipDiscoveryDeferredBudgetCount() { return pipDiscoveryDeferredCount; }
     static String pipStageSummary() {
         var current = active;
         if (current == null || current.pip == null) return "active=" + (current == null ? "none" : current.viewer)
@@ -1875,7 +1893,24 @@ final class PreviewSession {
                                     chosen.window, chosen.logicalViewport);
                         }
                         return branchChildren(client, scope, parent, frame, now, views, chosen == null);
+                    },
+                    projection -> {
+                        // Reject anything stale or cross-branch: only this exact branch's own edge,
+                        // still carrying the prior successful render this frame's own materialize()
+                        // pass resolved it to (same work key, same mask -- a pose/geometry/snapshot/
+                        // session change yields a different, unpublished edge and fails this check).
+                        var view = views.get(projection);
+                        if (view == null) return false;
+                        var edge = view.edge;
+                        return edge.scene != null && edge.sceneOwner != null && edge.scene.pipTargetOwner != null
+                                && edge.prepared != null && edge.published > 0;
                     });
+            if (PIP_BRANCH_FIXTURE) {
+                pipDiscoveryDeferred = graph.discoveryDeferred();
+                pipDiscoveryExamined = graph.examined();
+                pipDiscoveryDeferredCount = graph.occurrences().stream()
+                        .filter(occurrence -> occurrence.decision() == PortalViewGraph.Decision.DEFERRED_BUDGET).count();
+            }
 
             var output = new java.util.HashMap<Integer, PipRenderable>();
             var admitted = new java.util.HashSet<Integer>();
@@ -1888,8 +1923,42 @@ final class PreviewSession {
                 if (view == null) continue;
                 if (occurrence.decision() == PortalViewGraph.Decision.RENDER) {
                     var extent = fullExtent(view.logicalViewport, occurrence.target(), occurrence.view().mask(), occurrence.depth());
-                    if (extent.pixels() > 8 * pixels - allocated) continue;
+                    long remaining = 8 * pixels - allocated;
+                    if (extent.pixels() > remaining) {
+                        // The graph's own internal estimate fit (it is not what is tight here --
+                        // fullExtent charges full frame size at depth<=2 regardless of the graph's
+                        // downscaled target, so root+siblings alone can consume most of the budget
+                        // before any deeper node is even considered). Reserve what is already
+                        // admitted; degrade this late-ordered node's own resolution to whatever
+                        // remains instead of dropping it, bounded by a usable floor.
+                        var degraded = extent.scaledToFit(Math.max(0, remaining));
+                        if (remaining >= PortalPixelPolicy.Target.MIN_USABLE_PIXELS
+                                && degraded.pixels() >= PortalPixelPolicy.Target.MIN_USABLE_PIXELS) {
+                            extent = degraded;
+                        } else {
+                            // No room even for a bounded degrade: fall back to this exact branch's
+                            // own still-valid prior content (same edge, so same work/mask/pose/
+                            // geometry/snapshot/session as whatever it last actually rendered)
+                            // rather than a blank. Never another branch's, never stale.
+                            var edge = view.edge;
+                            boolean retainable = edge.scene != null && edge.sceneOwner != null
+                                    && edge.scene.pipTargetOwner != null && edge.prepared != null && edge.published > 0;
+                            if (!retainable) continue; // genuinely no room and nothing to retain this frame
+                            admitted.add(occurrence.id());
+                            output.put(occurrence.id(), new PipRenderable(view, occurrence.depth(),
+                                    new PipPaint(occurrence.view().work(), extent, view.layers, null)));
+                            continue; // zero marginal budget -- deliberately not added to `allocated`
+                        }
+                    }
                     allocated += extent.pixels();
+                    admitted.add(occurrence.id());
+                    output.put(occurrence.id(), new PipRenderable(view, occurrence.depth(),
+                            new PipPaint(occurrence.view().work(), extent, view.layers, null)));
+                } else if (occurrence.decision() == PortalViewGraph.Decision.RETAIN) {
+                    // Zero marginal pixel cost: this branch's own prior content, not a fresh render.
+                    // The graph's retain predicate already confirmed it is this exact edge's own,
+                    // still-valid work -- deliberately not added to `allocated`.
+                    var extent = fullExtent(view.logicalViewport, occurrence.target(), occurrence.view().mask(), occurrence.depth());
                     admitted.add(occurrence.id());
                     output.put(occurrence.id(), new PipRenderable(view, occurrence.depth(),
                             new PipPaint(occurrence.view().work(), extent, view.layers, null)));
@@ -1901,7 +1970,8 @@ final class PreviewSession {
                 var aperture = views.get(occurrence.view());
                 if (source == null || aperture == null
                         || occurrence.decision() != PortalViewGraph.Decision.RENDER
-                        && occurrence.decision() != PortalViewGraph.Decision.REUSE) continue;
+                        && occurrence.decision() != PortalViewGraph.Decision.REUSE
+                        && occurrence.decision() != PortalViewGraph.Decision.RETAIN) continue;
                 parents.computeIfAbsent(occurrence.parent(), ignored -> new ArrayList<>())
                         .add(new PipBorrow(source.view.edge, aperture.geometry, aperture.clip,
                                 aperture.edge.prepared.nether(), occurrence.depth()));
@@ -1945,6 +2015,9 @@ final class PreviewSession {
             var visible = new ArrayList<>(query.candidates());
             visible.sort(java.util.Comparator.<PipApertureIndex.Projected>comparingDouble(item ->
                     item.mask().coverage().coveredPixels()).reversed());
+            if (PIP_BRANCH_FIXTURE)
+                LoggerFactory.getLogger("client_side_portals").info("DIAG branchChildren scene={} complete={} candidates={}",
+                        parent.scene.viewer, query.complete(), visible.size());
             var result = new ArrayList<PortalViewGraph.Projection<PipWork>>();
             for (var child : visible) {
                 if (result.size() >= PIP_DISCOVERY_WORK) break;
@@ -1959,6 +2032,11 @@ final class PreviewSession {
                 edge.touched = now;
                 var view = materialize(client, scope, parent, edge, origin,
                         new NestedPortalView.Candidate(child.sighting(), child.witness()), frame, now, -1, liveRoot);
+                if (PIP_BRANCH_FIXTURE)
+                    LoggerFactory.getLogger("client_side_portals").info("DIAG materialize scene={} child={} view={} layers={} ready={}",
+                            parent.scene.viewer, child.sighting(), view != null,
+                            view == null ? -1 : view.layers.size(),
+                            view != null && view.edge.scene.nestedReady());
                 if (view == null) continue;
                 var key = new PipWork(view.edge.prepared.region(), view.geometry.target(), view.geometry.exit(),
                         view.geometry.eye(), view.geometry.textCamera(), view.clip, view.window);
@@ -2145,7 +2223,12 @@ final class PreviewSession {
         }
 
         void clearBranches() {
-            if (PIP_BRANCH_FIXTURE) pipBranchProofs = List.of();
+            if (PIP_BRANCH_FIXTURE) {
+                pipBranchProofs = List.of();
+                pipDiscoveryDeferred = false;
+                pipDiscoveryExamined = 0;
+                pipDiscoveryDeferredCount = 0;
+            }
             for (var bucket : branches.values()) {
                 bucket.indexed.clearIndex();
                 for (var edge : bucket.edges.values()) {
@@ -2302,6 +2385,7 @@ final class PreviewSession {
             DetachedPortalRenderer.compose(encoder, aperture.aperture() == null
                     ? PortalDrawRequest.screen(texture, host, aperture.source(), aperture.quads(), 0)
                     : PortalDrawRequest.stable(texture, host, aperture.source(), aperture.quads(), aperture.apertureUvs()));
+            pipCompositeCalls++;
         }
     }
 
@@ -2382,13 +2466,13 @@ final class PreviewSession {
     private record PipRenderable(PipView view, int depth, PipPaint paint) {
         void copyTo(com.mojang.renderpearl.api.commands.CommandEncoder encoder,
                     com.mojang.blaze3d.pipeline.RenderTarget target) {
-            if (PIP_VERTICAL_FIXTURE) pipCompositeCalls++;
             var geometry = view.geometry;
             var texture = view.edge.scene.target.target();
             var request = geometry.aperture() == null
                     ? PortalDrawRequest.screen(texture, target, geometry.source(), geometry.quads(), 0)
                     : PortalDrawRequest.stable(texture, target, geometry.source(), geometry.quads(), geometry.apertureUvs());
             DetachedPortalRenderer.composePreservingDepth(encoder, request);
+            pipCompositeCalls++;
         }
     }
 
@@ -3068,7 +3152,7 @@ final class PreviewSession {
             try {
                 dropDraws += NativePreviewProps.draw(client, encoder, target.target(), props, origin, eye, clip, plane,
                         snapshotForDisplay.cardinalLightType() == net.minecraft.world.level.CardinalLighting.Type.NETHER,
-                        target.lightmap(client));
+                        target.lightmap(client), textCamera.yaw(), textCamera.pitch());
                 PortalTexts.drawDetached(client, encoder, target.target(), clip, plane, origin, eye,
                         target.lightmap(client), props.texts(), textCamera);
             } catch (RuntimeException failure) {
@@ -3347,7 +3431,11 @@ final class PreviewSession {
         }
 
         private static boolean hasProps(LocalPreviewProps.View props) {
-            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty() || !props.texts().isEmpty());
+            return props != null && (!props.items().isEmpty() || !props.boats().isEmpty()
+                    || !props.fallingBlocks().isEmpty() || !props.primedTnts().isEmpty()
+                    || !props.paintings().isEmpty() || !props.experienceOrbs().isEmpty()
+                    || !props.lightnings().isEmpty() || !props.generic().isEmpty()
+                    || !props.texts().isEmpty());
         }
 
         void target(int width, int height) {

@@ -31,6 +31,25 @@ public final class PortalPixelPolicy {
             if (width < 1 || height < 1) throw new IllegalArgumentException("Empty target");
         }
         public long pixels() { return (long) width * height; }
+
+        /**
+         * Bounded adaptive degrade: scale down (never up), preserving aspect ratio, to fit within
+         * {@code maxPixels}. Used only when a node's reference-resolution target does not fit the
+         * remaining render-pixel budget, so a late-ordered sibling gets a smaller real render
+         * instead of being dropped outright. Never returns something below 1x1; callers must check
+         * {@link #MIN_USABLE_PIXELS} themselves to decide whether a degrade is worth rendering at all.
+         */
+        public Target scaledToFit(long maxPixels) {
+            if (maxPixels <= 0) return new Target(1, 1);
+            if (pixels() <= maxPixels) return this;
+            double scale = Math.sqrt((double) maxPixels / (double) pixels());
+            int w = Math.max(1, (int) Math.floor(width * scale));
+            int h = Math.max(1, (int) Math.floor(height * scale));
+            return new Target(w, h);
+        }
+
+        /** Below this, a degraded render is not worth it -- prefer a bounded retain/defer instead. */
+        public static final long MIN_USABLE_PIXELS = 16L * 16L;
     }
 
     /**
