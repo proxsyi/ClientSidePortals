@@ -19,6 +19,8 @@ public final class PortalViewGraphCheck {
         budgets();
         leases();
         fairness();
+        rootFairness();
+        bothGuardsTogether();
         System.out.println("PIP policy passed: native/deep resolution, 3/5/8 and 2048 levels, clipped masks, branches, feedback, budgets, exact leases and fair refresh turns");
     }
 
@@ -196,6 +198,121 @@ public final class PortalViewGraphCheck {
         var untouched = PortalViewGraph.fairAdmissionOrder(singleChild.occurrences(), ignored -> null, ignored -> 0);
         require(untouched.equals(singleChild.occurrences()),
                 "an uncontended group or an unresolvable parent identity passes through byte-for-byte unchanged");
+    }
+
+    private static void rootFairness() {
+        var frame = new PortalPixelPolicy.Framebuffer(100, 100);
+        var rootMask = mask(10, 10);
+        var laneMask = mask(10, 10);
+        // Four equal depth-2 lanes directly under the LITERAL root -- the exact residual gap this
+        // round closes: the root occurrence has no cached per-branch edge of its own, so its own
+        // children need a stable SCENE identity supplied by the caller instead of an occurrence-
+        // local one. This graph's own render-pixel budget (100 root + 3*100 lanes = 400) fits
+        // exactly three of the four lanes -- the first admission guard, contended on its own,
+        // with no second guard involved at all.
+        Object rootScene = new Object(); // stands in for a real, frame-stable root Active identity
+        var cursors = new java.util.HashMap<Object, Integer>();
+        java.util.function.Function<PortalViewGraph.Occurrence<String>, Object> identity =
+                occurrence -> occurrence.depth() == 1 ? rootScene : null;
+        java.util.function.ToIntFunction<Object> nextCursor = key -> cursors.merge(key, 1, Integer::sum) - 1;
+        PortalViewGraph.Children<String> fourLanes = parent -> "root".equals(parent.view().work())
+                ? List.of(view("lane-0", laneMask), view("lane-1", laneMask),
+                        view("lane-2", laneMask), view("lane-3", laneMask))
+                : List.of();
+
+        var everRendered = new java.util.HashSet<String>();
+        for (int tick = 0; tick < 8; tick++) {
+            var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(400, 100),
+                    List.of(view("root", rootMask)), fourLanes, null, identity, nextCursor);
+            var lanes = plan.occurrences().stream().filter(n -> n.parent() == 0).toList();
+            require(lanes.size() == 4, "all four root-level lanes are still discovered every single build");
+            var rendered = lanes.stream().filter(n -> n.decision() == RENDER).map(n -> n.view().work()).toList();
+            require(rendered.size() == 3, "exactly three of the four fit this graph's own tight render budget");
+            everRendered.addAll(rendered);
+        }
+        require(everRendered.size() == 4, "every literal-root sibling lane got a refresh turn within a "
+                + "bounded number of builds -- root-level starvation, the depth-three fix's own named "
+                + "residual gap, is closed");
+
+        // Without a resolvable identity (the unmodified 5-arg overload never supplies one), the
+        // SAME scenario keeps deterministically starving the SAME lane forever -- proving the
+        // rotation above, not some unrelated change, is what actually closes the gap.
+        var withoutIdentity = new java.util.HashSet<String>();
+        for (int tick = 0; tick < 8; tick++) {
+            var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(400, 100),
+                    List.of(view("root", rootMask)), fourLanes);
+            withoutIdentity.addAll(plan.occurrences().stream()
+                    .filter(n -> n.parent() == 0 && n.decision() == RENDER).map(n -> n.view().work()).toList());
+        }
+        require(withoutIdentity.size() == 3, "the graph's original, unmodified overload (no fairness "
+                + "opt-in) keeps starving the identical lane forever every single build");
+    }
+
+    private static void bothGuardsTogether() {
+        var frame = new PortalPixelPolicy.Framebuffer(100, 100);
+        var rootMask = mask(10, 10);
+        var laneMask = mask(10, 10);
+        PortalViewGraph.Children<String> fourLanes = parent -> "root".equals(parent.view().work())
+                ? List.of(view("lane-0", laneMask), view("lane-1", laneMask),
+                        view("lane-2", laneMask), view("lane-3", laneMask))
+                : List.of();
+        Object identity = new Object(); // one shared stable identity for the one sibling group,
+                                         // exactly as production keys both guards off the same edge/scene
+        var discoveryCursors = new java.util.HashMap<Object, Integer>();
+        var admitCursors = new java.util.HashMap<Object, Integer>();
+        java.util.function.ToIntFunction<Object> nextDiscoveryCursor =
+                key -> discoveryCursors.merge(key, 1, Integer::sum) - 1;
+        java.util.function.ToIntFunction<Object> nextAdmitCursor = key -> admitCursors.merge(key, 1, Integer::sum) - 1;
+
+        // Correct production shape: two INDEPENDENT cursors for the same identity, one per guard,
+        // both guards genuinely contended on the identical sibling group in the identical tick.
+        var discoveryAdmitted = new java.util.HashSet<String>();
+        var secondGuardAdmitted = new java.util.HashSet<String>();
+        for (int tick = 0; tick < 8; tick++) {
+            // First guard: this graph's own render-pixel budget fits only three of the four.
+            var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(400, 100),
+                    List.of(view("root", rootMask)), fourLanes, null,
+                    occurrence -> occurrence.depth() == 1 ? identity : null, nextDiscoveryCursor);
+            var firstGuardRendered = plan.occurrences().stream()
+                    .filter(n -> n.parent() == 0 && n.decision() == RENDER).map(n -> n.view().work()).toList();
+            require(firstGuardRendered.size() == 3, "first guard's own tight render budget still only fits three");
+            discoveryAdmitted.addAll(firstGuardRendered);
+
+            // Second guard, same tick, same stable identity, its OWN independent cursor: a
+            // generous graph-level budget (all four are genuine RENDER decisions here) with a
+            // separate, tighter simulated real-extent budget admitting only three -- exactly the
+            // "both guards hit in the same tick, same sibling group" shape.
+            var secondGuardPlan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 100),
+                    List.of(view("root", rootMask)), fourLanes);
+            var order = PortalViewGraph.fairAdmissionOrder(secondGuardPlan.occurrences(),
+                    id -> id == 0 ? identity : null, nextAdmitCursor);
+            var lanes = order.stream().filter(n -> n.parent() == 0).toList();
+            secondGuardAdmitted.addAll(lanes.stream().limit(3).map(n -> n.view().work()).toList());
+        }
+        require(discoveryAdmitted.size() == 4, "first guard gives every lane a refresh turn even while "
+                + "the second guard is simultaneously contended on the identical sibling group");
+        require(secondGuardAdmitted.size() == 4, "second guard gives every lane a refresh turn too -- "
+                + "neither guard's rotation is starved by the other sharing the same parent identity");
+
+        // Negative control: proves WHY the two cursors must stay independent, not merely asserts
+        // it. If both guards wrongly shared one counter for the same identity, each tick advances
+        // it twice; on this even-sized (4) group that only ever visits its two EVEN rotation
+        // offsets, so half the group can never lead either guard, exactly re-creating starvation.
+        var staticPlan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 100),
+                List.of(view("root", rootMask)), fourLanes);
+        var sharedCursors = new java.util.HashMap<Object, Integer>();
+        java.util.function.ToIntFunction<Object> sharedCursor = key -> sharedCursors.merge(key, 1, Integer::sum) - 1;
+        var leadersWithSharedCursor = new java.util.HashSet<String>();
+        for (int tick = 0; tick < 8; tick++) {
+            PortalViewGraph.fairAdmissionOrder(staticPlan.occurrences(), id -> id == 0 ? identity : null, sharedCursor);
+            var order = PortalViewGraph.fairAdmissionOrder(staticPlan.occurrences(),
+                    id -> id == 0 ? identity : null, sharedCursor);
+            leadersWithSharedCursor.add(order.stream().filter(n -> n.parent() == 0)
+                    .findFirst().orElseThrow().view().work());
+        }
+        require(leadersWithSharedCursor.size() < 4, "sharing one cursor between two guards on the same "
+                + "even-sized group demonstrably re-correlates and starves half the group -- proves why "
+                + "production keeps the two cursors independent, not merely asserts it");
     }
 
     private static void leases() {

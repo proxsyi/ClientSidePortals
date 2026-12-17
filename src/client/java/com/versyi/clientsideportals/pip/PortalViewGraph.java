@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
 
@@ -152,10 +153,50 @@ public final class PortalViewGraph {
      */
     public static <K> Plan<K> build(PortalPixelPolicy.Framebuffer framebuffer, Budget budget,
                                     Iterable<Projection<K>> roots, Children<K> children, Retain<K> retain) {
+        return build(framebuffer, budget, roots, children, retain, occurrence -> null, identity -> 0);
+    }
+
+    /**
+     * Bounded, deterministic refresh-turn fairness at THIS graph's own discovery/admission stage
+     * -- the first of the two admission guards (the second is the caller's own, separate re-check
+     * of a tighter real/full-extent budget; see {@link #fairAdmissionOrder}). Exactly as there,
+     * "equal-depth siblings under the same node" are the children produced by one single
+     * {@code children.of(parent)} call; when this graph's own discovery-unit cap or render-pixel
+     * budget is contended among them, the fixed discovery/coverage/insertion order would let the
+     * same subset always win (a RENDER here, a DEFERRED_BUDGET there) identically forever on an
+     * unchanged scene -- including the literal root's own direct children, which have no cached
+     * edge of their own to key on and so need their OWNER'S stable scene identity instead.
+     * <p>
+     * {@code siblingIdentity} resolves a PARENT occurrence (about to have its children enqueued,
+     * including the literal root occurrence itself) to a stable, frame-persistent identity -- a
+     * cached per-branch object for a non-root parent, or the owning scene itself for the literal
+     * root; {@code null} opts that parent's children out of rotation (no identity yet) and leaves
+     * them in natural discovery order, never crashes. {@code nextCursor} returns and advances a
+     * small persisted counter keyed by that identity -- the caller owns the storage. Passing this
+     * SAME identity to both this method and {@link #fairAdmissionOrder} is intentional (one
+     * identity per branch); passing the SAME underlying counter/storage for both is NOT -- each
+     * guard must advance its own independent cursor, or their rotations correlate (e.g. two same-
+     * parity advances per frame on an even-sized group would only ever visit half the group's
+     * rotation offsets at each guard, re-starving the other half exactly as this was meant to
+     * fix). The caller is responsible for keeping the two cursors separate.
+     * <p>
+     * Rotation only ever reorders WHICH already-pulled child occupies which already-decided queue
+     * slot inside one parent's own batch; it never pulls more children from {@code children.of}
+     * than the unchanged discovery-unit budget already allowed (no discovery work is expanded),
+     * never changes a child's own depth or coverage (so depth- and coverage-based priority over
+     * genuinely different-sized siblings is unaffected -- rotation only breaks TIES), and never
+     * moves a child into a different parent's batch (so clipping, which is checked per child
+     * against its own actual parent regardless of order, is unaffected).
+     */
+    public static <K> Plan<K> build(PortalPixelPolicy.Framebuffer framebuffer, Budget budget,
+                                    Iterable<Projection<K>> roots, Children<K> children, Retain<K> retain,
+                                    Function<Occurrence<K>, Object> siblingIdentity, ToIntFunction<Object> nextCursor) {
         Objects.requireNonNull(framebuffer);
         Objects.requireNonNull(budget);
         Objects.requireNonNull(roots);
         Objects.requireNonNull(children);
+        Objects.requireNonNull(siblingIdentity);
+        Objects.requireNonNull(nextCursor);
         boolean adaptive = retain != null;
         var queue = new PriorityQueue<QueueEntry<K>>(Comparator.<QueueEntry<K>>comparingInt(QueueEntry::depth)
                 .thenComparing(Comparator.comparingDouble((QueueEntry<K> entry) ->
@@ -163,7 +204,7 @@ public final class PortalViewGraph {
         var nodes = new ArrayList<Occurrence<K>>();
         var rendered = new ArrayList<Occurrence<K>>();
         var equivalent = new HashMap<Work<K>, Integer>();
-        var rootBatch = enqueue(queue, roots, null, 1, 0, budget.discoveryUnits);
+        var rootBatch = enqueue(queue, roots, null, 1, 0, budget.discoveryUnits, null, nextCursor);
         int examined = rootBatch.next;
         boolean deferredDiscovery = rootBatch.deferred;
         long pixels = 0;
@@ -230,7 +271,7 @@ public final class PortalViewGraph {
                 continue;
             }
             var batch = enqueue(queue, Objects.requireNonNull(children.of(node)), node, next.depth + 1,
-                    examined, budget.discoveryUnits);
+                    examined, budget.discoveryUnits, siblingIdentity.apply(node), nextCursor);
             examined = batch.next;
             deferredDiscovery |= batch.deferred;
         }
@@ -243,16 +284,27 @@ public final class PortalViewGraph {
     private record Batch(int next, boolean deferred) {}
 
     private static <K> Batch enqueue(PriorityQueue<QueueEntry<K>> queue, Iterable<Projection<K>> projections,
-                                      Occurrence<K> parent, int depth, int used, int limit) {
+                                      Occurrence<K> parent, int depth, int used, int limit,
+                                      Object siblingIdentityKey, ToIntFunction<Object> nextCursor) {
         var iterator = projections.iterator();
-        while (used < limit && iterator.hasNext()) {
-            var projected = Objects.requireNonNull(iterator.next());
+        int room = limit - used;
+        // Pull exactly as many items as the unchanged discovery-unit budget already allowed --
+        // identical to before -- then, ONLY within that already-bounded batch, rotate who gets
+        // which queue slot. This never drains one extra item from a lazy/unbounded supplier.
+        var batch = new ArrayList<Projection<K>>(Math.max(0, room));
+        while (batch.size() < room && iterator.hasNext()) batch.add(Objects.requireNonNull(iterator.next()));
+        boolean deferred = batch.size() == room && iterator.hasNext();
+        if (parent != null && batch.size() > 1 && siblingIdentityKey != null) {
+            int cursor = Math.floorMod(nextCursor.applyAsInt(siblingIdentityKey), batch.size());
+            if (cursor != 0) Collections.rotate(batch, -cursor);
+        }
+        for (var projected : batch) {
             if (parent != null && !isWithin(projected.mask, parent.view.mask))
                 throw new IllegalArgumentException("Child mask was not clipped to its parent");
             queue.add(new QueueEntry<>(parent == null ? -1 : parent.id, depth, used, projected));
             used++;
         }
-        return new Batch(used, used == limit && iterator.hasNext());
+        return new Batch(used, deferred);
     }
 
     private static boolean isWithin(PortalPixelPolicy.Mask child, PortalPixelPolicy.Mask parent) {

@@ -1754,6 +1754,18 @@ final class PreviewSession {
         final java.util.Map<Active, PipBranchBucket> branches = new java.util.LinkedHashMap<>();
         int branchCount;
         int branchPumpCursor;
+        /**
+         * Fair refresh turns for the literal root's own direct children (which have no cached
+         * {@link PipEdge} of their own to key rotation on -- see {@link PortalViewGraph#build}'s
+         * {@code siblingIdentity} and {@link PortalViewGraph#fairAdmissionOrder}). Keyed by the
+         * root's own scene identity instead; two INDEPENDENT cursors, one per admission guard, so
+         * the two guards' rotations never correlate (see both methods' own documentation). Reset
+         * whenever the root scene itself changes -- a fresh root means no history to continue, and
+         * this also bounds the state to exactly one root's worth, never growing across a session.
+         */
+        Active rootFairnessScene;
+        int rootDiscoveryCursor;
+        int rootAdmitCursor;
         String proof = "not projected";
 
         PipRenderFrame prepare(Minecraft client, Active root, Matrix4f clip, Vector4f exit, Vec3 eye, Matrix4f source,
@@ -1878,6 +1890,25 @@ final class PreviewSession {
             // an exact render but still composites through its own physical aperture.
             var views = new java.util.IdentityHashMap<PortalViewGraph.Projection<PipWork>, PipView>();
             long pixels = (long) frame.width() * frame.height();
+            if (root.scene != rootFairnessScene) {
+                // A fresh literal root has no fairness history worth continuing -- reset both of
+                // its independent cursors, and bound this state to exactly one root at a time.
+                rootFairnessScene = root.scene;
+                rootDiscoveryCursor = 0;
+                rootAdmitCursor = 0;
+            }
+            // Stable full parent occurrence/scene identity for THIS graph's OWN discovery/render-
+            // pixel admission guard (the first of the two guards -- see PortalViewGraph#build's
+            // siblingIdentity doc). The literal root occurrence (depth 1) has no cached PipEdge of
+            // its own yet, so its OWN direct children are keyed by the root's stable scene identity
+            // instead; every deeper parent is keyed by its own cached edge, exactly as before.
+            java.util.function.Function<PortalViewGraph.Occurrence<PipWork>, Object> discoveryIdentity = occurrence -> {
+                if (occurrence.depth() == 1) return root.scene;
+                var parentView = views.get(occurrence.view());
+                return parentView == null ? null : parentView.edge;
+            };
+            java.util.function.ToIntFunction<Object> discoveryCursor = identity ->
+                    identity == root.scene ? rootDiscoveryCursor++ : ((PipEdge) identity).siblingDiscoveryCursor++;
             var graph = PortalViewGraph.build(frame, new PortalViewGraph.Budget(pixels * 8, PIP_DISCOVERY_WORK),
                     List.of(new PortalViewGraph.Projection<>(start, root.inherited.coverage(), PortalViewGraph.Availability.RESIDENT)),
                     occurrence -> {
@@ -1904,7 +1935,8 @@ final class PreviewSession {
                         var edge = view.edge;
                         return edge.scene != null && edge.sceneOwner != null && edge.scene.pipTargetOwner != null
                                 && edge.prepared != null && edge.published > 0;
-                    });
+                    },
+                    discoveryIdentity, discoveryCursor);
             if (PIP_BRANCH_FIXTURE) {
                 pipDiscoveryDeferred = graph.discoveryDeferred();
                 pipDiscoveryExamined = graph.examined();
@@ -1929,13 +1961,18 @@ final class PreviewSession {
             // that exact sibling list), never by anything that could alias a neighbor's content --
             // this only permutes WHICH already-decided RENDER slot is tried first; it never invents
             // a new slot, never reorders across parents/depths (ancestor-admitted gating below is
-            // untouched), and a root with no cached edge yet simply opts out of rotation, not fails.
+            // untouched). The literal root (id 0) has no cached edge, so its OWN direct children
+            // are keyed by the root's own stable scene identity instead -- the same identity used
+            // above for the first guard's discovery rotation, but with its OWN independent cursor
+            // (rootAdmitCursor, never rootDiscoveryCursor) so the two guards' rotations cannot
+            // correlate and jointly re-starve the same sibling (see PortalViewGraph#build's doc).
             var admissionOrder = PortalViewGraph.fairAdmissionOrder(graph.occurrences(),
                     parentId -> {
+                        if (parentId == 0) return root.scene;
                         var parentView = views.get(graph.occurrences().get(parentId).view());
                         return parentView == null ? null : parentView.edge;
                     },
-                    identity -> ((PipEdge) identity).siblingAdmitCursor++);
+                    identity -> identity == root.scene ? rootAdmitCursor++ : ((PipEdge) identity).siblingAdmitCursor++);
             for (var occurrence : admissionOrder) {
                 if (occurrence.parent() < 0 || !admitted.contains(occurrence.parent())) continue;
                 var view = views.get(occurrence.view());
@@ -2248,6 +2285,11 @@ final class PreviewSession {
                 pipDiscoveryExamined = 0;
                 pipDiscoveryDeferredCount = 0;
             }
+            // Root-level fairness state is scoped to whatever root this chain currently holds;
+            // once every branch is discarded, there is no visible set left for it to describe.
+            rootFairnessScene = null;
+            rootDiscoveryCursor = 0;
+            rootAdmitCursor = 0;
             for (var bucket : branches.values()) {
                 bucket.indexed.clearIndex();
                 for (var edge : bucket.edges.values()) {
@@ -2289,6 +2331,14 @@ final class PreviewSession {
          * mirrors the existing {@code branchPumpCursor} idiom used for native-pump fairness.
          */
         int siblingAdmitCursor;
+        /**
+         * Round-robin cursor for fairness among this edge's OWN children at THIS graph's own
+         * discovery/admission stage (see {@link PortalViewGraph#build}'s {@code siblingIdentity}
+         * param) -- deliberately a SEPARATE counter from {@link #siblingAdmitCursor}. The two
+         * guards must advance independently or their rotations correlate and re-starve the same
+         * siblings they were each individually meant to stop starving (see that method's doc).
+         */
+        int siblingDiscoveryCursor;
         Set<SectionPos> checkedFilmSections;
         Set<PortalOpening> checkedChildFilm;
         boolean uncoveredFilm;
