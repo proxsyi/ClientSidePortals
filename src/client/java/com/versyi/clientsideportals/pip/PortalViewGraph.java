@@ -286,17 +286,43 @@ public final class PortalViewGraph {
     private static <K> Batch enqueue(PriorityQueue<QueueEntry<K>> queue, Iterable<Projection<K>> projections,
                                       Occurrence<K> parent, int depth, int used, int limit,
                                       Object siblingIdentityKey, ToIntFunction<Object> nextCursor) {
-        var iterator = projections.iterator();
         int room = limit - used;
-        // Pull exactly as many items as the unchanged discovery-unit budget already allowed --
-        // identical to before -- then, ONLY within that already-bounded batch, rotate who gets
-        // which queue slot. This never drains one extra item from a lazy/unbounded supplier.
-        var batch = new ArrayList<Projection<K>>(Math.max(0, room));
-        while (batch.size() < room && iterator.hasNext()) batch.add(Objects.requireNonNull(iterator.next()));
-        boolean deferred = batch.size() == room && iterator.hasNext();
-        if (parent != null && batch.size() > 1 && siblingIdentityKey != null) {
-            int cursor = Math.floorMod(nextCursor.applyAsInt(siblingIdentityKey), batch.size());
-            if (cursor != 0) Collections.rotate(batch, -cursor);
+        List<Projection<K>> batch;
+        boolean deferred;
+        if (parent != null && projections instanceof List<?> fixed && !fixed.isEmpty()) {
+            // The production supplier (branchChildren) already returns ONE finite, already-
+            // materialized, already-bounded List -- its own size is known for free, with zero
+            // extra iteration. Previously this method still only ever pulled that List's fixed
+            // [0, room) PREFIX: any eligible sibling at or past index `room` could never enter the
+            // graph at all under sustained discovery pressure, no matter how many calls passed --
+            // not a lost tie, a permanent blind spot. A bounded circular WINDOW of the unchanged
+            // size `room` (never larger -- no discovery-unit cost change), starting at a cursor
+            // kept by the same stable parent/root scene identity used elsewhere, sweeps across the
+            // full list over successive calls so every index eventually falls inside some window,
+            // while never inspecting a non-List/lazy supplier this way (see the branch below) and
+            // never reading more of this List than its own already-known, already-finite size.
+            @SuppressWarnings("unchecked") // the Children<K> contract guarantees Projection<K> elements
+            var list = (List<Projection<K>>) fixed;
+            int n = list.size();
+            int windowSize = Math.max(0, Math.min(room, n));
+            int start = siblingIdentityKey == null ? 0 : Math.floorMod(nextCursor.applyAsInt(siblingIdentityKey), n);
+            var window = new ArrayList<Projection<K>>(windowSize);
+            for (int i = 0; i < windowSize; i++) window.add(Objects.requireNonNull(list.get((start + i) % n)));
+            batch = window;
+            deferred = windowSize < n;
+        } else {
+            // A genuinely lazy/unbounded supplier (or the literal-root batch, parent == null):
+            // pull exactly the bounded prefix the discovery-unit cap allows, never more, and never
+            // probe ahead to learn a size that may not exist -- the original, lazy-safe behavior.
+            var iterator = projections.iterator();
+            var prefix = new ArrayList<Projection<K>>(Math.max(0, room));
+            while (prefix.size() < room && iterator.hasNext()) prefix.add(Objects.requireNonNull(iterator.next()));
+            deferred = prefix.size() == room && iterator.hasNext();
+            if (parent != null && prefix.size() > 1 && siblingIdentityKey != null) {
+                int cursor = Math.floorMod(nextCursor.applyAsInt(siblingIdentityKey), prefix.size());
+                if (cursor != 0) Collections.rotate(prefix, -cursor);
+            }
+            batch = prefix;
         }
         for (var projected : batch) {
             if (parent != null && !isWithin(projected.mask, parent.view.mask))

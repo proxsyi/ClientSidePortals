@@ -21,6 +21,7 @@ public final class PortalViewGraphCheck {
         fairness();
         rootFairness();
         bothGuardsTogether();
+        discoveryTailWindow();
         System.out.println("PIP policy passed: native/deep resolution, 3/5/8 and 2048 levels, clipped masks, branches, feedback, budgets, exact leases and fair refresh turns");
     }
 
@@ -313,6 +314,171 @@ public final class PortalViewGraphCheck {
         require(leadersWithSharedCursor.size() < 4, "sharing one cursor between two guards on the same "
                 + "even-sized group demonstrably re-correlates and starves half the group -- proves why "
                 + "production keeps the two cursors independent, not merely asserts it");
+    }
+
+    private static void discoveryTailWindow() {
+        var frame = new PortalPixelPolicy.Framebuffer(100, 100);
+        var rootMask = mask(10, 10); // depth 1, costs 1 discovery unit, tiny render-pixel cost
+        var tiedMask = mask(5, 5); // every sibling below tied on coverage -- pure index/order defect
+
+        // The exact named shape: ONE remaining discovery slot per call ("one remaining slot never
+        // advances"), a real production-shaped bounded List of FOUR eligible siblings -- longer
+        // than that one slot. Before this fix, enqueue() only ever pulled the list's fixed [0,1)
+        // prefix: sibling indices 1, 2 and 3 could never even enter the graph, no matter how many
+        // calls passed, under this exact sustained one-slot-per-call pressure.
+        {
+            Object identity = new Object();
+            var cursors = new java.util.HashMap<Object, Integer>();
+            java.util.function.ToIntFunction<Object> nextCursor = key -> cursors.merge(key, 1, Integer::sum) - 1;
+            PortalViewGraph.Children<String> fourTied = parent -> "root".equals(parent.view().work())
+                    ? List.of(view("s0", tiedMask), view("s1", tiedMask), view("s2", tiedMask), view("s3", tiedMask))
+                    : List.of();
+            var everDiscovered = new java.util.HashSet<String>();
+            for (int tick = 0; tick < 8; tick++) {
+                // discoveryUnits=2: 1 for the root itself, exactly 1 remaining slot for its children.
+                var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 2),
+                        List.of(view("root", rootMask)), fourTied, null,
+                        occurrence -> occurrence.depth() == 1 ? identity : null, nextCursor);
+                var siblings = plan.occurrences().stream().filter(n -> n.parent() == 0).toList();
+                require(siblings.size() == 1, "one discovery slot per call still enqueues exactly one sibling");
+                everDiscovered.addAll(siblings.stream().map(n -> n.view().work()).toList());
+            }
+            require(everDiscovered.size() == 4, "all four siblings are eventually discovered across "
+                    + "successive one-slot-per-call builds -- the demonstrated prefix blind spot is closed");
+
+            // Without a resolvable identity (the plain, unmodified overload), the ORIGINAL fixed-
+            // prefix behavior is unchanged: the same single sibling (list index 0) is the only one
+            // ever discovered, forever -- proving the window above, not an unrelated change, closed it.
+            var withoutIdentity = new java.util.HashSet<String>();
+            for (int tick = 0; tick < 8; tick++) {
+                var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 2),
+                        List.of(view("root", rootMask)), fourTied);
+                withoutIdentity.addAll(plan.occurrences().stream()
+                        .filter(n -> n.parent() == 0).map(n -> n.view().work()).toList());
+            }
+            require(withoutIdentity.size() == 1, "the unmodified overload keeps discovering only the "
+                    + "identical first-index sibling forever -- confirms the window is what closed the gap");
+        }
+
+        // A cap smaller than the list but wider than one slot (room=2, six eligible siblings) --
+        // the general case, not just the one-slot edge.
+        {
+            Object identity = new Object();
+            var cursors = new java.util.HashMap<Object, Integer>();
+            java.util.function.ToIntFunction<Object> nextCursor = key -> cursors.merge(key, 1, Integer::sum) - 1;
+            PortalViewGraph.Children<String> sixTied = parent -> "root".equals(parent.view().work())
+                    ? List.of(view("s0", tiedMask), view("s1", tiedMask), view("s2", tiedMask),
+                            view("s3", tiedMask), view("s4", tiedMask), view("s5", tiedMask))
+                    : List.of();
+            var everDiscovered = new java.util.HashSet<String>();
+            for (int tick = 0; tick < 8; tick++) {
+                var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 3),
+                        List.of(view("root", rootMask)), sixTied, null,
+                        occurrence -> occurrence.depth() == 1 ? identity : null, nextCursor);
+                var siblings = plan.occurrences().stream().filter(n -> n.parent() == 0).toList();
+                require(siblings.size() == 2, "two remaining discovery slots per call still enqueue exactly two");
+                everDiscovered.addAll(siblings.stream().map(n -> n.view().work()).toList());
+            }
+            require(everDiscovered.size() == 6, "all six siblings are eventually discovered within a "
+                    + "bounded number of two-slot-per-call builds");
+        }
+
+        // Successive membership changes: the underlying list's own size and content change across
+        // calls (as a real visible set does), on the SAME identity/cursor. Must never crash, never
+        // exceed the per-call cap regardless of the current list's size, and still make eventual
+        // progress across whichever members are actually present on a given call.
+        {
+            Object identity = new Object();
+            var cursors = new java.util.HashMap<Object, Integer>();
+            java.util.function.ToIntFunction<Object> nextCursor = key -> cursors.merge(key, 1, Integer::sum) - 1;
+            var shrunk = List.of(view("m0", tiedMask), view("m1", tiedMask), view("m2", tiedMask));
+            var grown = List.of(view("m0", tiedMask), view("m1", tiedMask), view("m2", tiedMask),
+                    view("m3", tiedMask), view("m4", tiedMask));
+            var everDiscovered = new java.util.HashSet<String>();
+            for (int tick = 0; tick < 10; tick++) {
+                var current = tick % 2 == 0 ? shrunk : grown;
+                PortalViewGraph.Children<String> changing = parent -> "root".equals(parent.view().work())
+                        ? current : List.of();
+                var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 3),
+                        List.of(view("root", rootMask)), changing, null,
+                        occurrence -> occurrence.depth() == 1 ? identity : null, nextCursor);
+                var siblings = plan.occurrences().stream().filter(n -> n.parent() == 0).toList();
+                require(siblings.size() == 2, "the per-call cap is respected regardless of the "
+                        + "current list's own size shrinking or growing between calls");
+                everDiscovered.addAll(siblings.stream().map(n -> n.view().work()).toList());
+            }
+            require(everDiscovered.containsAll(Set.of("m0", "m1", "m2")),
+                    "every member present on every call is eventually discovered despite the list changing size");
+        }
+
+        // Priority for different depths, and within a swept window, is unaffected: a genuinely
+        // higher-coverage sibling among those actually pulled into a window still wins render-
+        // budget admission over its tied-or-lower neighbors, and a shallower, unrelated depth-1
+        // node is still admitted strictly before any depth-2 child regardless of window position.
+        {
+            Object identity = new Object();
+            var cursors = new java.util.HashMap<Object, Integer>();
+            java.util.function.ToIntFunction<Object> nextCursor = key -> cursors.merge(key, 1, Integer::sum) - 1;
+            var bigMask = mask(9, 9); // strictly more coverage than tiedMask (5x5)
+            PortalViewGraph.Children<String> mixed = parent -> "root".equals(parent.view().work())
+                    ? List.of(view("small-0", tiedMask), view("small-1", tiedMask),
+                            view("big", bigMask), view("small-2", tiedMask))
+                    : List.of();
+            boolean sawBigWithASibling = false;
+            for (int tick = 0; tick < 8 && !sawBigWithASibling; tick++) {
+                var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 3),
+                        List.of(view("root", rootMask)), mixed, null,
+                        occurrence -> occurrence.depth() == 1 ? identity : null, nextCursor);
+                require(plan.occurrences().get(0).depth() == 1 && plan.occurrences().get(0).view().work().equals("root"),
+                        "the literal root is still admitted before any of its children regardless of window position");
+                var siblings = plan.occurrences().stream().filter(n -> n.parent() == 0).toList();
+                require(siblings.size() == 2, "the cap still only enqueues two of the four this call");
+                if (siblings.stream().anyMatch(n -> n.view().work().equals("big"))) {
+                    sawBigWithASibling = true;
+                    require(siblings.get(0).view().work().equals("big"),
+                            "once pulled into a window, strictly higher coverage still wins the queue's own "
+                                    + "depth-then-coverage order over a tied/lower sibling -- windowing never "
+                                    + "overrides the comparator, it only changes who is even offered to it");
+                }
+            }
+            require(sawBigWithASibling, "the higher-coverage sibling is eventually swept into a window "
+                    + "within a bounded number of calls, so its priority could actually be exercised");
+        }
+
+        // Both guards together, with a list LONGER than the first guard's own per-call room: the
+        // second guard (fairAdmissionOrder) only ever sees whatever the first guard's window let
+        // through on a given call, and still fairly rotates admission among exactly that subset.
+        {
+            Object identity = new Object();
+            var discoveryCursors = new java.util.HashMap<Object, Integer>();
+            var admitCursors = new java.util.HashMap<Object, Integer>();
+            java.util.function.ToIntFunction<Object> nextDiscoveryCursor =
+                    key -> discoveryCursors.merge(key, 1, Integer::sum) - 1;
+            java.util.function.ToIntFunction<Object> nextAdmitCursor =
+                    key -> admitCursors.merge(key, 1, Integer::sum) - 1;
+            PortalViewGraph.Children<String> sixTied = parent -> "root".equals(parent.view().work())
+                    ? List.of(view("t0", tiedMask), view("t1", tiedMask), view("t2", tiedMask),
+                            view("t3", tiedMask), view("t4", tiedMask), view("t5", tiedMask))
+                    : List.of();
+            var discoveredEver = new java.util.HashSet<String>();
+            var admittedEver = new java.util.HashSet<String>();
+            for (int tick = 0; tick < 8; tick++) {
+                var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 3),
+                        List.of(view("root", rootMask)), sixTied, null,
+                        occurrence -> occurrence.depth() == 1 ? identity : null, nextDiscoveryCursor);
+                var discoveredThisTick = plan.occurrences().stream().filter(n -> n.parent() == 0).toList();
+                discoveredEver.addAll(discoveredThisTick.stream().map(n -> n.view().work()).toList());
+                var order = PortalViewGraph.fairAdmissionOrder(plan.occurrences(),
+                        parentId -> parentId == 0 ? identity : null, nextAdmitCursor);
+                var admittedThisTick = order.stream().filter(n -> n.parent() == 0).toList();
+                require(admittedThisTick.size() == discoveredThisTick.size(),
+                        "the second guard never sees more siblings than the first guard's window discovered");
+                admittedEver.addAll(admittedThisTick.stream().map(n -> n.view().work()).toList());
+            }
+            require(discoveredEver.size() == 6, "first guard's window reaches every sibling across ticks");
+            require(admittedEver.size() == 6, "second guard rotates fairly over whichever subset each "
+                    + "tick's window produced, and across ticks still reaches every sibling too");
+        }
     }
 
     private static void leases() {
