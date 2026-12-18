@@ -6,9 +6,9 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -101,7 +101,7 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
         int count = Integer.getInteger("clientSidePortals.testPipDiscoveryBudgetSiblings", 1);
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             context.runOnClient(client -> {
                 if (client.options.getSoundSourceVolume(SoundSource.MASTER) != 0f)
                     throw new AssertionError("Discovery-budget fixture audio must be muted");

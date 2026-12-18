@@ -17,7 +17,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
-import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3f;
 import org.slf4j.LoggerFactory;
@@ -57,8 +56,7 @@ public final class EndRouteTest implements FabricClientGameTest {
                     && client.gui.screen() == null && client.level.hasChunk(0, 0), 240);
             var server = game.getServer();
             context.runOnClient(client -> IrisRouteFixture.verify());
-            var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
-                    .resolve("client-side-portals").resolve("end-routes"));
+            var dir = PortalCacheTestSupport.endRoutesDirectory(context);
             server.runCommand("fill 2 79 2 8 79 8 minecraft:stone");
             server.runCommand("forceload add -80 -16 79 111");
             context.waitFor(client -> client.level != null && client.level.hasChunk(-4, 5)

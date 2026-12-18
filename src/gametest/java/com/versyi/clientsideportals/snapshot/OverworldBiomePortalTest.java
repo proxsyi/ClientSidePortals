@@ -15,7 +15,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.level.dimension.DimensionType.Skybox;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -96,8 +95,7 @@ public final class OverworldBiomePortalTest implements FabricClientGameTest {
 
             server.runCommand("gamemode survival @a");
             server.runCommand("tp @a " + (x + 1.0) + " 81 2.5 0 0");
-            Path folder = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
-                    .resolve("client-side-portals"));
+            Path folder = PortalCacheTestSupport.cacheDirectory(context);
             Path data = NetherSnapshots.fileFor(folder, nether);
             context.waitFor(client -> client.level.dimension().equals(Level.NETHER) && Files.isRegularFile(data), 360);
             verifyCapture(data, nether, overworld, leaves, biomeId);

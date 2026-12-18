@@ -5,7 +5,6 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.storage.LevelResource;
 
 import java.nio.file.Files;
 import org.slf4j.LoggerFactory;
@@ -28,8 +27,7 @@ public final class NativeVisibilityFallbackTest implements FabricClientGameTest 
             server.runCommand("tp @a 0.5 96 4.5 180 0");
             context.waitFor(client -> client.level != null && client.level.dimension().equals(Level.NETHER)
                     && client.player != null && client.gui.screen() == null, 240);
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
-                    .resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             if (Files.exists(cache))
                 throw new AssertionError("Unsupported platform unexpectedly produced a portal cache");
             context.runOnClient(client -> {

@@ -25,7 +25,6 @@ import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.WorldDimensions;
 import net.minecraft.world.level.levelgen.flat.FlatLayerInfo;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -69,8 +68,7 @@ public final class CustomDimensionRouteTest implements FabricClientGameTest {
             return new WorldDimensions(stems);
         })).create()) {
             var server = game.getServer();
-            var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
-                    .resolve("client-side-portals").resolve("end-routes"));
+            var dir = PortalCacheTestSupport.endRoutesDirectory(context);
             server.runCommand(CUSTOM + "forceload add 0 0 15 15");
             server.runOnServer(instance -> java.util.Objects.requireNonNull(instance.getLevel(DIMENSION)).getChunk(0, 0));
             server.runCommand(CUSTOM + "fill 2 79 2 11 79 13 minecraft:stone");

@@ -9,7 +9,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.portal.PortalShape;
-import net.minecraft.world.level.storage.LevelResource;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
@@ -111,8 +110,7 @@ public final class MaximumPortalTest implements FabricClientGameTest {
             server.runCommand(ROTATED
                     ? "execute in minecraft:the_nether run fill 20 67 0 21 67 1 minecraft:obsidian"
                     : "execute in minecraft:the_nether run fill 0 67 -13 1 67 -12 minecraft:obsidian");
-            var folder = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
-                    .resolve("client-side-portals"));
+            var folder = PortalCacheTestSupport.cacheDirectory(context);
             requireFullOpening(context, OVERWORLD);
             server.runCommand("gamemode survival @a");
             server.runCommand("tp @a 0.5 81 2.5 0 0");

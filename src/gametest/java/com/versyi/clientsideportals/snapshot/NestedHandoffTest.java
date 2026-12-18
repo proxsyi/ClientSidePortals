@@ -16,7 +16,6 @@ import net.minecraft.client.gui.screens.WinScreen;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -54,7 +53,7 @@ public final class NestedHandoffTest implements FabricClientGameTest {
     private static void runNetherOuter(ClientGameTestContext context) {
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
-            var directory = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var directory = PortalCacheTestSupport.cacheDirectory(context);
             if (context.computeOnClient(client -> client.options.getSoundSourceVolume(SoundSource.MASTER)) != 0f)
                 throw new AssertionError("Disposable graphics client must be muted");
             context.runOnClient(client -> {
@@ -176,7 +175,7 @@ public final class NestedHandoffTest implements FabricClientGameTest {
         var marker = SectionPos.of(landmark);
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             if (context.computeOnClient(client -> client.options.getSoundSourceVolume(SoundSource.MASTER)) != 0f)
                 throw new AssertionError("Disposable graphics client must be muted");
             context.runOnClient(client -> { AutomaticPreviews.enable(false); PreviewSession.stop(); });

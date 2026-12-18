@@ -10,7 +10,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
@@ -101,7 +100,7 @@ public final class SavedRejoinWarmTest implements FabricClientGameTest {
             context.runOnClient(client -> AutomaticPreviews.enable(true));
             clearCooldown(server);
             server.runCommand(OW + "tp @a 64.25 85 2.5 0 9");
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             var outerFile = NetherSnapshots.fileFor(cache, OUTER);
             context.waitFor(client -> client.level.dimension().equals(Level.NETHER)
                     && client.gui.screen() == null && Files.isRegularFile(outerFile), 300);

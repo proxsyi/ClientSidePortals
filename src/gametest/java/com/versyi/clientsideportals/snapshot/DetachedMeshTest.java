@@ -289,8 +289,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                     }
                 }));
         var portal = viewerOpening();
-        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                .resolve("client-side-portals"));
+        var cache = PortalCacheTestSupport.cacheDirectory(context);
         try {
             Files.createDirectories(cache);
             NbtIo.writeCompressed(fixture.tag(), NetherSnapshots.fileFor(cache, portal));
@@ -401,8 +400,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
                                            CompoundTag encoded, boolean rotated) {
         var portal = viewerOpening();
         try {
-            var dir = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                    .resolve("client-side-portals"));
+            var dir = PortalCacheTestSupport.cacheDirectory(context);
             Files.deleteIfExists(NetherSnapshots.fileFor(dir, portal));
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
@@ -426,8 +424,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         var shown = new CompletableFuture<int[]>();
         server.runCommand("fill -1 80 0 2 84 0 minecraft:stone");
         context.waitFor(client -> client.level.getBlockState(new BlockPos(1, 82, 0)).is(Blocks.STONE), 120);
-        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                .resolve("client-side-portals"));
+        var cache = PortalCacheTestSupport.cacheDirectory(context);
         try {
             Files.createDirectories(cache);
             NbtIo.writeCompressed(rotated ? encoded : withOppositeMarker(encoded), NetherSnapshots.fileFor(cache, portal));
@@ -661,8 +658,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             server.runCommand("fill " + x + " 81 2 " + (x + 1) + " 83 2 minecraft:air");
             server.runCommand("setblock " + x + " 81 2 minecraft:fire");
         }
-        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                .resolve("client-side-portals"));
+        var cache = PortalCacheTestSupport.cacheDirectory(context);
         try {
             for (var opening : List.of(left, right)) {
                 CompoundTag tag = encoded.copy();
@@ -738,8 +734,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         tag.putLongArray("loadedColumns", columns.stream().mapToLong(Long::longValue).toArray());
         var portal = viewerOpening();
         try {
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                    .resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             Files.createDirectories(cache);
             NbtIo.writeCompressed(tag, NetherSnapshots.fileFor(cache, portal));
         } catch (IOException ex) {
@@ -965,8 +960,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
             server.runCommand("setblock 3 80 0 minecraft:chest");
         }
         server.runCommand("tp @a 1.0 80 -3.5 0 -9");
-        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                .resolve("client-side-portals"));
+        var cache = PortalCacheTestSupport.cacheDirectory(context);
         try {
             Files.createDirectories(cache);
             NbtIo.writeCompressed(encoded, NetherSnapshots.fileFor(cache, portal));
@@ -1285,8 +1279,7 @@ public final class DetachedMeshTest implements FabricClientGameTest {
         server.runCommand(inNether + "tp @a 1.5 49 5 -90 -8");
         context.waitFor(client -> client.player != null && client.player.getX() < 2
                 && PreviewSession.isPreparedFor(client.level, portal), 240);
-        var cache = server.computeOnServer(instance -> instance.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
-                .resolve("client-side-portals"));
+        var cache = PortalCacheTestSupport.cacheDirectory(context);
         try {
             var codec = PalettedContainer.codecRW(BlockState.CODEC,
                     Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY), Blocks.AIR.defaultBlockState());
