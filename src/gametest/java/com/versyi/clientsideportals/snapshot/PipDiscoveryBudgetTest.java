@@ -34,10 +34,11 @@ import java.util.List;
  * siblings, each carrying its own depth-3/4/5 child (1 child per branch per level, exactly
  * like PipBranchTest's DEEP), placing 16 non-root portal targets in the intended topology.
  * Do not equate that placement count with actual graph candidates: the settled trace currently
- * reports 13 graph nodes, with deeper targets including zero-coverage and DEFERRED_LINK outcomes.
- * The fixture checks bounded discovery, fairness, and branch identity; it does not claim every
- * placed target is discovered or that every missing proof is caused by the pixel budget. Every
- * individual portal stays at the proven 4x14/5x14 scale, under vanilla's 21x21 cap.
+ * reports 13 graph nodes. Two intended depth-4 openings have zero ancestor coverage, while the
+ * two visible depth-five targets now have resident scene layers and can be evaluated separately
+ * against real-extent admission. The fixture checks bounded discovery, fairness, and branch identity;
+ * it does not claim every placed target is discovered or that every missing proof is caused by the
+ * pixel budget. Every individual portal stays at the proven 4x14/5x14 scale, under vanilla's 21x21 cap.
  */
 @SuppressWarnings("UnstableApiUsage")
 public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
@@ -186,6 +187,11 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 fillPortal(server, DEEPEST.get(i));
                 fillPortal(server, DEEPEST_LAND.get(i));
             }
+            // Match PipBranchTest's proven same-height marker four blocks ahead of the
+            // capture pose. Portal blocks and light blocks alone produce empty render layers,
+            // so they cannot establish whether a depth-five offer is deferred by a budget.
+            for (int dx : DEEP_X)
+                server.runCommand(N + "fill " + dx + " 145 98 " + (dx + 4) + " 158 98 minecraft:lime_concrete");
 
             capture(context, world.getConnection()::waitForChunksRender, server, cache, WIDE_ROOT, WIDE_LAND, 4);
             for (int i = 0; i < LANE_X.length; i++) {
@@ -330,8 +336,8 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
             // The fixed discovery-unit and 8x-screen limits remain unchanged. Acceptance here is
             // bounded discovery plus fair depth-four opportunities and correct branch identity—
             // not that every placed target becomes a graph candidate or render proof. The trace
-            // records zero-coverage and DEFERRED_LINK outcomes separately; do not attribute all
-            // missing proofs to the pixel budget.
+            // records zero-coverage and real-extent admission outcomes separately; do not attribute
+            // all missing proofs to the pixel budget.
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget: all four depth-3 branches present with correct, distinct markers "
                             + "({}) at a fixed pose and again after look-away/look-back invalidation; depth-4 "
@@ -463,6 +469,16 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 throw new AssertionError("Expected complete indexed aperture to project to zero coverage for branch x="
                         + x + ": completeIndex=" + completeIndex + ", zeroCoverage=" + zeroCoverage
                         + ", zeroCandidates=" + zeroCandidates + ", stageBreakdown=" + stageBreakdown + "; trace=" + trace);
+        }
+        if (label.equals("sample #2 (+400 ticks)")) for (int x : new int[] {DEEP_X[1], DEEP_X[2]}) {
+            String parent = "PortalOpening[dimension=minecraft:the_nether, corner=BlockPos{x=" + x + ", y=145, z=48}";
+            String leaf = "opening=PortalOpening[dimension=minecraft:overworld, corner=BlockPos{x="
+                    + x + ", y=145, z=68}";
+            boolean hasRenderableLeaf = trace.lines().anyMatch(line -> line.startsWith("materialize=scene:" + parent)
+                    && line.contains(leaf) && line.matches(".*;layers:[1-9][0-9]*;ready:true"));
+            if (!hasRenderableLeaf)
+                throw new AssertionError("Settled depth-five leaf lacks selected render layers at x=" + x
+                        + "; intended topology must contain visible leaf scene data before budget attribution: " + trace);
         }
         return trace;
     }
