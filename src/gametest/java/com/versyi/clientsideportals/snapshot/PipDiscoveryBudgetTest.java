@@ -242,6 +242,11 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 throw new AssertionError("Live depth-four real-extent cursor did not advance: "
                         + depthFourCursor1 + " -> " + depthFourCursor2 + "; traces="
                         + admissionTrace1 + "\n" + admissionTrace2);
+            // The initial sample can precede the tied contenders' materialization, so its winner
+            // is not a valid fairness baseline. Compare phase probes against the settled +400-tick
+            // sample, where both equal-demand contenders are in the live admission order.
+            depthFourCursor1 = depthFourCursor2;
+            depthFourWinner1 = depthFourWinner2;
             // A fixed GameTest-tick interval can alias to the same parity because the cursor
             // advances per render pass. Seek the opposite phase explicitly before judging rotation.
             for (int phaseProbe = 0; phaseProbe < 16
@@ -318,6 +323,11 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 throw new AssertionError("After look-away/look-back, depth-3 branch markers are not exactly the "
                         + "four expected, distinct branches (stale or cross-branch content, or a dropped branch "
                         + "that never recovered): expected=" + expectedX + " actual=" + afterLookAway);
+
+            // The fixed 16-unit and 8x-screen limits intentionally permit deeper offers to be
+            // omitted when a frame's pixel budget is exhausted. Acceptance here is bounded
+            // discovery plus fair depth-four opportunities and correct branch identity—not that
+            // every depth-5 occurrence renders simultaneously.
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget: all four depth-3 branches present with correct, distinct markers "
                             + "({}) at a fixed pose and again after look-away/look-back invalidation; depth-4 "
