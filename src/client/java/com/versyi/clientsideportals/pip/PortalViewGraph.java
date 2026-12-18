@@ -71,30 +71,61 @@ public final class PortalViewGraph {
                           long renderedPixels, int examined, boolean discoveryDeferred) {}
 
     /**
+     * Bounded refresh-turn fairness for a second admission guard whose budget is shared by all
+     * rendered occurrences at a depth, even when they have different parents. Rotation is limited
+     * to equal-demand groups so distinct real-extent priorities retain their original order. It
+     * reorders only already-RENDER slots; roots, non-render decisions, parent links, depth order, and
+     * masks are unchanged. Each contended depth has a caller-owned cursor.
+     */
+    public static <K> List<Occurrence<K>> fairDepthAdmissionOrder(List<Occurrence<K>> occurrences,
+            ToIntFunction<Integer> nextDepthCursor,
+            java.util.function.ToLongFunction<Occurrence<K>> stableOrder,
+            java.util.function.ToLongFunction<Occurrence<K>> admissionPixels) {
+        Objects.requireNonNull(occurrences);
+        Objects.requireNonNull(nextDepthCursor);
+        Objects.requireNonNull(stableOrder);
+        Objects.requireNonNull(admissionPixels);
+        var byDepth = new LinkedHashMap<Integer, List<Integer>>();
+        for (int i = 0; i < occurrences.size(); i++) {
+            var occurrence = occurrences.get(i);
+            if (occurrence.decision() == Decision.RENDER && occurrence.parent() >= 0)
+                byDepth.computeIfAbsent(occurrence.depth(), ignored -> new ArrayList<>()).add(i);
+        }
+        if (byDepth.isEmpty()) return occurrences;
+        var result = new ArrayList<>(occurrences);
+        for (var entry : byDepth.entrySet()) {
+            var slots = entry.getValue();
+            if (slots.size() < 2) continue;
+            var slotsByDemand = new LinkedHashMap<Long, List<Integer>>();
+            for (int slot : slots) {
+                long demand = admissionPixels.applyAsLong(occurrences.get(slot));
+                slotsByDemand.computeIfAbsent(demand, ignored -> new ArrayList<>()).add(slot);
+            }
+            if (slotsByDemand.values().stream().noneMatch(group -> group.size() > 1)) continue;
+            // Advance once per depth, not once per demand group: tied groups each rotate by one
+            // turn without coupling their phase to the number of other cost groups at this depth.
+            int cursor = nextDepthCursor.applyAsInt(entry.getKey());
+            for (var equalDemandSlots : slotsByDemand.values()) {
+                if (equalDemandSlots.size() < 2) continue;
+                int rotation = Math.floorMod(cursor, equalDemandSlots.size());
+                var candidates = new ArrayList<Occurrence<K>>(equalDemandSlots.size());
+                for (int slot : equalDemandSlots) candidates.add(occurrences.get(slot));
+                // Discovery order can drift between frames. Sort each equal-demand group by a
+                // persistent edge identity before applying the per-depth cursor; otherwise that
+                // drift can cancel the cursor and keep the same branch winning.
+                candidates.sort(Comparator.comparingLong(stableOrder::applyAsLong));
+                Collections.rotate(candidates, -rotation);
+                for (int i = 0; i < equalDemandSlots.size(); i++)
+                    result.set(equalDemandSlots.get(i), candidates.get(i));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /**
      * Bounded, deterministic refresh-turn fairness for a second admission guard that re-checks a
-     * budget this graph already approved (e.g. a caller re-measuring real/full extent against its
-     * own separate pixel budget). {@code occurrences} is this {@link Plan}'s own list, unmodified.
-     * {@code RENDER}-decision occurrences sharing the same {@code parent} are exactly "equal-depth
-     * siblings under the same node" -- they were enqueued together by one {@code children.of(...)}
-     * call and therefore share one depth and one competing budget. Everything else (non-RENDER
-     * decisions, roots) passes through at its original position, unordered and unaffected.
-     * <p>
-     * For each contended sibling group (size &gt;= 2), {@code parentIdentity} supplies a stable
-     * identity for the group's parent (frame-stable across rebuilt graphs -- e.g. a cached render
-     * target object reused by sighting/identity from frame to frame; returning {@code null} opts
-     * that group out of rotation and leaves it in the graph's own priority order, never crashes).
-     * {@code nextCursor} returns and advances a small persisted counter keyed by that identity (the
-     * caller owns the storage, mirroring how a stable per-branch cursor is already kept elsewhere in
-     * this codebase). The group is rotated by {@code cursor mod group size}, so a sibling that lost
-     * the admission race last call leads next call instead of losing identically forever -- every
-     * sibling gets a turn within {@code group size} calls, deterministically, with no new unbounded
-     * state and no change to this graph's own decisions, budgets, or any other ordering guarantee.
-     * <p>
-     * This method only reorders WHICH occurrence fills each already-decided slot inside a sibling
-     * group; it never moves a slot across depths or parents, so ancestor-before-child admission
-     * order (enforced by the caller checking its own parent-admitted set) is unaffected, and an
-     * occurrence this graph marked {@code NOT_VISIBLE}/deferred is never promoted into a group (it
-     * was never a {@code RENDER} decision to begin with).
+     * budget this graph already approved. Contended siblings under one parent rotate together using
+     * the caller's stable parent identity and cursor. Non-render nodes and roots are unchanged.
      */
     public static <K> List<Occurrence<K>> fairAdmissionOrder(List<Occurrence<K>> occurrences,
             IntFunction<Object> parentIdentity, ToIntFunction<Object> nextCursor) {

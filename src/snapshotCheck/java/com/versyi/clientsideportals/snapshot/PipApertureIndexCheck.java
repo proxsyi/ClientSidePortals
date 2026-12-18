@@ -27,6 +27,28 @@ final class PipApertureIndexCheck {
     private static final Vector4f OPEN = new Vector4f(0, 0, 0, 1);
 
     static void verify() throws Exception {
+        var probeQuad = List.of(new Vector3f(-.1f, -.1f, 0), new Vector3f(.1f, -.1f, 0),
+                new Vector3f(.1f, .1f, 0), new Vector3f(-.1f, .1f, 0));
+        var distantQuad = List.of(new Vector3f(.6f, -.1f, 0), new Vector3f(.8f, -.1f, 0),
+                new Vector3f(.8f, .1f, 0), new Vector3f(.6f, .1f, 0));
+        var distantMask = PipScreenMask.project(new Matrix4f(), distantQuad, FRAME, null);
+        var ancestorTrace = new StringBuilder();
+        PipScreenMask.projectTiles(new Matrix4f(), List.of(probeQuad), FRAME, distantMask,
+                PipProjectiveWindow.ROOT, null, line -> ancestorTrace.append(line));
+        require(ancestorTrace.toString().contains("ancestor-mask:1;")
+                        && ancestorTrace.toString().contains("visible:0"),
+                "projection diagnostics identify ancestor-mask rejection");
+        require(ancestorTrace.toString().contains("projected-shape=")
+                        && ancestorTrace.toString().contains("ancestor-shape="),
+                "projection diagnostics preserve exact root-space polygons before and after ancestor clipping: "
+                        + ancestorTrace);
+        var exitTrace = new StringBuilder();
+        PipScreenMask.projectTiles(new Matrix4f(), List.of(probeQuad), FRAME, null,
+                PipProjectiveWindow.ROOT, new Vector4f(1, 0, 0, -2), line -> exitTrace.append(line));
+        require(exitTrace.toString().contains("exit-plane:1;")
+                        && exitTrace.toString().contains("visible:0"),
+                "projection diagnostics identify exit-plane rejection");
+
         var frame = new PortalOpening(DIMENSION, new BlockPos(6, 1, 1), Direction.Axis.X, 2, 3);
         var snapshot = scene(frame, true);
         var scope = new PortalCacheScope(new Object(), Path.of("fixture"));
@@ -72,9 +94,14 @@ final class PipApertureIndexCheck {
                 "integer screenshot pixel center detects an End tile but not the center hole");
         var onlyHole = PipScreenMask.project(new Matrix4f(), List.of(new Vector3f(-.07f, -.07f, 0),
                 new Vector3f(.07f, -.07f, 0), new Vector3f(.07f, .07f, 0), new Vector3f(-.07f, .07f, 0)), FRAME, null);
-        require(index.visible(scope, snapshot, 10, "top", Vec3.ZERO, above, down, OPEN, FRAME, onlyHole,
-                PipProjectiveWindow.ROOT, skipped).candidates().stream()
-                .noneMatch(p -> p.sighting().opening() instanceof EndPortalPatch), "ancestor wholly inside a hole cannot project a child");
+        var holeTrace = new StringBuilder();
+        var holeQuery = index.visible(scope, snapshot, 10, "top", Vec3.ZERO, above, down, OPEN, FRAME, onlyHole,
+                PipProjectiveWindow.ROOT, skipped, line -> holeTrace.append(line).append('\n'));
+        require(holeQuery.candidates().stream().noneMatch(p -> p.sighting().opening() instanceof EndPortalPatch),
+                "ancestor wholly inside a hole cannot project a child");
+        require(holeTrace.toString().contains("index-query=apertures:4;complete:true")
+                        && holeTrace.toString().contains("outcome:zero-coverage"),
+                "empty projection diagnostics distinguish indexed apertures clipped by the ancestor mask: " + holeTrace);
         require(index == PipApertureIndex.forScene(index, scope, snapshot, 10), "looking away/back reuses the index");
         require(index != PipApertureIndex.forScene(index, scope, snapshot, 11)
                 && !index.visible(scope, snapshot, 11, "dirty", Vec3.ZERO, eye, front, OPEN, FRAME,

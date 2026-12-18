@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * Camera-independent inventory of exact apertures within one observed, scoped snapshot.
@@ -84,10 +85,31 @@ final class PipApertureIndex {
         return this.scope.equals(scope) && parent == snapshot && this.generation == generation;
     }
 
+    private static String diagnosticOpening(CachedPortalRoute.Sighting<?> sighting) {
+        var opening = sighting.opening();
+        if (opening instanceof PortalOpening portal)
+            return "nether:" + portal.dimension() + "@" + portal.corner() + ":" + portal.axis()
+                    + ":" + portal.width() + "x" + portal.height();
+        if (opening instanceof EndPortalPatch patch)
+            return "end:" + patch.dimension() + "@" + patch.tiles().getFirst() + ":tiles=" + patch.tiles().size();
+        return opening.getClass().getSimpleName();
+    }
+
     Query visible(PortalCacheScope scope, SnapshotRegion parent, long generation, Object parentView,
                   Vec3 origin, Vec3 eye, Matrix4fc clip, Vector4fc exit, PortalPixelPolicy.Framebuffer frame,
                   PipScreenMask ancestor, PipProjectiveWindow window, CachedPortalRoute.Sighting<?> skipped) {
-        if (!current(scope, parent, generation)) return new Query(List.of(), false);
+        return visible(scope, parent, generation, parentView, origin, eye, clip, exit, frame, ancestor, window, skipped, null);
+    }
+
+    Query visible(PortalCacheScope scope, SnapshotRegion parent, long generation, Object parentView,
+                  Vec3 origin, Vec3 eye, Matrix4fc clip, Vector4fc exit, PortalPixelPolicy.Framebuffer frame,
+                  PipScreenMask ancestor, PipProjectiveWindow window, CachedPortalRoute.Sighting<?> skipped,
+                  Consumer<String> diagnostic) {
+        if (!current(scope, parent, generation)) {
+            if (diagnostic != null) diagnostic.accept("index-query=stale;apertures:" + apertures.size() + ";complete:false");
+            return new Query(List.of(), false);
+        }
+        if (diagnostic != null) diagnostic.accept("index-query=apertures:" + apertures.size() + ";complete:" + complete);
         var source = new Matrix4f(clip).translate((float) eye.x, (float) eye.y, (float) eye.z);
         var worldEye = origin.add(eye);
         var translatedExit = new Vector4f(exit);
@@ -96,16 +118,31 @@ final class PipApertureIndex {
         boolean all = complete;
         var result = new ArrayList<Projected>();
         for (var opening : apertures) {
-            if (opening.sighting().equals(skipped)) continue;
-            var quads = opening.quads().apply(worldEye);
-            if (quads.isEmpty()) continue;
-            var mask = PipScreenMask.projectTiles(source, quads, frame, ancestor, window, translatedExit);
-            if (mask == null) {
-                all = false;
+            if (opening.sighting().equals(skipped)) {
+                if (diagnostic != null) diagnostic.accept("index-opening=" + diagnosticOpening(opening.sighting()) + ";outcome:skipped-route");
                 continue;
             }
-            if (mask.coverage().coveredPixels() > 0) result.add(new Projected(
-                    new ViewKey(parentView, new ScopedAperture(scope, opening.sighting())), opening.tiles(), mask));
+            var quads = opening.quads().apply(worldEye);
+            if (quads.isEmpty()) {
+                if (diagnostic != null) diagnostic.accept("index-opening=" + diagnosticOpening(opening.sighting()) + ";outcome:no-quads");
+                continue;
+            }
+            var diagnosticId = diagnostic == null ? null : diagnosticOpening(opening.sighting());
+            var mask = PipScreenMask.projectTiles(source, quads, frame, ancestor, window, translatedExit,
+                    diagnostic == null ? null : summary -> diagnostic.accept(
+                            "index-projection=" + diagnosticId + ";" + summary));
+            if (mask == null) {
+                all = false;
+                if (diagnostic != null) diagnostic.accept("index-opening=" + diagnosticOpening(opening.sighting()) + ";outcome:projection-null");
+                continue;
+            }
+            if (mask.coverage().coveredPixels() > 0) {
+                result.add(new Projected(new ViewKey(parentView, new ScopedAperture(scope, opening.sighting())), opening.tiles(), mask));
+                if (diagnostic != null) diagnostic.accept("index-opening=" + diagnosticOpening(opening.sighting()) + ";outcome:candidate;pixels:"
+                        + mask.coverage().coveredPixels());
+            } else if (diagnostic != null) {
+                diagnostic.accept("index-opening=" + diagnosticOpening(opening.sighting()) + ";outcome:zero-coverage");
+            }
         }
         return new Query(result, all);
     }

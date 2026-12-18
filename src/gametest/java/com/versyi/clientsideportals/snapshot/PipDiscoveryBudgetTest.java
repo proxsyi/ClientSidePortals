@@ -128,13 +128,27 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 }
             }
             context.waitTicks(42);
+            var clearSentinels = new ArrayList<FillSentinel>();
+            setFillSentinel(server, clearSentinels, Level.OVERWORLD, "minecraft:overworld", 0, 150, -16);
+            setFillSentinel(server, clearSentinels, Level.NETHER, "minecraft:the_nether", 0, 150, -16);
+            if (count > 1) for (int lane : LANE_X) {
+                setFillSentinel(server, clearSentinels, Level.OVERWORLD, "minecraft:overworld", lane + 24, 150, -16);
+                setFillSentinel(server, clearSentinels, Level.NETHER, "minecraft:the_nether", lane + 24, 150, -16);
+            }
             for (int y = 135; y <= 159; y += 6) {
-                server.runCommand(N + "fill -24 " + y + " -16 63 " + (y + 5) + " 100 minecraft:air");
-                server.runCommand(OW + "fill -24 " + y + " -16 63 " + (y + 5) + " 100 minecraft:air");
+                clearFixtureVolume(server, N, -24, y, -16, 63, y + 5, 100);
+                clearFixtureVolume(server, OW, -24, y, -16, 63, y + 5, 100);
                 if (count > 1) for (int lane : LANE_X) {
-                    server.runCommand(N + "fill " + (lane - 24) + " " + y + " -16 " + (lane + 24) + " " + (y + 5) + " 100 minecraft:air");
-                    server.runCommand(OW + "fill " + (lane - 24) + " " + y + " -16 " + (lane + 24) + " " + (y + 5) + " 100 minecraft:air");
+                    clearFixtureVolume(server, N, lane - 24, y, -16, lane + 24, y + 5, 100);
+                    clearFixtureVolume(server, OW, lane - 24, y, -16, lane + 24, y + 5, 100);
                 }
+            }
+            context.waitTicks(1);
+            for (var sentinel : clearSentinels) {
+                boolean cleared = server.computeOnServer(instance -> instance.getLevel(sentinel.dimension())
+                        .getBlockState(sentinel.position()).isAir());
+                if (!cleared)
+                    throw new AssertionError("PIP discovery fixture did not clear its sentinel block: " + sentinel);
             }
             for (int z : new int[] {0, 8, 40, 48, 90}) server.runCommand(N + "fill -24 150 " + z + " 63 150 " + z + " minecraft:light[level=15]");
             for (int z : new int[] {16, 20, 60, 68}) server.runCommand(OW + "fill -24 150 " + z + " 63 150 " + z + " minecraft:light[level=15]");
@@ -197,6 +211,8 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
             }
 
             context.waitTicks(60);
+            var admissionTrace1 = admissionTrace(context, "sample #1");
+            System.out.println("PIP admission trace sample #1: " + admissionTrace1);
             var sample1 = sample(context);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget sample #1: offered=16 non-root nodes across 4 branches x4 depths; "
@@ -208,6 +224,59 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                         + " > cap=16; " + PreviewSession.pipStageSummary());
 
             context.waitTicks(400);
+            String admissionTrace2 = admissionTrace(context, "sample #2 (+400 ticks)");
+            System.out.println("PIP admission trace sample #2: " + admissionTrace2);
+            int depthFourWinner1 = admittedDepthFourX(admissionTrace1);
+            int depthFourWinner2 = admittedDepthFourX(admissionTrace2);
+            var eligibleDepthFourX = java.util.Set.of(DEEP_X[1], DEEP_X[2]);
+            if (!eligibleDepthFourX.contains(depthFourWinner1) || !eligibleDepthFourX.contains(depthFourWinner2))
+                throw new AssertionError("Unexpected depth-four real-extent admission: "
+                        + depthFourWinner1 + " -> " + depthFourWinner2 + "; expected contenders "
+                        + eligibleDepthFourX + "; traces=" + admissionTrace1 + "\n" + admissionTrace2);
+            // The cursor advances per render pass, not per GameTest tick. A 400-tick interval can
+            // land on the same parity, so the bounded phase probes below seek the other phase and
+            // verify the live real-extent admission actually alternates equal-demand winners.
+            int depthFourCursor1 = depthFourAdmissionCursor(admissionTrace1);
+            int depthFourCursor2 = depthFourAdmissionCursor(admissionTrace2);
+            if (depthFourCursor2 <= depthFourCursor1)
+                throw new AssertionError("Live depth-four real-extent cursor did not advance: "
+                        + depthFourCursor1 + " -> " + depthFourCursor2 + "; traces="
+                        + admissionTrace1 + "\n" + admissionTrace2);
+            // A fixed GameTest-tick interval can alias to the same parity because the cursor
+            // advances per render pass. Seek the opposite phase explicitly before judging rotation.
+            for (int phaseProbe = 0; phaseProbe < 16
+                    && Math.floorMod(depthFourCursor2, 2) == Math.floorMod(depthFourCursor1, 2); phaseProbe++) {
+                context.waitTicks(1);
+                admissionTrace2 = admissionTrace(context, "sample #2 phase probe " + phaseProbe);
+                depthFourCursor2 = depthFourAdmissionCursor(admissionTrace2);
+                depthFourWinner2 = admittedDepthFourX(admissionTrace2);
+            }
+            if (Math.floorMod(depthFourCursor2, 2) == Math.floorMod(depthFourCursor1, 2))
+                throw new AssertionError("Live depth-four cursor did not reach the opposite fairness phase: "
+                        + depthFourCursor1 + " -> " + depthFourCursor2);
+            if (!eligibleDepthFourX.contains(depthFourWinner2))
+                throw new AssertionError("Unexpected depth-four real-extent admission at opposite phase: "
+                        + depthFourWinner2 + "; expected contenders " + eligibleDepthFourX);
+            if (depthFourWinner1 == depthFourWinner2)
+                throw new AssertionError("Opposite depth-four fairness phases kept the same winner: cursor "
+                        + depthFourCursor1 + " -> " + depthFourCursor2 + ", x=" + depthFourWinner1);
+            // Admission-trace rotation alone does not prove that each contender reaches a published
+            // render proof. Observe the live proofs over bounded ticks and require both real branches.
+            var renderedDepthFourX = new java.util.TreeSet<Integer>();
+            for (int tick = 0; tick < 160 && !renderedDepthFourX.containsAll(eligibleDepthFourX); tick++) {
+                context.waitTicks(1);
+                renderedDepthFourX.addAll(context.computeOnClient(client -> PreviewSession.pipBranchProofs().stream()
+                        .filter(proof -> proof.depth() == 4)
+                        .map(proof -> ((PortalOpening) proof.opening()).corner().getX())
+                        .collect(java.util.stream.Collectors.toSet())));
+            }
+            if (!renderedDepthFourX.containsAll(eligibleDepthFourX))
+                throw new AssertionError("Equal-demand depth-four contenders rotated in admission but did not both "
+                        + "reach published render proofs within 160 ticks: expected=" + eligibleDepthFourX
+                        + " observed=" + renderedDepthFourX);
+            LoggerFactory.getLogger("client_side_portals_test").info(
+                    "PIP equal-demand depth-four contenders reached published render proofs within 160 ticks: {}",
+                    renderedDepthFourX);
             var sample2 = sample(context);
             var rawProofs = context.computeOnClient(client -> PreviewSession.pipBranchProofs().stream()
                     .map(p -> "depth=" + p.depth() + " opening=" + p.opening() + " dest=" + p.destinationDimension())
@@ -215,7 +284,7 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
             System.out.println("DIAG raw proofs at sample #2: " + rawProofs);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget sample #2 (+400 ticks): examined={}, deferred={}, renderedByDepth={}, deferredBudgetCount={}, "
-                            + "rendered {} -> {} (eventual-traversal growth), offered-vs-rendered gap={}",
+                            + "rendered {} -> {}, offered-vs-rendered gap={}",
                     sample2.examined, sample2.deferred, sample2.byDepth, sample2.deferredBudgetCount, sample1.rendered, sample2.rendered, 16 - sample2.rendered);
             if (sample2.examined > 16)
                 throw new AssertionError("Discovery-unit budget exceeded on sample #2: examined=" + sample2.examined
@@ -225,9 +294,8 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                         + sample1.rendered + " -> " + sample2.rendered);
 
             // Hard proof: all four live branches show their own correct, distinct marker at this
-            // fixed pose -- not duplicated (same branch counted twice) and not missing (a branch
-            // excluded by static pixel admission, forced to a blank). Depth is identity here: each
-            // branch's own DEEP_X[i] is unique and known ahead of time from the fixture layout.
+            // fixed pose and after invalidation; this checks branch identity separately from the
+            // depth-four contenders below, which compete for the same remaining real-extent budget.
             var depth3X = context.computeOnClient(client -> PreviewSession.pipBranchProofs().stream()
                     .filter(p -> p.depth() == 3).map(p -> ((PortalOpening) p.opening()).corner().getX())
                     .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new)));
@@ -252,18 +320,18 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                         + "that never recovered): expected=" + expectedX + " actual=" + afterLookAway);
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget: all four depth-3 branches present with correct, distinct markers "
-                            + "({}) at a fixed pose and again after look-away/look-back invalidation -- the dense "
-                            + "gap (one branch permanently excluded by static pixel admission) is closed without "
-                            + "raising either the discovery-unit cap (16) or the render-pixel cap (8x screen).",
-                    expectedX);
+                            + "({}) at a fixed pose and again after look-away/look-back invalidation; depth-4 "
+                            + "real-extent cursor advanced {} -> {}; caps remain unchanged (discovery units 16; "
+                            + "render pixels 8x screen).",
+                    expectedX, depthFourCursor1, depthFourCursor2);
 
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget: 16 non-root nodes offered across 4 branches x 4 depths (17 total incl. root); "
-                            + "budget cap respected on every sample (examined<=16); rendered grew {} -> {} across +120 ticks; "
-                            + "deferred={} -> {}. This proves the hard invariant (never exceed the cap) and monotonic growth; "
-                            + "whether every offered node is EVENTUALLY rendered to completion was not reached within this "
-                            + "sampling window and is recorded as an explicit follow-up, not assumed.",
-                    sample1.rendered, sample2.rendered, sample1.deferred, sample2.deferred);
+                            + "examined<=16; depth-4 cursor {} -> {} (first admitted contender x={} -> {}); "
+                            + "rendered branch count {} -> {} across +400 ticks; deeper route completion remains "
+                            + "unverified, offered-vs-rendered gap={}; deferred={} -> {}.",
+                    depthFourCursor1, depthFourCursor2, depthFourWinner1, depthFourWinner2,
+                    sample1.rendered, sample2.rendered, 16 - sample2.rendered, sample1.deferred, sample2.deferred);
 
             // Iris/Sodium performance checkpoint: compare wall-clock frame
             // pacing on this same proven dense scene with previews on vs off,
@@ -314,6 +382,28 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
 
     private record Sample(int examined, boolean deferred, int rendered, String byDepth, long deferredBudgetCount) {}
 
+    private record FillSentinel(ResourceKey<Level> dimension, BlockPos position) {}
+
+    private static void clearFixtureVolume(TestServerContext server, String dimension,
+            int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        long blocksPerZ = (long) (maxX - minX + 1) * (maxY - minY + 1);
+        if (blocksPerZ > 32_768)
+            throw new IllegalArgumentException("Fixture fill layer exceeds vanilla command limit: " + blocksPerZ);
+        int zSpan = (int) (32_768 / blocksPerZ);
+        for (int z = minZ; z <= maxZ; z += zSpan) {
+            int endZ = Math.min(maxZ, z + zSpan - 1);
+            server.runCommand(dimension + "fill " + minX + " " + minY + " " + z + " "
+                    + maxX + " " + maxY + " " + endZ + " minecraft:air");
+        }
+    }
+
+    private static void setFillSentinel(TestServerContext server, List<FillSentinel> sentinels,
+            ResourceKey<Level> dimension, String commandDimension, int x, int y, int z) {
+        server.runCommand("execute in " + commandDimension + " run setblock " + x + " " + y + " " + z
+                + " minecraft:stone");
+        sentinels.add(new FillSentinel(dimension, new BlockPos(x, y, z)));
+    }
+
     private static Sample sample(ClientGameTestContext context) {
         return context.computeOnClient(client -> {
             var proofs = PreviewSession.pipBranchProofs();
@@ -323,6 +413,63 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
             return new Sample(PreviewSession.pipDiscoveryExamined(), PreviewSession.pipDiscoveryDeferred(), rendered,
                     byDepth.toString(), PreviewSession.pipDiscoveryDeferredBudgetCount());
         });
+    }
+
+    private static String admissionTrace(ClientGameTestContext context, String label) {
+        context.runOnClient(client -> PreviewSession.requestPipDiagnosticSnapshot(label));
+        try {
+            context.waitFor(client -> PreviewSession.pipDiagnosticSnapshot().startsWith("PIPTRACE " + label + "\n"), 40);
+        } catch (AssertionError timeout) {
+            throw new AssertionError("PIP diagnostic snapshot was not published: snapshot="
+                    + context.computeOnClient(client -> PreviewSession.pipDiagnosticSnapshot())
+                    + ", summary=" + context.computeOnClient(client -> PreviewSession.pipStageSummary()), timeout);
+        }
+        var trace = context.computeOnClient(client -> PreviewSession.pipDiagnosticSnapshot());
+        if (trace.length() > 32_768)
+            throw new AssertionError("PIP admission trace exceeded its 32 KiB bound: " + trace.length());
+        // The base +400-tick trace has a settled branch scene for these geometry assertions.
+        // One-tick fairness probes intentionally sample only admission/cursor state; a sibling
+        // materialization can be transiently unavailable in an individual probe frame.
+        if (label.equals("sample #2 (+400 ticks)")) for (String x : List.of("-194", "190")) {
+            String scene = "PortalOpening[dimension=minecraft:overworld, corner=BlockPos{x=" + x + ", y=145, z=20}";
+            var lines = trace.lines().toList();
+            boolean completeIndex = lines.stream().anyMatch(line -> line.startsWith("index-query=scene:" + scene)
+                    && line.endsWith("apertures:2;complete:true"));
+            boolean zeroCoverage = lines.stream().anyMatch(line -> line.startsWith("index-opening=scene:" + scene)
+                    && line.endsWith("outcome:zero-coverage"));
+            boolean zeroCandidates = lines.stream().anyMatch(line -> line.startsWith("candidates=scene:" + scene)
+                    && line.endsWith("complete:true;count:0"));
+            String expectedProjection = "projection=tiles:1;invalid-quad:0;exit-plane:0;non-finite:0;camera-near:0;"
+                    + "camera-left:0;camera-right:0;camera-bottom:0;camera-top:0;camera-far:0;root-near:0;"
+                    + "root-left:0;root-right:0;root-bottom:0;root-top:0;ancestor-mask:1;visible:0;fragment-budget:0";
+            boolean stageBreakdown = lines.stream().anyMatch(line -> line.startsWith("index-projection=scene:" + scene)
+                    && line.contains("nether:minecraft:the_nether@BlockPos{x=" + x + ", y=145, z=48}:x:5x14;"
+                    + expectedProjection));
+            if (!completeIndex || !zeroCoverage || !zeroCandidates || !stageBreakdown)
+                throw new AssertionError("Expected complete indexed aperture to project to zero coverage for branch x="
+                        + x + ": completeIndex=" + completeIndex + ", zeroCoverage=" + zeroCoverage
+                        + ", zeroCandidates=" + zeroCandidates + ", stageBreakdown=" + stageBreakdown + "; trace=" + trace);
+        }
+        return trace;
+    }
+
+    private static int admittedDepthFourX(String trace) {
+        var admission = trace.lines()
+                .filter(line -> line.startsWith("admission=") && line.contains("depth:4;decision:RENDER")
+                        && line.contains("outcome:real-extent-admit;child:"))
+                .findFirst().orElseThrow(() -> new AssertionError("No depth-four real-extent admission in trace: " + trace));
+        int marker = admission.indexOf("corner=BlockPos{x=");
+        if (marker < 0) throw new AssertionError("No opening identity in depth-four admission: " + admission);
+        int start = marker + "corner=BlockPos{x=".length();
+        int end = admission.indexOf(',', start);
+        return Integer.parseInt(admission.substring(start, end));
+    }
+
+    private static int depthFourAdmissionCursor(String trace) {
+        String prefix = "real-extent-cursor:depth:4;value:";
+        var line = trace.lines().filter(value -> value.startsWith(prefix)).findFirst()
+                .orElseThrow(() -> new AssertionError("No depth-four real-extent cursor in trace: " + trace));
+        return Integer.parseInt(line.substring(prefix.length()));
     }
 
     private static void runControlGate(ClientGameTestContext context, TestServerContext server) {

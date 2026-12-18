@@ -10,6 +10,7 @@ import org.joml.Vector4fc;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.ToDoubleFunction;
 
 /** Exact screen intersections of disjoint portal tiles; only the native renderer owns the final depth test. */
@@ -138,6 +139,116 @@ final class PipScreenMask {
             }
         }
         return new PipScreenMask(fragments, frame);
+    }
+
+    /** Fixture-requested projection funnel; ordinary rendering remains on the lean overload above. */
+    static PipScreenMask projectTiles(Matrix4fc clip, List<? extends List<? extends Vector3fc>> quads,
+                                      PortalPixelPolicy.Framebuffer frame, PipScreenMask previous,
+                                      PipProjectiveWindow window, Vector4fc exit, Consumer<String> diagnostic) {
+        if (diagnostic == null) return projectTiles(clip, quads, frame, previous, window, exit);
+        var counts = new int[17];
+        var fragments = new ArrayList<List<Point>>();
+        var projectedShapes = new ArrayList<List<Point>>();
+        int work = 0;
+        for (var quad : quads) {
+            var projected = projectTileDetailed(clip, quad, frame, window, exit, counts);
+            if (projected.size() < 3) continue;
+            projectedShapes.add(List.copyOf(projected));
+            if (previous == null) {
+                fragments.add(List.copyOf(projected));
+                counts[15]++;
+                continue;
+            }
+            boolean admitted = false;
+            for (var parent : previous.polygons) {
+                work += parent.size() * projected.size();
+                if (work > FIXTURE_FRAGMENT_WORK_BUDGET) {
+                    counts[16]++;
+                    diagnostic.accept(projectionSummary(quads.size(), counts) + ";projected-shape="
+                            + shapeSummary(projectedShapes) + ";ancestor-shape=" + shapeSummary(previous.polygons));
+                    return null;
+                }
+                var overlap = intersect(projected, parent);
+                if (overlap.size() >= 3 && Math.abs(signedArea(overlap)) > EPSILON) {
+                    fragments.add(List.copyOf(overlap));
+                    admitted = true;
+                }
+            }
+            if (admitted) counts[15]++;
+            else counts[14]++;
+        }
+        diagnostic.accept(projectionSummary(quads.size(), counts) + ";projected-shape="
+                + shapeSummary(projectedShapes) + ";ancestor-shape="
+                + (previous == null ? "none" : shapeSummary(previous.polygons)));
+        return new PipScreenMask(fragments, frame);
+    }
+
+    private static String shapeSummary(List<List<Point>> polygons) {
+        if (polygons.isEmpty()) return "none";
+        var result = new StringBuilder();
+        int polygonCount = Math.min(4, polygons.size());
+        for (int i = 0; i < polygonCount; i++) {
+            if (i > 0) result.append('|');
+            result.append('[');
+            var polygon = polygons.get(i);
+            int pointCount = Math.min(8, polygon.size());
+            for (int j = 0; j < pointCount; j++) {
+                if (j > 0) result.append(' ');
+                var point = polygon.get(j);
+                result.append(Math.round(point.x * 10) / 10d).append(',').append(Math.round(point.y * 10) / 10d);
+            }
+            if (polygon.size() > pointCount) result.append(" …");
+            result.append(']');
+        }
+        if (polygons.size() > polygonCount) result.append("+more");
+        return result.toString();
+    }
+
+    private static String projectionSummary(int tiles, int[] counts) {
+        String[] stages = {"invalid-quad", "exit-plane", "non-finite", "camera-near", "camera-left",
+                "camera-right", "camera-bottom", "camera-top", "camera-far", "root-near", "root-left",
+                "root-right", "root-bottom", "root-top", "ancestor-mask", "visible", "fragment-budget"};
+        var summary = new StringBuilder("projection=tiles:").append(tiles);
+        for (int i = 0; i < stages.length; i++) summary.append(';').append(stages[i]).append(':').append(counts[i]);
+        return summary.toString();
+    }
+
+    private static List<Point> projectTileDetailed(Matrix4fc clip, List<? extends Vector3fc> quad,
+            PortalPixelPolicy.Framebuffer frame, PipProjectiveWindow window, Vector4fc exit, int[] counts) {
+        if (quad.size() != 4) { counts[0]++; return List.of(); }
+        List<Vector4f> local = new ArrayList<>(4);
+        for (var vertex : quad) local.add(new Vector4f(vertex, 1));
+        if (exit != null) {
+            local = clipPolygon(local, v -> v.dot(exit), PipScreenMask::mixClip);
+            if (local.size() < 3) { counts[1]++; return List.of(); }
+        }
+        for (var projected : local) {
+            projected.mul(clip);
+            if (!projected.isFinite()) { counts[2]++; return List.of(); }
+        }
+        List<ToDoubleFunction<Vector4f>> cameraPlanes = List.of(
+                v -> v.w - EPSILON, v -> v.w + v.x, v -> v.w - v.x,
+                v -> v.w + v.y, v -> v.w - v.y, v -> v.w - v.z);
+        for (int i = 0; i < cameraPlanes.size(); i++) {
+            local = clipPolygon(local, cameraPlanes.get(i), PipScreenMask::mixClip);
+            if (local.size() < 3) { counts[3 + i]++; return List.of(); }
+        }
+        List<Vector3d> root = new ArrayList<>(local.size());
+        for (var vertex : local) root.add(window.project(vertex.x, vertex.y, vertex.w));
+        List<ToDoubleFunction<Vector3d>> rootPlanes = List.of(
+                v -> v.z - EPSILON, v -> v.z + v.x, v -> v.z - v.x,
+                v -> v.z + v.y, v -> v.z - v.y);
+        for (int i = 0; i < rootPlanes.size(); i++) {
+            root = clipPolygon(root, rootPlanes.get(i), PipScreenMask::mixRoot);
+            if (root.size() < 3) { counts[9 + i]++; return List.of(); }
+        }
+        var result = new ArrayList<Point>(root.size());
+        for (var vertex : root) {
+            double x = Math.clamp((vertex.x / vertex.z + 1) * .5 * frame.width(), 0, frame.width());
+            double y = Math.clamp((1 - vertex.y / vertex.z) * .5 * frame.height(), 0, frame.height());
+            result.add(new Point(x, y));
+        }
+        return result;
     }
 
     private static List<Point> projectTile(Matrix4fc clip, List<? extends Vector3fc> quad,
