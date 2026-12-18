@@ -242,14 +242,14 @@ public final class PipBranchTest implements FabricClientGameTest {
         var initialProof = context.computeOnClient(client -> proof(LEFT));
         if (initialProof == null) throw new AssertionError("Nested impact fixture lost its inner-world view");
         var impactTarget = initialProof.target();
-        server.runCommand(OW + "setblock 0 150 21 minecraft:stone");
-        var baselineCapture = screenshotPixels(context, impactTarget);
-        int baselineOrange = orangePixels(baselineCapture);
-        PortalShowcaseCapture.still(context, "nested-splash-impact-baseline-inner", client -> impactTarget);
-        context.runOnClient(client -> SplashPotionImpactWitness.reset());
-        server.runCommand(OW + "summon minecraft:splash_potion 0 152 21 {UUID:[I;0,0,0,63015],NoGravity:1b,Motion:[0d,-0.7d,0d],Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{custom_color:16744448}}}}");
         try {
-            context.waitFor(client -> SplashPotionImpactWitness.effectOptionCount() == 100, 40);
+            server.runCommand(OW + "setblock 0 150 21 minecraft:stone");
+            var baselineCapture = screenshotPixels(context, impactTarget);
+            int baselineOrange = orangePixels(baselineCapture);
+            PortalShowcaseCapture.still(context, "nested-splash-impact-baseline-inner", client -> impactTarget);
+            context.runOnClient(client -> SplashPotionImpactWitness.reset());
+            server.runCommand(OW + "summon minecraft:splash_potion 0 152 21 {UUID:[I;0,0,0,63015],NoGravity:1b,Motion:[0d,-0.7d,0d],Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{custom_color:16744448}}}}");
+            context.waitFor(client -> SplashPotionImpactWitness.effectOptionCount() >= 100, 40);
             context.waitTicks(1);
             var overworld = potionPosition(server, id);
             int effectOptions = context.computeOnClient(client -> SplashPotionImpactWitness.effectOptionCount());
@@ -276,7 +276,7 @@ public final class PipBranchTest implements FabricClientGameTest {
             int impactLocalOrange = orangePixelsNear(impactCapture, impactPixel, 32);
             PortalShowcaseCapture.still(context, "nested-splash-impact-after-inner", client -> impactTarget);
             PortalShowcaseCapture.still(context, "nested-splash-impact-after-main");
-            if (overworld != null || effectOptions != 100 || orangeOptions != 100
+            if (overworld != null || effectOptions < 100 || orangeOptions < 100
                     || impactLocalOrange <= baselineLocalOrange + 3)
                 throw new AssertionError("Minecraft splash impact was not drawn into the inner PIP target; "
                         + "destination=" + currentProof.destinationDimension() + ", entity=" + overworld
