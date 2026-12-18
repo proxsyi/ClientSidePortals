@@ -151,13 +151,26 @@ public final class PipMixedTest implements FabricClientGameTest {
                     (long) target.width() * target.height()).sum();
             boolean mixedDepths = sizes.size() == 3 && sizes.get(0).depth() == 1
                     && sizes.get(1).depth() == 2 && sizes.get(2).depth() == 3;
+            double endAspect = EndViewTransform.Aperture.of(entrance).columns()
+                    / (double) EndViewTransform.Aperture.of(entrance).rows();
+            int nativeDepth2Width = Math.max(1, Math.min(sample.framebufferWidth(),
+                    (int) Math.round(sample.framebufferHeight() * endAspect)));
+            int nativeDepth2Height = Math.max(1, Math.min(sample.framebufferHeight(),
+                    (int) Math.round(sample.framebufferWidth() / endAspect)));
+            boolean nativeFirstTwo = sizes.size() == 3
+                    && sizes.get(0).width() == sample.framebufferWidth()
+                    && sizes.get(0).height() == sample.framebufferHeight()
+                    && sizes.get(1).width() == nativeDepth2Width
+                    && sizes.get(1).height() == nativeDepth2Height;
             boolean squareTargets = sizes.size() == 3 && sizes.get(1).width() == sizes.get(1).height()
                     && sizes.get(2).width() == sizes.get(2).height()
                     && sizes.get(2).width() <= sizes.get(1).width();
-            if (!mixedDepths || !squareTargets || renderPixels > 8 * framebufferPixels
+            if (!mixedDepths || !nativeFirstTwo || !squareTargets || renderPixels > 8 * framebufferPixels
                     || Arrays.stream(sample.colors()).anyMatch(count -> count < 20)) {
-                throw new AssertionError("Mixed route must retain the three intended depths, stay within "
-                        + "the 8x render-pixel envelope, and retain red/cyan/green landmarks: targets=" + sizes
+                throw new AssertionError("Mixed route must retain three depths, native host/End density for "
+                        + "depths 1–2, stay within the 8x render-pixel envelope, and retain red/cyan/green landmarks: targets=" + sizes
+                        + ", expected depth 1=" + sample.framebufferWidth() + "x" + sample.framebufferHeight()
+                        + ", expected depth 2=" + nativeDepth2Width + "x" + nativeDepth2Height
                         + ", framebuffer=" + sample.framebufferWidth() + "x" + sample.framebufferHeight()
                         + ", renderPixels=" + renderPixels + "/" + (8 * framebufferPixels)
                         + ", pixels=" + Arrays.toString(sample.colors()));
