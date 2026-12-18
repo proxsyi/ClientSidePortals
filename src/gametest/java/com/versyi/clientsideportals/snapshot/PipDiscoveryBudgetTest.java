@@ -22,9 +22,9 @@ import java.util.List;
 /**
  * Discovery-budget proof, built from proven geometry only.
  *
- * <p>Step 1 (control): exactly ONE sibling at the same height-14 scale as every passing
- * PIP fixture, inside the same 16x14 ROOT/LAND frame PipBranchTest proves. Materializes
- * at depth 2 (BUILD SUCCESSFUL, verified).
+ * <p>Step 1 (control): one alternating Nether/Overworld chain using the exact branch-2
+ * geometry that produced a visible depth-five leaf in Step 2. With no sibling competition,
+ * prove that route publishes every level through depth 5 under the unchanged PIP caps.
  *
  * <p>Step 2 (scaled, gated by {@code clientSidePortals.testPipDiscoveryBudgetSiblings} > 1):
  * a vanilla-valid MULTI-DEPTH fixture (not a single wide row, which PipBranchTest-scale
@@ -47,9 +47,8 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
     private static final String OW = "execute in minecraft:overworld run ";
     private static final String N = "execute in minecraft:the_nether run ";
 
-    // Identical to PipBranchTest's proven ROOT/LAND pair and control sibling.
-    private static final PortalOpening ROOT = ow(-8, 0, 16), LAND = nether(-8, 0, 16);
-    private static final PortalOpening CONTROL_SIBLING = nether(-7, 8, 4), CONTROL_LAND = ow(-8, 16, 4);
+    // Lane 2 (x=64, deep x=62) is the branch whose depth-five leaf had visible coverage.
+    private static final int CONTROL_BRANCH_INDEX = 2;
 
     // Scaled chain: widened LAND/ROOT (20 wide, within vanilla's 21 cap) hosting 4 disjoint
     // same-scale (4x14) siblings with 1-block gaps, each carrying its own proven-pattern
@@ -132,6 +131,10 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                     server.runCommand(OW + "forceload add " + (lane - 24) + " -16 " + (lane + 24) + " 100");
                     server.runCommand(N + "forceload add " + (lane - 24) + " -16 " + (lane + 24) + " 100");
                 }
+            } else {
+                int lane = LANE_X[CONTROL_BRANCH_INDEX];
+                server.runCommand(OW + "forceload add " + (lane - 24) + " -16 " + (lane + 24) + " 100");
+                server.runCommand(N + "forceload add " + (lane - 24) + " -16 " + (lane + 24) + " 100");
             }
             context.waitTicks(42);
             var clearSentinels = new ArrayList<FillSentinel>();
@@ -140,11 +143,19 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
             if (count > 1) for (int lane : LANE_X) {
                 setFillSentinel(server, clearSentinels, Level.OVERWORLD, "minecraft:overworld", lane + 24, 150, -16);
                 setFillSentinel(server, clearSentinels, Level.NETHER, "minecraft:the_nether", lane + 24, 150, -16);
+            } else {
+                int lane = LANE_X[CONTROL_BRANCH_INDEX];
+                setFillSentinel(server, clearSentinels, Level.OVERWORLD, "minecraft:overworld", lane + 24, 150, -16);
+                setFillSentinel(server, clearSentinels, Level.NETHER, "minecraft:the_nether", lane + 24, 150, -16);
             }
             for (int y = 135; y <= 159; y += 6) {
                 clearFixtureVolume(server, N, -24, y, -16, 63, y + 5, 100);
                 clearFixtureVolume(server, OW, -24, y, -16, 63, y + 5, 100);
                 if (count > 1) for (int lane : LANE_X) {
+                    clearFixtureVolume(server, N, lane - 24, y, -16, lane + 24, y + 5, 100);
+                    clearFixtureVolume(server, OW, lane - 24, y, -16, lane + 24, y + 5, 100);
+                } else {
+                    int lane = LANE_X[CONTROL_BRANCH_INDEX];
                     clearFixtureVolume(server, N, lane - 24, y, -16, lane + 24, y + 5, 100);
                     clearFixtureVolume(server, OW, lane - 24, y, -16, lane + 24, y + 5, 100);
                 }
@@ -163,17 +174,32 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                     server.runCommand(N + "fill " + (lane - 24) + " 150 " + z + " " + (lane + 24) + " 150 " + z + " minecraft:light[level=15]");
                 for (int z : new int[] {16, 20, 60, 68})
                     server.runCommand(OW + "fill " + (lane - 24) + " 150 " + z + " " + (lane + 24) + " 150 " + z + " minecraft:light[level=15]");
+            } else {
+                int lane = LANE_X[CONTROL_BRANCH_INDEX];
+                for (int z : new int[] {0, 8, 40, 48, 90})
+                    server.runCommand(N + "fill " + (lane - 24) + " 150 " + z + " " + (lane + 24) + " 150 " + z + " minecraft:light[level=15]");
+                for (int z : new int[] {16, 20, 60, 68})
+                    server.runCommand(OW + "fill " + (lane - 24) + " 150 " + z + " " + (lane + 24) + " 150 " + z + " minecraft:light[level=15]");
             }
 
             if (count <= 1) {
-                fillPortal(server, ROOT);
-                fillPortal(server, LAND);
-                fillPortal(server, CONTROL_SIBLING);
-                fillPortal(server, CONTROL_LAND);
-                capture(context, world.getConnection()::waitForChunksRender, server, cache, ROOT, LAND, 4);
+                int i = CONTROL_BRANCH_INDEX, lane = LANE_X[i], dx = DEEP_X[i];
+                fillPortal(server, WIDE_ROOT);
+                fillPortal(server, WIDE_LAND);
+                for (var aperture : List.of(SIBLING.get(i), SIBLING_LAND.get(i), DEEP.get(i), DEEP_LAND.get(i),
+                        DEEPER.get(i), DEEPER_LAND.get(i), DEEPEST.get(i), DEEPEST_LAND.get(i)))
+                    fillPortal(server, aperture);
+                server.runCommand(N + "fill " + dx + " 145 98 " + (dx + 4) + " 158 98 minecraft:lime_concrete");
+                capture(context, world.getConnection()::waitForChunksRender, server, cache, WIDE_ROOT, WIDE_LAND, 4);
                 capture(context, world.getConnection()::waitForChunksRender, server, cache,
-                        CONTROL_SIBLING, CONTROL_LAND, CONTROL_LAND.corner().getZ() + 2);
-                runControlGate(context, server);
+                        SIBLING.get(i), SIBLING_LAND.get(i), lane, SIBLING_LAND.get(i).corner().getZ() + 2);
+                capture(context, world.getConnection()::waitForChunksRender, server, cache,
+                        DEEP.get(i), DEEP_LAND.get(i), dx, DEEP_LAND.get(i).corner().getZ() + 4);
+                capture(context, world.getConnection()::waitForChunksRender, server, cache,
+                        DEEPER.get(i), DEEPER_LAND.get(i), dx, DEEPER_LAND.get(i).corner().getZ() + 4);
+                capture(context, world.getConnection()::waitForChunksRender, server, cache,
+                        DEEPEST.get(i), DEEPEST_LAND.get(i), dx, DEEPEST_LAND.get(i).corner().getZ() + 4);
+                runControlGate(context, server, List.of(SIBLING.get(i), DEEP.get(i), DEEPER.get(i), DEEPEST.get(i)));
                 return;
             }
 
@@ -544,22 +570,44 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
         return Integer.parseInt(line.substring(prefix.length()));
     }
 
-    private static void runControlGate(ClientGameTestContext context, TestServerContext server) {
+    private static void runControlGate(ClientGameTestContext context, TestServerContext server,
+            List<PortalOpening> expected) {
         position(server, OW, -1.5, 0);
         context.waitFor(client -> client.level.dimension().equals(Level.OVERWORLD)
                 && client.gui.screen() == null && Math.abs(client.player.getZ() + 1.5) < .03, 240);
         context.runOnClient(client -> AutomaticPreviews.enable(true));
         try {
-            context.waitFor(client -> PreviewSession.pipBranchProofs().stream().anyMatch(p -> p.depth() == 2), 390);
+            context.waitFor(client -> PreviewSession.pipBranchProofs().stream()
+                    .anyMatch(p -> p.depth() == 5 && expected.get(3).equals(p.opening())), 420);
         } catch (AssertionError timeout) {
-            throw new AssertionError(context.computeOnClient(client -> "DIAG control proof missing: proofs="
-                    + PreviewSession.pipBranchProofs() + ", summary=" + PreviewSession.pipStageSummary()), timeout);
+            String trace;
+            try {
+                trace = admissionTrace(context, "single-chain depth-five timeout");
+            } catch (AssertionError diagnosticFailure) {
+                trace = "diagnostic unavailable: " + diagnosticFailure.getMessage();
+            }
+            throw new AssertionError(context.computeOnClient(client -> "DIAG depth-five control proof missing: proofs="
+                    + PreviewSession.pipBranchProofs() + ", summary=" + PreviewSession.pipStageSummary())
+                    + ", trace=" + trace, timeout);
         }
-        var control = context.computeOnClient(client -> PreviewSession.pipBranchProofs().stream()
-                .filter(p -> p.depth() == 2).findFirst().orElse(null));
+        var path = context.computeOnClient(client -> java.util.stream.IntStream.rangeClosed(2, 5)
+                .mapToObj(depth -> PreviewSession.pipBranchProofs().stream()
+                        .filter(p -> p.depth() == depth).findFirst().orElse(null)).toList());
+        var targets = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (int i = 0; i < path.size(); i++) {
+            var proof = path.get(i);
+            if (proof == null || !expected.get(i).equals(proof.opening()) || !targets.add(proof.target())
+                    || proof.mask().coverage().coveredPixels() < 1)
+                throw new AssertionError("Single branch did not publish the exact nonempty depth-2..5 route: "
+                        + "expected=" + expected + ", proofs=" + path);
+        }
         LoggerFactory.getLogger("client_side_portals_test").info(
-                "PIP discovery control: 1 sibling at height=14 materialized at depth {}, destination {}",
-                control.depth(), control.destinationDimension());
+                "PIP single-chain control reached depth 5 under unchanged caps: route={}, targets={}x{} -> {}x{} -> {}x{} -> {}x{}",
+                expected,
+                path.get(0).target().width, path.get(0).target().height,
+                path.get(1).target().width, path.get(1).target().height,
+                path.get(2).target().width, path.get(2).target().height,
+                path.get(3).target().width, path.get(3).target().height);
     }
 
     /** Overload for a capture whose viewer/destination moves per-branch (dx varies): the live
