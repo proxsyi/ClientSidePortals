@@ -1,5 +1,6 @@
 package com.versyi.clientsideportals.snapshot;
 
+import com.versyi.clientsideportals.pip.PortalPixelPolicy;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -34,11 +35,12 @@ import java.util.List;
  * siblings, each carrying its own depth-3/4/5 child (1 child per branch per level, exactly
  * like PipBranchTest's DEEP), placing 16 non-root portal targets in the intended topology.
  * Do not equate that placement count with actual graph candidates: the settled trace currently
- * reports 13 graph nodes. Two intended depth-4 openings have zero ancestor coverage, while the
- * two visible depth-five targets now have resident scene layers and can be evaluated separately
- * against real-extent admission. The fixture checks bounded discovery, fairness, and branch identity;
- * it does not claim every placed target is discovered or that every missing proof is caused by the
- * pixel budget. Every individual portal stays at the proven 4x14/5x14 scale, under vanilla's 21x21 cap.
+ * reports 13 graph nodes. Two intended depth-4 openings have zero ancestor coverage; the two visible
+ * depth-five targets have resident scene layers, and the settled admission trace distinguishes a
+ * real-extent pixel-budget rejection from a parent that was not admitted. The fixture checks bounded
+ * discovery, fairness, branch identity, and this explicit Option 1 omission; it does not claim every
+ * placed target is discovered or every missing proof is caused by the pixel budget. Every individual
+ * portal stays at the proven 4x14/5x14 scale, under vanilla's 21x21 cap.
  */
 @SuppressWarnings("UnstableApiUsage")
 public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
@@ -480,7 +482,47 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 throw new AssertionError("Settled depth-five leaf lacks selected render layers at x=" + x
                         + "; intended topology must contain visible leaf scene data before budget attribution: " + trace);
         }
+        if (label.equals("sample #2 (+400 ticks)")) {
+            String rejectedLeaf = trace.lines()
+                    .filter(line -> line.startsWith("admission=") && line.contains(";depth:5;decision:RENDER;")
+                            && line.contains(";outcome:real-extent-reject-no-retain"))
+                    .findFirst().orElseThrow(() -> new AssertionError(
+                            "No depth-five real-extent pixel-budget omission in settled trace: " + trace));
+            long requested = traceLongField(rejectedLeaf, "requested");
+            long remaining = traceLongField(rejectedLeaf, "remaining");
+            long degraded = traceLongField(rejectedLeaf, "degraded");
+            long minimum = PortalPixelPolicy.Target.MIN_USABLE_PIXELS;
+            if (requested <= remaining || remaining >= minimum || degraded >= minimum)
+                throw new AssertionError("Depth-five omission is not explained by the unchanged minimum-usable "
+                        + "real-extent pixel budget: requested=" + requested + ", remaining=" + remaining
+                        + ", degraded=" + degraded + ", minimum=" + minimum + "; admission=" + rejectedLeaf);
+            boolean depthFiveParentOmission = trace.lines()
+                    .filter(line -> line.startsWith("graph-node=") && line.contains(";depth:5;"))
+                    .anyMatch(node -> {
+                        String id = traceField(node, "id");
+                        String parent = traceField(node, "parent");
+                        return trace.lines().anyMatch(line -> line.startsWith(
+                                "admission=id:" + id + ";parent:" + parent + ";decision:RENDER;")
+                                && line.contains(";outcome:parent-not-admitted"));
+                    });
+            if (!depthFiveParentOmission)
+                throw new AssertionError("No depth-five candidate is explicitly gated by its unadmitted parent: " + trace);
+        }
         return trace;
+    }
+
+    private static long traceLongField(String line, String field) {
+        return Long.parseLong(traceField(line, field));
+    }
+
+    private static String traceField(String line, String field) {
+        String prefix = field + ":";
+        int start = line.indexOf(prefix);
+        if (start < 0) throw new AssertionError("Missing " + field + " in PIP admission: " + line);
+        start += prefix.length();
+        int end = line.indexOf(';', start);
+        if (end < 0) end = line.length();
+        return line.substring(start, end);
     }
 
     private static int admittedDepthFourX(String trace) {
