@@ -32,9 +32,12 @@ import java.util.List;
  * walks to depth 8 via a repeated aperture — depth itself is not the limiting factor. This
  * fixture reuses that proven single-child-per-branch chain across 4 disjoint depth-2
  * siblings, each carrying its own depth-3/4/5 child (1 child per branch per level, exactly
- * like PipBranchTest's DEEP), for 4+4+4+4 = 16 non-root nodes plus the root/LAND edge = 17
- * total discoverable nodes — one past the 16-node discovery-unit budget — while every
- * individual portal stays at the proven 4x14/5x14 scale, well under vanilla's 21x21 cap.
+ * like PipBranchTest's DEEP), placing 16 non-root portal targets in the intended topology.
+ * Do not equate that placement count with actual graph candidates: the settled trace currently
+ * reports 13 graph nodes, with deeper targets including zero-coverage and DEFERRED_LINK outcomes.
+ * The fixture checks bounded discovery, fairness, and branch identity; it does not claim every
+ * placed target is discovered or that every missing proof is caused by the pixel budget. Every
+ * individual portal stays at the proven 4x14/5x14 scale, under vanilla's 21x21 cap.
  */
 @SuppressWarnings("UnstableApiUsage")
 public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
@@ -215,9 +218,8 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
             System.out.println("PIP admission trace sample #1: " + admissionTrace1);
             var sample1 = sample(context);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "PIP discovery budget sample #1: offered=16 non-root nodes across 4 branches x4 depths; "
-                            + "examined={}, deferred={}, renderedByDepth={}, deferredBudgetCount={}, total offered-vs-rendered gap={}",
-                    sample1.examined, sample1.deferred, sample1.byDepth, sample1.deferredBudgetCount, 16 - sample1.rendered);
+                    "PIP discovery budget sample #1: examined={}, discoveryDeferred={}, renderedProofs={}, renderedByDepth={}, discoveryDeferredBudgetCount={}",
+                    sample1.examined, sample1.discoveryDeferred, sample1.rendered, sample1.byDepth, sample1.discoveryDeferredBudgetCount);
             // Hard invariant: the live budget must never examine more nodes than the configured cap.
             if (sample1.examined > 16)
                 throw new AssertionError("Discovery-unit budget exceeded: examined=" + sample1.examined
@@ -288,9 +290,10 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                     .toList());
             System.out.println("DIAG raw proofs at sample #2: " + rawProofs);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "PIP discovery budget sample #2 (+400 ticks): examined={}, deferred={}, renderedByDepth={}, deferredBudgetCount={}, "
-                            + "rendered {} -> {}, offered-vs-rendered gap={}",
-                    sample2.examined, sample2.deferred, sample2.byDepth, sample2.deferredBudgetCount, sample1.rendered, sample2.rendered, 16 - sample2.rendered);
+                    "PIP discovery budget sample #2 (+400 ticks): examined={}, discoveryDeferred={}, renderedProofs={}, renderedByDepth={}, discoveryDeferredBudgetCount={}, "
+                            + "proofs {} -> {}",
+                    sample2.examined, sample2.discoveryDeferred, sample2.rendered, sample2.byDepth,
+                    sample2.discoveryDeferredBudgetCount, sample1.rendered, sample2.rendered);
             if (sample2.examined > 16)
                 throw new AssertionError("Discovery-unit budget exceeded on sample #2: examined=" + sample2.examined
                         + " > cap=16; " + PreviewSession.pipStageSummary());
@@ -324,10 +327,11 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                         + "four expected, distinct branches (stale or cross-branch content, or a dropped branch "
                         + "that never recovered): expected=" + expectedX + " actual=" + afterLookAway);
 
-            // The fixed 16-unit and 8x-screen limits intentionally permit deeper offers to be
-            // omitted when a frame's pixel budget is exhausted. Acceptance here is bounded
-            // discovery plus fair depth-four opportunities and correct branch identity—not that
-            // every depth-5 occurrence renders simultaneously.
+            // The fixed discovery-unit and 8x-screen limits remain unchanged. Acceptance here is
+            // bounded discovery plus fair depth-four opportunities and correct branch identity—
+            // not that every placed target becomes a graph candidate or render proof. The trace
+            // records zero-coverage and DEFERRED_LINK outcomes separately; do not attribute all
+            // missing proofs to the pixel budget.
             LoggerFactory.getLogger("client_side_portals_test").info(
                     "PIP discovery budget: all four depth-3 branches present with correct, distinct markers "
                             + "({}) at a fixed pose and again after look-away/look-back invalidation; depth-4 "
@@ -336,12 +340,12 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                     expectedX, depthFourCursor1, depthFourCursor2);
 
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "PIP discovery budget: 16 non-root nodes offered across 4 branches x 4 depths (17 total incl. root); "
-                            + "examined<=16; depth-4 cursor {} -> {} (first admitted contender x={} -> {}); "
-                            + "rendered branch count {} -> {} across +400 ticks; deeper route completion remains "
-                            + "unverified, offered-vs-rendered gap={}; deferred={} -> {}.",
+                    "PIP discovery fixture: intended topology has 16 non-root portal positions across 4 branches x 4 depths; "
+                            + "this is not the observed candidate count. Examined<=16; depth-4 cursor {} -> {} "
+                            + "(first admitted contender x={} -> {}); rendered proofs {} -> {} across +400 ticks; "
+                            + "deeper route completion remains unverified; discoveryDeferred={} -> {}.",
                     depthFourCursor1, depthFourCursor2, depthFourWinner1, depthFourWinner2,
-                    sample1.rendered, sample2.rendered, 16 - sample2.rendered, sample1.deferred, sample2.deferred);
+                    sample1.rendered, sample2.rendered, sample1.discoveryDeferred, sample2.discoveryDeferred);
 
             // Iris/Sodium performance checkpoint: compare wall-clock frame
             // pacing on this same proven dense scene with previews on vs off,
@@ -380,7 +384,7 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 var pacingOffStill = FramePacing.measureSample(context);
                 var pacingOffMoving = FramePacing.measureSample(context, motion);
                 LoggerFactory.getLogger("client_side_portals_test").info(
-                        "PIP discovery-budget dense-scene frame pacing (16 non-root nodes, 4 branches x4 depths, renderDistance={}): "
+                        "PIP discovery-budget dense-scene frame pacing (intended 4 branches x4 depth positions, renderDistance={}): "
                                 + "stationary on/off: {} / {}; under camera motion on/off: {} / {}",
                         renderDistance > 0 ? renderDistance : "default",
                         pacingOnStill.report(), pacingOffStill.report(), pacingOnMoving.report(), pacingOffMoving.report());
@@ -390,7 +394,7 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
         }
     }
 
-    private record Sample(int examined, boolean deferred, int rendered, String byDepth, long deferredBudgetCount) {}
+    private record Sample(int examined, boolean discoveryDeferred, int rendered, String byDepth, long discoveryDeferredBudgetCount) {}
 
     private record FillSentinel(ResourceKey<Level> dimension, BlockPos position) {}
 
