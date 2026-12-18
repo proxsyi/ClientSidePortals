@@ -249,7 +249,8 @@ public final class PipBranchTest implements FabricClientGameTest {
         context.runOnClient(client -> SplashPotionImpactWitness.reset());
         server.runCommand(OW + "summon minecraft:splash_potion -8 152 21 {UUID:[I;0,0,0,63015],NoGravity:1b,Motion:[0d,-0.7d,0d],Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{custom_color:16711935}}}}");
         try {
-            context.waitTicks(11);
+            context.waitFor(client -> SplashPotionImpactWitness.magentaEffectOptionCount() == 100, 40);
+            context.waitTicks(1);
             var overworld = potionPosition(server, id);
             int effectOptions = context.computeOnClient(client -> SplashPotionImpactWitness.effectOptionCount());
             int magentaOptions = context.computeOnClient(client -> SplashPotionImpactWitness.magentaEffectOptionCount());
