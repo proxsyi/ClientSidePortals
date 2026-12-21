@@ -522,19 +522,68 @@ public final class PipDiscoveryBudgetTest implements FabricClientGameTest {
                 throw new AssertionError("Depth-five omission is not explained by the unchanged minimum-usable "
                         + "real-extent pixel budget: requested=" + requested + ", remaining=" + remaining
                         + ", degraded=" + degraded + ", minimum=" + minimum + "; admission=" + rejectedLeaf);
-            boolean depthFiveParentOmission = trace.lines()
-                    .filter(line -> line.startsWith("graph-node=") && line.contains(";depth:5;"))
-                    .anyMatch(node -> {
-                        String id = traceField(node, "id");
-                        String parent = traceField(node, "parent");
-                        return trace.lines().anyMatch(line -> line.startsWith(
-                                "admission=id:" + id + ";parent:" + parent + ";decision:RENDER;")
-                                && line.contains(";outcome:parent-not-admitted"));
-                    });
+            String rejectedLeafId = traceField(rejectedLeaf, "id");
+            String rejectedLeafNode = traceGraphNode(trace, rejectedLeafId);
+            if (!"5".equals(traceField(rejectedLeafNode, "depth")))
+                throw new AssertionError("Real-extent rejection does not map to a depth-five graph node: " + rejectedLeafNode);
+            String innerBranchMarker = "opening:PortalOpening[dimension=minecraft:overworld, corner=BlockPos{x=";
+            boolean rejectedLeafIsBranchOne = rejectedLeafNode.contains(innerBranchMarker + DEEP_X[1] + ",");
+            boolean rejectedLeafIsBranchTwo = rejectedLeafNode.contains(innerBranchMarker + DEEP_X[2] + ",");
+            if (rejectedLeafIsBranchOne == rejectedLeafIsBranchTwo)
+                throw new AssertionError("Depth-five real-extent rejection is not exactly one of the two visible inner branches: "
+                        + rejectedLeafNode + "; admission=" + rejectedLeaf);
+            int budgetRejectedLeafX = rejectedLeafIsBranchOne ? DEEP_X[1] : DEEP_X[2];
+            String rejectedLeafParent = traceField(rejectedLeafNode, "parent");
+            String rejectedLeafParentNode = traceGraphNode(trace, rejectedLeafParent);
+            if (!"4".equals(traceField(rejectedLeafParentNode, "depth"))
+                    || !rejectedLeafParentNode.contains(
+                            "opening:PortalOpening[dimension=minecraft:the_nether, corner=BlockPos{x="
+                                    + budgetRejectedLeafX + ","))
+                throw new AssertionError("Depth-five rejection's parent edge does not resolve to its matching depth-four branch x="
+                        + budgetRejectedLeafX + ": " + rejectedLeafNode + "; parent=" + rejectedLeafParentNode);
+            boolean rejectedLeafParentAdmitted = trace.lines().anyMatch(line -> line.startsWith(
+                    "admission=id:" + rejectedLeafParent + ";depth:4;decision:RENDER;")
+                    && line.contains(";outcome:real-extent-admit;"));
+            if (!rejectedLeafParentAdmitted)
+                throw new AssertionError("Depth-five real-extent rejection lacks its matching admitted depth-four parent at x="
+                        + budgetRejectedLeafX + ": " + trace);
+            int parentGatedLeafX = rejectedLeafIsBranchOne ? DEEP_X[2] : DEEP_X[1];
+            String parentGatedLeaf = trace.lines()
+                    .filter(line -> line.startsWith("graph-node=") && line.contains(";depth:5;")
+                            && line.contains(innerBranchMarker + parentGatedLeafX + ","))
+                    .findFirst().orElseThrow(() -> new AssertionError(
+                            "No depth-five graph candidate for the other visible inner branch x=" + parentGatedLeafX
+                                    + ": " + trace));
+            String parentGatedId = traceField(parentGatedLeaf, "id");
+            String parentGatedParent = traceField(parentGatedLeaf, "parent");
+            boolean depthFiveParentOmission = trace.lines().anyMatch(line -> line.startsWith(
+                    "admission=id:" + parentGatedId + ";parent:" + parentGatedParent + ";depth:5;decision:RENDER;")
+                    && line.contains(";outcome:parent-not-admitted"));
             if (!depthFiveParentOmission)
-                throw new AssertionError("No depth-five candidate is explicitly gated by its unadmitted parent: " + trace);
+                throw new AssertionError("Depth-five candidate x=" + parentGatedLeafX
+                        + " was not gated by its unadmitted depth-four parent: " + trace);
+            String parentGatedParentNode = traceGraphNode(trace, parentGatedParent);
+            boolean parentNodeIsExpectedBranch = "4".equals(traceField(parentGatedParentNode, "depth"))
+                    && parentGatedParentNode.contains(
+                            "opening:PortalOpening[dimension=minecraft:the_nether, corner=BlockPos{x="
+                                    + parentGatedLeafX + ",");
+            boolean parentRejectedByPixelBudget = parentNodeIsExpectedBranch && trace.lines().anyMatch(line -> line.startsWith(
+                    "admission=id:" + parentGatedParent + ";depth:4;decision:RENDER;")
+                    && line.contains(";outcome:real-extent-reject-no-retain"));
+            if (!parentRejectedByPixelBudget)
+                throw new AssertionError("Depth-five branch x=" + parentGatedLeafX
+                        + " was not blocked by its matching parent's depth-four real-extent budget rejection: " + trace);
         }
         return trace;
+    }
+
+    private static String traceGraphNode(String trace, String id) {
+        var matches = trace.lines()
+                .filter(line -> line.startsWith("graph-node=") && traceField(line, "id").equals(id))
+                .toList();
+        if (matches.size() != 1)
+            throw new AssertionError("Expected one graph node for id=" + id + ", found " + matches.size() + ": " + matches);
+        return matches.get(0);
     }
 
     private static long traceLongField(String line, String field) {

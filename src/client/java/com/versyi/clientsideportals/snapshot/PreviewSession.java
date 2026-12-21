@@ -2016,7 +2016,8 @@ final class PreviewSession {
             for (var occurrence : admissionOrder) {
                 if (occurrence.parent() < 0 || !admitted.contains(occurrence.parent())) {
                     if (trace != null) trace.add("admission=id:" + occurrence.id() + ";parent:" + occurrence.parent()
-                            + ";decision:" + occurrence.decision() + ";outcome:parent-not-admitted");
+                            + ";depth:" + occurrence.depth() + ";decision:" + occurrence.decision()
+                            + ";outcome:parent-not-admitted");
                     continue;
                 }
                 var view = views.get(occurrence.view());
