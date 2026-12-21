@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import queue
 import secrets
@@ -173,6 +174,14 @@ def main():
         parser.error("--one-way-delay-ms must be in 0–500.")
     if not args.server_jar.is_file():
         parser.error("Supply the unmodified 26.3 server JAR.")
+    server_jar = args.server_jar.resolve()
+    libraries_dir = server_jar.parents[2] / "libraries"
+    if not libraries_dir.is_dir():
+        parser.error("The 26.3 server JAR must have its sibling libraries/ directory.")
+    libraries = sorted(libraries_dir.rglob("*.jar"))
+    if not libraries:
+        parser.error("The sibling libraries/ directory contains no JARs.")
+    server_classpath = os.pathsep.join(str(path) for path in (server_jar, *libraries))
     if not args.eula.is_file() or not any(line.strip() == "eula=true"
                                          for line in args.eula.read_text(encoding="utf-8").splitlines()):
         parser.error("Use a vanilla EULA file that the operator has personally accepted; no acceptance is changed here.")
@@ -193,7 +202,7 @@ def main():
     test_player = {"uuid": str(uuid.UUID(bytes=digest, version=3)), "name": "Player0"}
     (log / "whitelist.json").write_text(json.dumps([test_player]), encoding="utf-8")
     output = queue.Queue()
-    server = start([args.java, "-Xmx1G", "-jar", str(args.server_jar.resolve()), "--nogui"],
+    server = start([args.java, "-Xmx1G", "-cp", server_classpath, "net.minecraft.server.Main", "--nogui"],
                    log, "server", output, log)
     client = None
     passed = False

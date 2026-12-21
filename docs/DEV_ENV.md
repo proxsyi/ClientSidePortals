@@ -70,10 +70,10 @@ Run `/cspmesh stats` once to start a bounded timing sample and again to stop and
 
 ### Vanilla loopback and gameplay capture
 
-The optional dedicated-server fixture runs an unmodified 26.3 server on `127.0.0.1` only. Supply the official server JAR and a vanilla `eula.txt` the operator has personally accepted:
+The optional dedicated-server fixture runs an unmodified 26.3 server on `127.0.0.1` only. Supply the official server JAR from a versioned Minecraft installation with its sibling `libraries/` directory, and a vanilla `eula.txt` the operator has personally accepted. The runner launches the server main class with that installation's dependency JARs on the classpath:
 
 ```sh
-python3 docs/scripts/vanilla_loopback.py --server-jar /path/to/minecraft-server.jar --eula /path/to/eula.txt --persistent-cache
+python3 docs/scripts/vanilla_loopback.py --server-jar /path/to/minecraft/versions/26.3/server-26.3.jar --eula /path/to/minecraft/eula.txt --persistent-cache
 ```
 
 It allows only the synthetic test player, uses a disposable world under `build/`, and stops both processes on exit. The client tests real Survival transfers, persists only locally observed snapshots, and checks a return preview. No server plugin, custom portal packets, or peer sharing is used. With `--persistent-cache`, the fixture asserts that the client selected the ordinary persistent server scope under `<game directory>/clientsideportals/servers/` and reopens the same snapshot files after reconnecting to the same endpoint and seed. The production key is derived from the normalized configured endpoint, port, and server-provided seed fingerprint. A replacement world with the same endpoint and seed is not distinguishable at lookup time and may reuse stale local snapshots until new captures replace them. No world identity or snapshot data is sent to the server or other clients. For a delayed run, add `--one-way-delay-ms 150 --offline` to the same command. This inserts roughly 300 ms round trip on a loopback-only TCP relay without changing bytes or server code. The pinned Sodium client and stock 26.3 server passed real Survival transfers and rendered both locally confirmed return views in this delayed case. It does not cover authentication, Internet jitter/loss, multiplayer proxies, or production online server cache support.
