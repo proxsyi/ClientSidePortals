@@ -217,10 +217,13 @@ tasks.register('runCandidatePlainClientSmoke', net.fabricmc.loom.task.prod.Clien
     if (sodiumJar.isFile()) mods.from(sodiumJar)
 }
 
+def snapshotCheckTempDir = layout.buildDirectory.dir('portal-snapshot-check-tmp').get().asFile
 def snapshotCheck = tasks.register('checkPortalSnapshots', JavaExec) {
     dependsOn tasks.named('snapshotCheckClasses')
     classpath = sourceSets.snapshotCheck.runtimeClasspath
     workingDir layout.buildDirectory
+    systemProperty 'java.io.tmpdir', snapshotCheckTempDir.absolutePath
+    doFirst { snapshotCheckTempDir.mkdirs() }
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(25)
     }
@@ -264,7 +267,10 @@ if (!['', 'end', 'shadow'].contains(irisDiagnostic)
 if (!['', 'end', 'arrival', 'nested'].contains(irisRoute)) throw new GradleException('Choose end, arrival or nested for portalIrisRoute')
 if (!['', 'shader-off', 'no-iris'].contains(irisControl) || irisControl && !irisRoute)
     throw new GradleException('Choose shader-off or no-iris with a portalIrisRoute.')
-def portalFixtureRunDir = irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test'
+def isolatedVanillaRunDir = providers.gradleProperty('portalClientGameTestRunDir').getOrElse('')
+if (isolatedVanillaRunDir && !(isolatedVanillaRunDir ==~ /build\/portal-vanilla-[A-Za-z0-9_-]+\/client-game/))
+    throw new GradleException('Use a disposable build/portal-vanilla-*/client-game run directory.')
+def portalFixtureRunDir = isolatedVanillaRunDir ?: (irisRoute ? 'build/portal-iris-test' : 'build/portal-client-test')
 loom.runs.named('clientGameTest') {
     runDir portalFixtureRunDir
 }
@@ -746,12 +752,21 @@ tasks.named('runClientGameTest', JavaExec) {
     if (providers.gradleProperty('portalTextFixture').isPresent())
         systemProperty 'clientSidePortals.portalTextFixture', 'true'
     def loopbackPort = providers.gradleProperty('portalVanillaPort')
+    def vanillaPersistenceFixture = providers.gradleProperty('portalVanillaPersistentFixture').isPresent()
+    inputs.property('portalClientGameTestRunDir', portalFixtureRunDir)
+    inputs.property('portalVanillaPort', loopbackPort.getOrElse(''))
+    inputs.property('portalVanillaPersistentFixture', vanillaPersistenceFixture)
+    if (vanillaPersistenceFixture && !loopbackPort.isPresent())
+        throw new GradleException('Choose portalVanillaPersistentFixture with a portalVanillaPort.')
     def mediaDir = providers.gradleProperty('portalMediaDir')
     if (mediaDir.isPresent()) {
         systemProperty 'clientSidePortals.mediaDir', file(mediaDir.get()).absolutePath
     }
     if (loopbackPort.isPresent()) {
-        systemProperty 'clientSidePortals.loopbackFixture', 'true'
+        if (vanillaPersistenceFixture)
+            systemProperty 'clientSidePortals.vanillaPersistenceFixture', 'true'
+        else
+            systemProperty 'clientSidePortals.loopbackFixture', 'true'
         systemProperty 'clientSidePortals.loopbackPort', loopbackPort.get()
     }
 }

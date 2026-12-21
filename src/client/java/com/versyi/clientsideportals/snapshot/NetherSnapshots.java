@@ -595,22 +595,24 @@ public final class NetherSnapshots {
 
     private static Path write(Path dir, PortalOpening source, PortalOpening viewer, Capture data) throws IOException {
         Files.createDirectories(dir);
-        CompoundTag root = encodeRegion(data);
-        root.put("destination", source.toTag());
-        root.put("viewer", viewer.toTag());
         Path file = fileFor(dir, viewer);
-        Path stage = Files.createTempFile(dir, "snapshot-", ".tmp");
-        try {
-            NbtIo.writeCompressed(root, stage);
-            // Read back with a byte budget before replacing the previous usable snapshot.
-            SnapshotRegion verified = SnapshotRegion.read(stage, viewer, data.codec);
-            if (!verified.destination().equals(source) || verified.sectionCount() != data.sections().size()) {
-                throw new IOException("Snapshot verification failed");
+        try (SnapshotFileLock ignored = SnapshotFileLock.acquire(file)) {
+            CompoundTag root = encodeRegion(data);
+            root.put("destination", source.toTag());
+            root.put("viewer", viewer.toTag());
+            Path stage = Files.createTempFile(dir, "snapshot-", ".tmp");
+            try {
+                NbtIo.writeCompressed(root, stage);
+                // Read back with a byte budget before replacing the previous usable snapshot.
+                SnapshotRegion verified = SnapshotRegion.read(stage, viewer, data.codec);
+                if (!verified.destination().equals(source) || verified.sectionCount() != data.sections().size()) {
+                    throw new IOException("Snapshot verification failed");
+                }
+                Files.move(stage, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                return file;
+            } finally {
+                Files.deleteIfExists(stage);
             }
-            Files.move(stage, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            return file;
-        } finally {
-            Files.deleteIfExists(stage);
         }
     }
 

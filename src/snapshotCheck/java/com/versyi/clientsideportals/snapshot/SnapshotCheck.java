@@ -34,21 +34,37 @@ public final class SnapshotCheck {
             PortalOpening viewer, PortalOpening destination, Codec<PalettedContainer<BlockState>> codec,
             Strategy<BlockState> strategy, PalettedContainer<BlockState> states) throws Exception {
         Path worldRoot = Files.createTempDirectory("portal-cache-replacement-check");
-        Path directory = PortalCacheScope.localWorldDirectory(worldRoot);
+        Path gameDirectory = worldRoot.resolve("game");
+        Path saveRoot = worldRoot.resolve("save");
+        Files.createDirectories(saveRoot);
+        Path directory = PortalCacheScope.localWorldDirectory(gameDirectory, saveRoot);
         var writer = NetherSnapshots.class.getDeclaredMethod(
                 "write", Path.class, PortalOpening.class, PortalOpening.class, NetherSnapshots.Capture.class);
         writer.setAccessible(true);
         try {
             var valid = cacheCapture(destination, codec, states);
             Path file = (Path) writer.invoke(null, directory, destination, viewer, valid);
-            var reopened = new PortalCacheScope(new Object(), PortalCacheScope.localWorldDirectory(worldRoot));
+            var reopened = new PortalCacheScope(new Object(),
+                    PortalCacheScope.localWorldDirectory(gameDirectory, saveRoot));
             require(CachedPortalRoute.NETHER.prepare(reopened.directory(), viewer, codec) != null,
                     "a valid same-save cached view warms after a new local session");
             var otherWorld = new PortalCacheScope(new Object(),
-                    PortalCacheScope.localWorldDirectory(worldRoot.resolve("different-world")));
+                    PortalCacheScope.localWorldDirectory(gameDirectory, worldRoot.resolve("different-world")));
             require(CachedPortalRoute.NETHER.prepare(otherWorld.directory(), viewer, codec) == null,
                     "a different world with no verifiable cache stays on vanilla");
+            require(directory.startsWith(gameDirectory.resolve("clientsideportals")),
+                    "local snapshot data lives under the shared game-directory cache root");
             byte[] previous = Files.readAllBytes(file);
+            var changedViewer = new PortalOpening(viewer.dimension(), viewer.corner().above(),
+                    viewer.axis(), viewer.width(), viewer.height());
+            boolean wrongOpeningRejected = false;
+            try {
+                SnapshotRegion.read(file, changedViewer, codec);
+            } catch (IOException expected) {
+                wrongOpeningRejected = true;
+            }
+            require(wrongOpeningRejected && java.util.Arrays.equals(previous, Files.readAllBytes(file)),
+                    "a changed portal opening cannot adopt or overwrite the prior cached route");
             var missingPortal = cacheCapture(destination, codec,
                     new PalettedContainer<>(Blocks.AIR.defaultBlockState(), strategy));
             try {
@@ -59,8 +75,11 @@ public final class SnapshotCheck {
             }
             require(java.util.Arrays.equals(previous, Files.readAllBytes(file)),
                     "rejected replacement leaves verified cache intact");
+            Path lockFile = file.resolveSibling(file.getFileName().toString() + ".lock");
             try (var entries = Files.list(directory)) {
-                require(entries.toList().equals(java.util.List.of(file)), "rejected replacement cleans staged file");
+                var actual = entries.toList();
+                require(actual.size() == 2 && actual.contains(file) && actual.contains(lockFile),
+                        "rejected replacement cleans staged file and keeps only its snapshot lock");
             }
         } finally {
             try (var entries = Files.walk(worldRoot)) {
@@ -77,6 +96,60 @@ public final class SnapshotCheck {
                 SnapshotAtmosphere.read(new CompoundTag(), destination.dimension()),
                 SnapshotLighting.read(new CompoundTag(), destination.dimension(), false), false,
                 net.minecraft.world.level.CardinalLighting.Type.NETHER, SnapshotWeather.DRY);
+    }
+
+    private static void verifyEndRouteReplacementDuringRead(
+            EndPortalPatch viewer, CompoundTag root, Codec<PalettedContainer<BlockState>> codec) throws Exception {
+        Path directory = Files.createTempDirectory("portal-end-route-replacement-check");
+        Path file = NetherSnapshots.fileFor(directory.resolve("end-routes"), viewer.key());
+        Files.createDirectories(file.getParent());
+        Path replacement = Files.createTempFile(file.getParent(), "end-replacement-", ".tmp");
+        try {
+            NbtIo.writeCompressed(root, file);
+            var replacementRoot = root.copy();
+            replacementRoot.putString("replacement-marker", "replacement-" + "x".repeat(256));
+            NbtIo.writeCompressed(replacementRoot, replacement);
+            CachedPortalRoute.EndSnapshotReader reader = (readingFile, expectedViewer, selectedCodec) -> {
+                var arrival = SnapshotRegion.readEnd(readingFile, expectedViewer, selectedCodec);
+                Files.move(replacement, readingFile, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return arrival;
+            };
+            var prepared = new CachedPortalRoute.End().prepareNested(directory, viewer, codec, reader);
+            require(prepared == null, "End nested route rejects a cache file replaced during its read");
+            System.out.println("End nested cache replacement during read rejected");
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void verifyNetherRouteReplacementDuringRead(
+            PortalOpening viewer, CompoundTag root, Codec<PalettedContainer<BlockState>> codec) throws Exception {
+        Path directory = Files.createTempDirectory("portal-nether-route-replacement-check");
+        Path file = NetherSnapshots.fileFor(directory, viewer);
+        Files.createDirectories(file.getParent());
+        Path replacement = Files.createTempFile(file.getParent(), "nether-replacement-", ".tmp");
+        try {
+            NbtIo.writeCompressed(root, file);
+            var replacementRoot = root.copy();
+            replacementRoot.putString("replacement-marker", "replacement-" + "x".repeat(256));
+            NbtIo.writeCompressed(replacementRoot, replacement);
+            CachedPortalRoute.NetherSnapshotReader reader = (readingFile, expectedViewer, selectedCodec) -> {
+                var region = SnapshotRegion.read(readingFile, expectedViewer, selectedCodec);
+                Files.move(replacement, readingFile, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return region;
+            };
+            var prepared = new CachedPortalRoute.Nether().prepareNested(directory, viewer, codec, reader);
+            require(prepared == null, "Nether nested route rejects a cache file replaced during its read");
+            System.out.println("Nether nested cache replacement during read rejected");
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
     }
 
     private static void checkVisualText() {
@@ -472,6 +545,7 @@ public final class SnapshotCheck {
 
         data.set(15, 4, 12, Blocks.GLOWSTONE.defaultBlockState());
         checkVerifiedCacheSurvivesRejectedReplacement(viewer, dest, codec, strategy, data);
+        SnapshotFileLockCheck.verify();
         CompoundTag section = new CompoundTag();
         section.putInt("x", -1);
         section.putInt("y", 3);
@@ -488,6 +562,7 @@ public final class SnapshotCheck {
         root.putInt("maxSectionY", 16);
         root.putLongArray("loadedColumns", new long[]{ChunkPos.pack(-1, -1), ChunkPos.pack(0, -1)});
         root.put("sections", sections);
+        verifyNetherRouteReplacementDuringRead(viewer, root, codec);
 
         Path file = Files.createTempFile("client-side-portals-test-", ".nbt");
         try {
@@ -535,6 +610,7 @@ public final class SnapshotCheck {
             var white = new org.joml.Vector3f(1, 1, 1);
             skyRoot.put("lighting", new SnapshotLighting(1, white, white, new org.joml.Vector3f()).toTag());
             NbtIo.writeCompressed(skyRoot, file);
+            verifyEndRouteReplacementDuringRead(endViewer, skyRoot, codec);
             PortalCacheScopeCheck.verifyEndRoute(endViewer, skyRoot, codec);
             var custom = SnapshotRegion.readEnd(file, endViewer, codec).region();
             require(custom.hasSkyLight() && custom.lighting().skyFactor() == 1.0f,
