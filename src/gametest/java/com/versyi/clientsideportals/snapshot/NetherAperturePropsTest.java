@@ -15,7 +15,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
-import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.client.renderer.blockentity.state.ChestRenderState.ChestMaterialType;
 import net.minecraft.world.level.block.entity.LidBlockEntity;
 import org.joml.Matrix4f;
@@ -71,7 +70,11 @@ public final class NetherAperturePropsTest implements FabricClientGameTest {
             if (context.computeOnClient(client -> client.options.getSoundSourceVolume(net.minecraft.sounds.SoundSource.MASTER)) != 0f)
                 throw new AssertionError("Fixture must launch muted");
             var server = world.getServer();
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var cache = context.computeOnClient(client -> {
+                var scope = PortalCacheScope.current(client);
+                if (scope == null) throw new AssertionError("Test world has no portal cache scope");
+                return scope.directory();
+            });
             var nether = execute(NETHER);
             var overworld = execute(OVERWORLD);
             server.runCommand(overworld + "forceload add 48 -16 80 31");

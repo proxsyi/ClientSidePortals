@@ -23,7 +23,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
-import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -72,8 +71,7 @@ public final class UnequalFrameTest implements FabricClientGameTest {
             server.runCommand("gamemode survival @a");
             server.runCommand("tp @a 4.0 81 2.5 0 0");
             context.waitFor(client -> PortalOpening.at(client.level, LARGE.corner()).filter(LARGE::equals).isPresent(), 75);
-            var folder = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT)
-                    .resolve("client-side-portals"));
+            var folder = PortalCacheTestSupport.cacheDirectory(context);
             context.waitFor(client -> client.level != null && client.level.dimension() == Level.NETHER
                     && Files.isRegularFile(NetherSnapshots.fileFor(folder, SMALL)), 360);
             assertLink(folder, SMALL, LARGE);

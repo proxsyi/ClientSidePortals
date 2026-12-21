@@ -14,7 +14,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -41,7 +40,7 @@ public final class PipMixedTest implements FabricClientGameTest {
         if (!Boolean.getBoolean("clientSidePortals.testPipMixed")) return;
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             context.runOnClient(client -> {
                 if (client.options.getSoundSourceVolume(SoundSource.MASTER) != 0f)
                     throw new AssertionError("The disposable graphics client is not muted");

@@ -21,6 +21,18 @@ interface CachedPortalRoute<P> {
     CachedPortalRoute<EndPortalPatch> END = new End();
     List<CachedPortalRoute<?>> VANILLA = List.of(NETHER, END);
 
+    @FunctionalInterface
+    interface EndSnapshotReader {
+        SnapshotRegion.EndArrival read(Path file, EndPortalPatch viewer,
+                                       Codec<PalettedContainer<BlockState>> codec) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface NetherSnapshotReader {
+        SnapshotRegion read(Path file, PortalOpening viewer,
+                            Codec<PalettedContainer<BlockState>> codec) throws IOException;
+    }
+
     boolean matches(BlockState block);
     Optional<P> opening(ClientLevel level, BlockPos pos, Vec3 eye);
     boolean active(ClientLevel level, P opening);
@@ -148,10 +160,16 @@ interface CachedPortalRoute<P> {
 
         @Override public PreparedNested prepareNested(Path directory, PortalOpening opening,
                 Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            return prepareNested(directory, opening, codec, SnapshotRegion::read);
+        }
+
+        PreparedNested prepareNested(Path directory, PortalOpening opening,
+                Codec<PalettedContainer<BlockState>> codec, NetherSnapshotReader reader) throws IOException {
             Path file = NetherSnapshots.fileFor(directory, opening);
             if (!Files.isRegularFile(file)) return null;
             var stamp = CacheStamp.read(file);
-            var region = SnapshotRegion.read(file, opening, codec);
+            var region = reader.read(file, opening, codec);
+            if (!stamp.equals(CacheStamp.read(file))) return null;
             return new PreparedNested(opening, null, null, region, SnapshotBlockLight.rebuild(region), stamp);
         }
 
@@ -215,10 +233,16 @@ interface CachedPortalRoute<P> {
 
         @Override public PreparedNested prepareNested(Path directory, EndPortalPatch opening,
                 Codec<PalettedContainer<BlockState>> codec) throws IOException {
+            return prepareNested(directory, opening, codec, SnapshotRegion::readEnd);
+        }
+
+        PreparedNested prepareNested(Path directory, EndPortalPatch opening,
+                Codec<PalettedContainer<BlockState>> codec, EndSnapshotReader reader) throws IOException {
             Path file = NetherSnapshots.fileFor(directory.resolve("end-routes"), opening.key());
             if (!Files.isRegularFile(file)) return null;
             var stamp = CacheStamp.read(file);
-            var arrival = SnapshotRegion.readEnd(file, opening, codec);
+            var arrival = reader.read(file, opening, codec);
+            if (!stamp.equals(CacheStamp.read(file))) return null;
             return new PreparedNested(null, opening, arrival, arrival.region(), SnapshotBlockLight.rebuild(arrival.region()), stamp);
         }
 

@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 
 @SuppressWarnings("UnstableApiUsage")
 public final class LoopbackServerTest implements FabricClientGameTest {
@@ -37,6 +38,13 @@ public final class LoopbackServerTest implements FabricClientGameTest {
                     && PortalCacheScope.current(client) != null
                     && !(client.gui.screen() instanceof LevelLoadingScreen), 600);
             var scope = context.computeOnClient(PortalCacheScope::current);
+            if (Boolean.getBoolean("clientSidePortals.vanillaPersistenceFixture")) {
+                Path sharedServerRoot = context.computeOnClient(client -> client.gameDirectory.toPath()
+                        .resolve("clientsideportals").resolve("servers").toAbsolutePath().normalize());
+                if (!scope.directory().startsWith(sharedServerRoot))
+                    throw new AssertionError("Vanilla persistence fixture used a nonpersistent cache scope: "
+                            + scope.directory());
+            }
             if (Files.exists(NetherSnapshots.fileFor(scope.directory(), overworld))
                     || Files.exists(NetherSnapshots.fileFor(scope.directory(), nether)))
                 throw new AssertionError("Dedicated fixture already has portal snapshots");
@@ -65,7 +73,31 @@ public final class LoopbackServerTest implements FabricClientGameTest {
                     && PreviewSession.isPreparedFor(client.level, overworld), 450);
             long returnFrames = context.computeOnClient(client -> PreviewSession.frameCount());
             context.waitFor(client -> PreviewSession.frameCount() > returnFrames + 2, 150);
+            if (Boolean.getBoolean("clientSidePortals.vanillaPersistenceFixture")) {
+                Path savedNether = NetherSnapshots.fileFor(scope.directory(), nether);
+                Path savedOverworld = NetherSnapshots.fileFor(scope.directory(), overworld);
+                context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
+                context.waitFor(client -> client.getConnection() == null
+                        && PortalCacheScope.current(client) == null, 200);
+                context.runOnClient(client -> ConnectScreen.startConnecting(new TitleScreen(), client,
+                        ServerAddress.parseString(endpoint),
+                        new ServerData("Portal fixture reconnect", endpoint, ServerData.Type.OTHER), false, null));
+                context.waitFor(client -> client.player != null && client.getConnection() != null
+                        && "vanilla".equals(client.getConnection().serverBrand())
+                        && client.getSingleplayerServer() == null && PortalCacheScope.current(client) != null
+                        && !(client.gui.screen() instanceof LevelLoadingScreen), 600);
+                PortalCacheScope reopened = context.computeOnClient(PortalCacheScope::current);
+                if (reopened == null || scope.session() == reopened.session()
+                        || !scope.directory().equals(reopened.directory())
+                        || !Files.isRegularFile(savedNether) || !Files.isRegularFile(savedOverworld))
+                    throw new AssertionError("Reconnecting to the same vanilla endpoint and seed must reopen "
+                            + "the persistent cache in a new session");
+                LOG.info("CSP_VANILLA_PERSISTENT_RECONNECT_PASS path={} newSession=true snapshots=2",
+                        reopened.directory());
+            }
             LOG.info("CSP_LOOPBACK_PASS: both directions displayed locally confirmed snapshots on the vanilla server");
+            if (Boolean.getBoolean("clientSidePortals.vanillaPersistenceFixture"))
+                LOG.info("CSP_VANILLA_PERSISTENT_CACHE_PASS path={}", scope.directory());
         } finally {
             context.runOnClient(client -> client.disconnect(new TitleScreen(), false));
         }

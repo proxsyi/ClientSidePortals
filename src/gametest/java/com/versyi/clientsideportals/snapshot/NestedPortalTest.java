@@ -7,7 +7,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -32,7 +31,7 @@ public final class NestedPortalTest implements FabricClientGameTest {
             game.getConnection().waitForChunksRender();
             var server = game.getServer();
             context.runOnClient(client -> IrisRouteFixture.verify());
-            var dir = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var dir = PortalCacheTestSupport.cacheDirectory(context);
             server.runCommand("gamemode creative @a");
             server.runCommand("tp @a 0.5 130 0.5 0 0");
             server.runOnServer(instance -> {

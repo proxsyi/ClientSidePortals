@@ -9,7 +9,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -33,7 +32,7 @@ public final class PipLoopTest implements FabricClientGameTest {
         if (!Boolean.getBoolean("clientSidePortals.testPipLoop")) return;
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
-            var cache = server.computeOnServer(instance -> instance.getWorldPath(LevelResource.ROOT).resolve("client-side-portals"));
+            var cache = PortalCacheTestSupport.cacheDirectory(context);
             context.runOnClient(client -> {
                 if (client.options.getSoundSourceVolume(SoundSource.MASTER) != 0f)
                     throw new AssertionError("Loop fixture audio must be muted");
