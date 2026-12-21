@@ -27,6 +27,9 @@ import java.util.concurrent.CompletableFuture;
 /** Stock Nether outer → End entrance → End exit; every saved link is observed through actual vanilla travel. */
 @SuppressWarnings("UnstableApiUsage")
 public final class PipMixedTest implements FabricClientGameTest {
+    private record PipObservation(java.util.List<PreviewSession.PipDepth> sizes, int framebufferWidth,
+                                 int framebufferHeight, int[] colors) {}
+
     private static final String OW = "execute in minecraft:overworld run ";
     private static final String N = "execute in minecraft:the_nether run ";
     private static final String END = "execute in minecraft:the_end run ";
@@ -141,20 +144,41 @@ public final class PipMixedTest implements FabricClientGameTest {
                 throw new AssertionError(context.computeOnClient(client -> "Mixed fixture did not reach three visible depths: "
                         + PreviewSession.pipStageSummary()), timeout);
             }
-            var masks = context.computeOnClient(client -> PreviewSession.pipLastDraw());
-            var readback = pixels(context);
-            var projectedMasks = context.computeOnClient(client -> PreviewSession.pipLastMasks().stream()
-                    .map(PipScreenMask::coverage).toList());
-            if (masks.size() != 3 || masks.get(1).width() != masks.get(1).height()
-                    || masks.get(2).width() != masks.get(2).height()
-                    || masks.get(2).width() > masks.get(1).width()
-                    || Arrays.stream(readback).anyMatch(count -> count < 20)) {
-                throw new AssertionError("Mixed native screen/stable targets and red/cyan/green landmarks: "
-                        + masks + " screen masks=" + projectedMasks + " pixels=" + Arrays.toString(readback));
+            var sample = pixels(context);
+            var sizes = sample.sizes();
+            long framebufferPixels = (long) sample.framebufferWidth() * sample.framebufferHeight();
+            long renderPixels = sizes.stream().mapToLong(target ->
+                    (long) target.width() * target.height()).sum();
+            boolean mixedDepths = sizes.size() == 3 && sizes.get(0).depth() == 1
+                    && sizes.get(1).depth() == 2 && sizes.get(2).depth() == 3;
+            double endAspect = EndViewTransform.Aperture.of(entrance).columns()
+                    / (double) EndViewTransform.Aperture.of(entrance).rows();
+            int nativeDepth2Width = Math.max(1, Math.min(sample.framebufferWidth(),
+                    (int) Math.round(sample.framebufferHeight() * endAspect)));
+            int nativeDepth2Height = Math.max(1, Math.min(sample.framebufferHeight(),
+                    (int) Math.round(sample.framebufferWidth() / endAspect)));
+            boolean nativeFirstTwo = sizes.size() == 3
+                    && sizes.get(0).width() == sample.framebufferWidth()
+                    && sizes.get(0).height() == sample.framebufferHeight()
+                    && sizes.get(1).width() == nativeDepth2Width
+                    && sizes.get(1).height() == nativeDepth2Height;
+            boolean squareTargets = sizes.size() == 3 && sizes.get(1).width() == sizes.get(1).height()
+                    && sizes.get(2).width() == sizes.get(2).height()
+                    && sizes.get(2).width() <= sizes.get(1).width();
+            if (!mixedDepths || !nativeFirstTwo || !squareTargets || renderPixels > 8 * framebufferPixels
+                    || Arrays.stream(sample.colors()).anyMatch(count -> count < 20)) {
+                throw new AssertionError("Mixed route must retain three depths, native host/End density for "
+                        + "depths 1–2, stay within the 8x render-pixel envelope, and retain red/cyan/green landmarks: targets=" + sizes
+                        + ", expected depth 1=" + sample.framebufferWidth() + "x" + sample.framebufferHeight()
+                        + ", expected depth 2=" + nativeDepth2Width + "x" + nativeDepth2Height
+                        + ", framebuffer=" + sample.framebufferWidth() + "x" + sample.framebufferHeight()
+                        + ", renderPixels=" + renderPixels + "/" + (8 * framebufferPixels)
+                        + ", pixels=" + Arrays.toString(sample.colors()));
             }
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "PIP observed mixed Nether → End entrance → End exit: targets={}, red/cyan/green readback={}",
-                    masks, Arrays.toString(readback));
+                    "PIP observed mixed Nether → End entrance → End exit within render-pixel budget: targets={}, "
+                            + "renderPixels={}/{}; red/cyan/green readback={}",
+                    sizes, renderPixels, 8 * framebufferPixels, Arrays.toString(sample.colors()));
         }
     }
 
@@ -200,18 +224,21 @@ public final class PipMixedTest implements FabricClientGameTest {
         server.runCommand(run + "setblock " + x + " " + y + " " + z + " minecraft:fire");
     }
 
-    private static int[] pixels(ClientGameTestContext context) {
+    private static PipObservation pixels(ClientGameTestContext context) {
         var screenshot = System.getProperty("clientSidePortals.mediaDir");
         Path output = screenshot == null ? null : Path.of(screenshot).resolve("pip-mixed-main.png");
         if (output != null) {
             try { Files.createDirectories(output.getParent()); }
             catch (IOException failure) { throw new UncheckedIOException(failure); }
         }
-        var result = new CompletableFuture<int[]>();
+        var result = new CompletableFuture<PipObservation>();
         context.runOnClient(client -> {
             var masks = PreviewSession.pipLastMasks();
             if (masks.size() != 3) throw new AssertionError("Missing exact root-space masks: " + masks.size());
-            Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+            var sizes = PreviewSession.pipLastDraw();
+            var target = client.gameRenderer.mainRenderTarget();
+            int framebufferWidth = target.width, framebufferHeight = target.height;
+            Screenshot.takeScreenshot(target, image -> {
             try (image) {
                 if (output != null) image.writeToFile(output);
                 var counts = new int[3];
@@ -229,7 +256,7 @@ public final class PipMixedTest implements FabricClientGameTest {
                         } else if (g > 60 && g > b * 1.7 && g > r * 1.35) counts[2]++;
                     }
                 }
-                result.complete(counts);
+                result.complete(new PipObservation(sizes, framebufferWidth, framebufferHeight, counts));
             } catch (IOException | RuntimeException failure) { result.completeExceptionally(failure); }
             });
         });

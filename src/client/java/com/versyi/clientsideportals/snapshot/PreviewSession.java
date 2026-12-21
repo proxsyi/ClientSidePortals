@@ -135,7 +135,17 @@ final class PreviewSession {
                           PipScreenMask mask, Matrix4f destinationClip, Vec3 destinationOrigin,
                           com.mojang.blaze3d.pipeline.RenderTarget target, long published) {}
     private static List<PipBranchProof> pipBranchProofs = List.of();
+    private static String pipDiagnosticRequest;
+    private static String pipDiagnosticSnapshot = "";
     static List<PipBranchProof> pipBranchProofs() { return pipBranchProofs; }
+    static void requestPipDiagnosticSnapshot(String label) {
+        if (!PIP_BRANCH_FIXTURE) throw new IllegalStateException("PIP diagnostic snapshots are fixture-only");
+        if (label == null || label.isBlank() || label.length() > 128)
+            throw new IllegalArgumentException("PIP diagnostic label must be 1–128 characters");
+        pipDiagnosticSnapshot = "";
+        pipDiagnosticRequest = label;
+    }
+    static String pipDiagnosticSnapshot() { return pipDiagnosticSnapshot; }
     private static boolean pipDiscoveryDeferred;
     private static int pipDiscoveryExamined;
     private static long pipDiscoveryDeferredCount;
@@ -1710,6 +1720,31 @@ final class PreviewSession {
                            List<PreviewTarget.Layer> layers, PipProjectiveWindow window,
                            PortalPixelPolicy.Framebuffer logicalViewport) {}
 
+    private static String pipDiagnosticIdentity(PipView view) {
+        if (view == null) return "missing";
+        var prepared = view.edge.prepared;
+        Object opening = prepared == null ? "unprepared" : prepared.nether() == null ? prepared.end() : prepared.nether();
+        return "parent:" + view.edge.scene.viewer + ";opening:" + opening;
+    }
+
+    private static final class PipAdmissionTrace {
+        private static final int MAX_CHARS = 32_768;
+        private final StringBuilder text = new StringBuilder();
+        private boolean truncated;
+
+        PipAdmissionTrace(String label) { add("PIPTRACE " + label); }
+
+        void add(String line) {
+            if (text.length() + line.length() + 1 > MAX_CHARS - 32) { truncated = true; return; }
+            text.append(line).append('\n');
+        }
+
+        String finish() {
+            if (truncated) text.append("truncated=true\n");
+            return text.toString();
+        }
+    }
+
     private record PipDynamics(SnapshotAtmosphere atmosphere, SnapshotLighting lighting, SnapshotWeather weather,
                                LocalPreviewProps.View props, long animationStep,
                                NestedNativeParticles.Frame nativeParticles) {
@@ -1755,18 +1790,17 @@ final class PreviewSession {
         int branchCount;
         int branchPumpCursor;
         /**
-         * Fair refresh turns for the literal root's own direct children (which have no cached
-         * {@link PipEdge} of their own to key rotation on -- see {@link PortalViewGraph#build}'s
-         * {@code siblingIdentity} and {@link PortalViewGraph#fairAdmissionOrder}). Keyed by the
-         * root's own scene identity instead; two INDEPENDENT cursors, one per admission guard, so
-         * the two guards' rotations never correlate (see both methods' own documentation). Reset
-         * whenever the root scene itself changes -- a fresh root means no history to continue, and
-         * this also bounds the state to exactly one root's worth, never growing across a session.
+         * One real-extent admission cursor per nested depth. This second guard shares its pixel
+         * budget across parents, so cursors must rotate the whole equal-depth set, not only children
+         * of one edge. State resets with the root scene and is bounded by the discovery depth.
          */
         Active rootFairnessScene;
         int rootDiscoveryCursor;
-        int rootAdmitCursor;
+        final java.util.Map<Integer, Integer> rootDepthAdmitCursors = new java.util.HashMap<>();
+        long nextAdmissionOrdinal;
         String proof = "not projected";
+
+        private PipEdge admissionEdge(Active owner) { return new PipEdge(owner, nextAdmissionOrdinal++); }
 
         PipRenderFrame prepare(Minecraft client, Active root, Matrix4f clip, Vector4f exit, Vec3 eye, Matrix4f source,
                          List<? extends Vector3fc> mask, TextCameraAngles angles, long now) {
@@ -1886,16 +1920,18 @@ final class PreviewSession {
 
         private PipRenderFrame prepareBranches(Minecraft client, PortalCacheScope scope, PipParent root,
                 PipWork start, PortalPixelPolicy.Framebuffer frame, long now) {
+            PipAdmissionTrace trace = pipDiagnosticRequest == null ? null : new PipAdmissionTrace(pipDiagnosticRequest);
+            pipDiagnosticRequest = null;
             // Occurrence identity is distinct from render identity: an alias borrows
             // an exact render but still composites through its own physical aperture.
             var views = new java.util.IdentityHashMap<PortalViewGraph.Projection<PipWork>, PipView>();
             long pixels = (long) frame.width() * frame.height();
             if (root.scene != rootFairnessScene) {
-                // A fresh literal root has no fairness history worth continuing -- reset both of
-                // its independent cursors, and bound this state to exactly one root at a time.
+                // A fresh literal root has no fairness history worth continuing; reset the
+                // independent discovery cursor and the per-depth real-extent cursors.
                 rootFairnessScene = root.scene;
                 rootDiscoveryCursor = 0;
-                rootAdmitCursor = 0;
+                rootDepthAdmitCursors.clear();
             }
             // Stable full parent occurrence/scene identity for THIS graph's OWN discovery/render-
             // pixel admission guard (the first of the two guards -- see PortalViewGraph#build's
@@ -1923,7 +1959,7 @@ final class PreviewSession {
                                     chosen.geometry.eye(), bounds, chosen.geometry.textCamera(), chosen.clip,
                                     chosen.window, chosen.logicalViewport);
                         }
-                        return branchChildren(client, scope, parent, frame, now, views, chosen == null);
+                        return branchChildren(client, scope, parent, frame, now, views, chosen == null, trace);
                     },
                     projection -> {
                         // Reject anything stale or cross-branch: only this exact branch's own edge,
@@ -1937,6 +1973,17 @@ final class PreviewSession {
                                 && edge.prepared != null && edge.published > 0;
                     },
                     discoveryIdentity, discoveryCursor);
+            if (trace != null) {
+                trace.add("graph=examined:" + graph.examined() + ";deferred:" + graph.discoveryDeferred()
+                        + ";renderedPixels:" + graph.renderedPixels() + ";nodes:" + graph.occurrences().size());
+                for (var occurrence : graph.occurrences()) {
+                    var view = views.get(occurrence.view());
+                    trace.add("graph-node=id:" + occurrence.id() + ";parent:" + occurrence.parent()
+                            + ";depth:" + occurrence.depth() + ";decision:" + occurrence.decision()
+                            + ";target:" + occurrence.target().width() + "x" + occurrence.target().height()
+                            + ";child:" + pipDiagnosticIdentity(view));
+                }
+            }
             if (PIP_BRANCH_FIXTURE) {
                 pipDiscoveryDeferred = graph.discoveryDeferred();
                 pipDiscoveryExamined = graph.examined();
@@ -1949,44 +1996,46 @@ final class PreviewSession {
             var parents = new java.util.HashMap<Integer, List<PipBorrow>>();
             long allocated = pixels; // Live root target is already native.
             admitted.add(0);
-            // Fair refresh turns: when this second guard's own real-extent pixel budget (below)
-            // is tighter than the graph's own estimate and several equal-depth siblings under the
-            // same node contend for it, the graph's fixed priority order would let the same subset
-            // win every single frame forever (deterministic starvation -- the exact, demonstrated
-            // "fourth depth-three lane never renders" gap). Rotate contended sibling groups by a
-            // cursor kept on their own parent's edge (frame-stable -- the same PipEdge instance is
-            // reused for the same sighting every frame, see branchChildren), so every sibling leads
-            // the admission race in turn instead of losing identically forever. Keyed by each
-            // occurrence's own full identity (its parent's cached edge plus its position within
-            // that exact sibling list), never by anything that could alias a neighbor's content --
-            // this only permutes WHICH already-decided RENDER slot is tried first; it never invents
-            // a new slot, never reorders across parents/depths (ancestor-admitted gating below is
-            // untouched). The literal root (id 0) has no cached edge, so its OWN direct children
-            // are keyed by the root's own stable scene identity instead -- the same identity used
-            // above for the first guard's discovery rotation, but with its OWN independent cursor
-            // (rootAdmitCursor, never rootDiscoveryCursor) so the two guards' rotations cannot
-            // correlate and jointly re-starve the same sibling (see PortalViewGraph#build's doc).
-            var admissionOrder = PortalViewGraph.fairAdmissionOrder(graph.occurrences(),
-                    parentId -> {
-                        if (parentId == 0) return root.scene;
-                        var parentView = views.get(graph.occurrences().get(parentId).view());
-                        return parentView == null ? null : parentView.edge;
-                    },
-                    identity -> identity == root.scene ? rootAdmitCursor++ : ((PipEdge) identity).siblingAdmitCursor++);
+            // Real-extent admission shares one pixel cap across every branch at a given depth,
+            // including branches with different parents. The per-depth cursor rotates tied-demand
+            // candidates within their original slots, preserving unequal-extent positions; each
+            // depth owns its own counter so ancestor/descendant phases cannot lock together.
+            // Parent-admitted gating below still prevents orphaned children.
+            var admissionOrder = PortalViewGraph.fairDepthAdmissionOrder(graph.occurrences(),
+                    depth -> rootDepthAdmitCursors.merge(depth, 1, Integer::sum) - 1, occurrence -> {
+                        var view = views.get(occurrence.view());
+                        return view == null ? Long.MAX_VALUE : view.edge.admissionOrdinal;
+                    }, occurrence -> {
+                        var view = views.get(occurrence.view());
+                        return view == null ? Long.MAX_VALUE
+                                : fullExtent(view.logicalViewport, occurrence.target(), occurrence.view().mask(),
+                                        occurrence.depth()).pixels();
+                    });
+            if (trace != null) trace.add("real-extent-cursor:depth:4;value:"
+                    + rootDepthAdmitCursors.getOrDefault(4, 0));
             for (var occurrence : admissionOrder) {
-                if (occurrence.parent() < 0 || !admitted.contains(occurrence.parent())) continue;
+                if (occurrence.parent() < 0 || !admitted.contains(occurrence.parent())) {
+                    if (trace != null) trace.add("admission=id:" + occurrence.id() + ";parent:" + occurrence.parent()
+                            + ";depth:" + occurrence.depth() + ";decision:" + occurrence.decision()
+                            + ";outcome:parent-not-admitted");
+                    continue;
+                }
                 var view = views.get(occurrence.view());
-                if (view == null) continue;
+                if (view == null) {
+                    if (trace != null) trace.add("admission=id:" + occurrence.id() + ";depth:" + occurrence.depth()
+                            + ";decision:" + occurrence.decision() + ";outcome:view-missing");
+                    continue;
+                }
                 if (occurrence.decision() == PortalViewGraph.Decision.RENDER) {
                     var extent = fullExtent(view.logicalViewport, occurrence.target(), occurrence.view().mask(), occurrence.depth());
+                    long requestedPixels = extent.pixels();
                     long remaining = 8 * pixels - allocated;
-                    if (extent.pixels() > remaining) {
-                        // The graph's own internal estimate fit (it is not what is tight here --
-                        // fullExtent charges full frame size at depth<=2 regardless of the graph's
-                        // downscaled target, so root+siblings alone can consume most of the budget
-                        // before any deeper node is even considered). Reserve what is already
-                        // admitted; degrade this late-ordered node's own resolution to whatever
-                        // remains instead of dropping it, bounded by a usable floor.
+                    if (requestedPixels > remaining) {
+                        // These render-pixel caps are intentional and are not raised to fit every
+                        // visible occurrence. Degrade a late candidate only to a usable floor; when
+                        // no usable target fits and this exact edge has no valid prior content, omit
+                        // it for this frame. Equal-demand rotation gives tied contenders later
+                        // opportunities, but does not guarantee all offered portals render at once.
                         var degraded = extent.scaledToFit(Math.max(0, remaining));
                         if (remaining >= PortalPixelPolicy.Target.MIN_USABLE_PIXELS
                                 && degraded.pixels() >= PortalPixelPolicy.Target.MIN_USABLE_PIXELS) {
@@ -1999,10 +2048,19 @@ final class PreviewSession {
                             var edge = view.edge;
                             boolean retainable = edge.scene != null && edge.sceneOwner != null
                                     && edge.scene.pipTargetOwner != null && edge.prepared != null && edge.published > 0;
-                            if (!retainable) continue; // genuinely no room and nothing to retain this frame
+                            if (!retainable) {
+                                if (trace != null) trace.add("admission=id:" + occurrence.id() + ";depth:" + occurrence.depth()
+                                        + ";decision:RENDER;requested:" + requestedPixels + ";remaining:" + remaining
+                                        + ";degraded:" + degraded.pixels() + ";outcome:real-extent-reject-no-retain");
+                                continue; // genuinely no room and nothing to retain this frame
+                            }
                             admitted.add(occurrence.id());
                             output.put(occurrence.id(), new PipRenderable(view, occurrence.depth(),
                                     new PipPaint(occurrence.view().work(), extent, view.layers, null)));
+                            if (trace != null) trace.add("admission=id:" + occurrence.id() + ";depth:" + occurrence.depth()
+                                    + ";decision:RENDER;requested:" + requestedPixels + ";remaining:" + remaining
+                                    + ";degraded:" + degraded.pixels() + ";outcome:retain-fallback;child:"
+                                    + pipDiagnosticIdentity(view));
                             continue; // zero marginal budget -- deliberately not added to `allocated`
                         }
                     }
@@ -2010,6 +2068,10 @@ final class PreviewSession {
                     admitted.add(occurrence.id());
                     output.put(occurrence.id(), new PipRenderable(view, occurrence.depth(),
                             new PipPaint(occurrence.view().work(), extent, view.layers, null)));
+                    if (trace != null) trace.add("admission=id:" + occurrence.id() + ";depth:" + occurrence.depth()
+                            + ";decision:RENDER;requested:" + requestedPixels + ";remaining:" + remaining
+                            + ";admittedPixels:" + extent.pixels() + ";outcome:real-extent-admit;child:"
+                            + pipDiagnosticIdentity(view));
                 } else if (occurrence.decision() == PortalViewGraph.Decision.RETAIN) {
                     // Zero marginal pixel cost: this branch's own prior content, not a fresh render.
                     // The graph's retain predicate already confirmed it is this exact edge's own,
@@ -2018,6 +2080,11 @@ final class PreviewSession {
                     admitted.add(occurrence.id());
                     output.put(occurrence.id(), new PipRenderable(view, occurrence.depth(),
                             new PipPaint(occurrence.view().work(), extent, view.layers, null)));
+                    if (trace != null) trace.add("admission=id:" + occurrence.id() + ";depth:" + occurrence.depth()
+                            + ";decision:RETAIN;outcome:graph-retain-admit;child:" + pipDiagnosticIdentity(view));
+                } else if (trace != null) {
+                    trace.add("admission=id:" + occurrence.id() + ";depth:" + occurrence.depth()
+                            + ";decision:" + occurrence.decision() + ";outcome:not-rendered-by-admission");
                 }
             }
             for (var occurrence : graph.occurrences()) {
@@ -2044,6 +2111,13 @@ final class PreviewSession {
                         PipDynamics.observe(client, current.view, Set.copyOf(childFilms), now));
                 draws.add(new PipBranchDraw(new PipRenderable(current.view, current.depth, paint), children));
             }
+            if (trace != null) {
+                trace.add("outputs=ids:" + output.keySet().stream().sorted().toList()
+                        + ";admitted:" + admitted.stream().sorted().toList());
+                trace.add("draws=" + draws.stream().map(draw -> draw.current.depth + ":"
+                        + pipDiagnosticIdentity(draw.current.view)).toList());
+                pipDiagnosticSnapshot = trace.finish();
+            }
             // Offscreen alone is not retirement. Under bounded slot pressure only
             // evict an older unrequested subtree; closing the host clears all.
             if (branchCount >= PIP_DISCOVERY_WORK * 3) evictBranches(now);
@@ -2053,7 +2127,8 @@ final class PreviewSession {
 
         private List<PortalViewGraph.Projection<PipWork>> branchChildren(Minecraft client, PortalCacheScope scope,
                 PipParent parent, PortalPixelPolicy.Framebuffer frame, long now,
-                java.util.IdentityHashMap<PortalViewGraph.Projection<PipWork>, PipView> views, boolean liveRoot) {
+                java.util.IdentityHashMap<PortalViewGraph.Projection<PipWork>, PipView> views, boolean liveRoot,
+                PipAdmissionTrace trace) {
             var bucket = branches.computeIfAbsent(parent.scene, PipBranchBucket::new);
             var origin = sectionOrigin(parent.scene.anchor);
             var snapshot = parent.scene.snapshotForDisplay;
@@ -2067,32 +2142,45 @@ final class PreviewSession {
             var destination = parent.scene.destination;
             var skipped = destination == null ? null : new CachedPortalRoute.Sighting<>(CachedPortalRoute.NETHER, destination);
             var query = discovery.visible(scope, snapshot, 0, parent.scene, origin, parent.eye, parent.clip,
-                    parent.exit, frame, parent.inherited, parent.window, skipped);
+                    parent.exit, frame, parent.inherited, parent.window, skipped,
+                    trace == null ? null : line -> {
+                        int separator = line.indexOf('=');
+                        trace.add(line.substring(0, separator + 1) + "scene:" + parent.scene.viewer + "@"
+                                + parent.scene.anchor + ";" + line.substring(separator + 1));
+                    });
             var visible = new ArrayList<>(query.candidates());
             visible.sort(java.util.Comparator.<PipApertureIndex.Projected>comparingDouble(item ->
                     item.mask().coverage().coveredPixels()).reversed());
-            if (PIP_BRANCH_FIXTURE)
-                LoggerFactory.getLogger("client_side_portals").info("DIAG branchChildren scene={} complete={} candidates={}",
-                        parent.scene.viewer, query.complete(), visible.size());
+            if (trace != null)
+                trace.add("candidates=scene:" + parent.scene.viewer + ";complete:" + query.complete()
+                        + ";count:" + visible.size());
             var result = new ArrayList<PortalViewGraph.Projection<PipWork>>();
             for (var child : visible) {
-                if (result.size() >= PIP_DISCOVERY_WORK) break;
-                if (!child.mask().coverage().onScreen()) continue;
+                if (result.size() >= PIP_DISCOVERY_WORK) {
+                    if (trace != null) trace.add("candidate-skip=child:" + child.sighting() + ";reason:branch-list-cap");
+                    break;
+                }
+                if (!child.mask().coverage().onScreen()) {
+                    if (trace != null) trace.add("candidate-skip=child:" + child.sighting() + ";reason:offscreen");
+                    continue;
+                }
                 var edge = bucket.edges.get(child.sighting());
                 if (edge == null) {
-                    if (branchCount >= PIP_DISCOVERY_WORK * 3) continue;
-                    edge = new PipEdge(parent.scene);
+                    if (branchCount >= PIP_DISCOVERY_WORK * 3) {
+                        if (trace != null) trace.add("candidate-skip=child:" + child.sighting() + ";reason:branch-count-cap");
+                        continue;
+                    }
+                    edge = admissionEdge(parent.scene);
                     bucket.edges.put(child.sighting(), edge);
                     branchCount++;
                 }
                 edge.touched = now;
                 var view = materialize(client, scope, parent, edge, origin,
                         new NestedPortalView.Candidate(child.sighting(), child.witness()), frame, now, -1, liveRoot);
-                if (PIP_BRANCH_FIXTURE)
-                    LoggerFactory.getLogger("client_side_portals").info("DIAG materialize scene={} child={} view={} layers={} ready={}",
-                            parent.scene.viewer, child.sighting(), view != null,
-                            view == null ? -1 : view.layers.size(),
-                            view != null && view.edge.scene.nestedReady());
+                if (trace != null)
+                    trace.add("materialize=scene:" + parent.scene.viewer + ";child:" + child.sighting()
+                            + ";view:" + (view != null) + ";layers:" + (view == null ? -1 : view.layers.size())
+                            + ";ready:" + (view != null && view.edge.scene.nestedReady()));
                 if (view == null) continue;
                 var key = new PipWork(view.edge.prepared.region(), view.geometry.target(), view.geometry.exit(),
                         view.geometry.eye(), view.geometry.textCamera(), view.clip, view.window);
@@ -2133,11 +2221,11 @@ final class PreviewSession {
 
         private PipView project(Minecraft client, PortalCacheScope scope, PipParent parent, int depth,
                                 PortalPixelPolicy.Framebuffer frame, long now) {
-            if (edges.size() <= depth) edges.add(new PipEdge(parent.scene));
+            if (edges.size() <= depth) edges.add(admissionEdge(parent.scene));
             PipEdge edge = edges.get(depth);
             if (edge.owner != parent.scene) {
                 closeTail(depth);
-                edge = new PipEdge(parent.scene);
+                edge = admissionEdge(parent.scene);
                 edges.add(edge);
             }
             var origin = sectionOrigin(parent.scene.anchor);
@@ -2289,7 +2377,7 @@ final class PreviewSession {
             // once every branch is discarded, there is no visible set left for it to describe.
             rootFairnessScene = null;
             rootDiscoveryCursor = 0;
-            rootAdmitCursor = 0;
+            rootDepthAdmitCursors.clear();
             for (var bucket : branches.values()) {
                 bucket.indexed.clearIndex();
                 for (var edge : bucket.edges.values()) {
@@ -2315,6 +2403,7 @@ final class PreviewSession {
 
     private static final class PipEdge {
         final Active owner;
+        final long admissionOrdinal;
         final NestedPortalView reader = new NestedPortalView();
         Active scene;
         CachedPortalRoute.PreparedNested prepared;
@@ -2324,13 +2413,6 @@ final class PreviewSession {
         long touched;
         long visible;
         long published;
-        /**
-         * Round-robin cursor for fairness among this edge's OWN rendered children when they
-         * contend for the second admission guard's real pixel budget (see
-         * {@link PortalViewGraph#fairAdmissionOrder}). Stable across frames for the same owner --
-         * mirrors the existing {@code branchPumpCursor} idiom used for native-pump fairness.
-         */
-        int siblingAdmitCursor;
         /**
          * Round-robin cursor for fairness among this edge's OWN children at THIS graph's own
          * discovery/admission stage (see {@link PortalViewGraph#build}'s {@code siblingIdentity}
@@ -2415,7 +2497,11 @@ final class PreviewSession {
             return nativeParticleFrame;
         }
 
-        PipEdge(Active owner) { this.owner = owner; }
+        PipEdge(Active owner) { this(owner, Long.MAX_VALUE); }
+        PipEdge(Active owner, long admissionOrdinal) {
+            this.owner = owner;
+            this.admissionOrdinal = admissionOrdinal;
+        }
         void release() {
             if (sceneOwner != null) sceneOwner.retire();
             else if (scene != null) RenderSystem.queueFencedTask(scene::close);

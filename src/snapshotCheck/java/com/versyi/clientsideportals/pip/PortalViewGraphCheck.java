@@ -20,6 +20,7 @@ public final class PortalViewGraphCheck {
         leases();
         fairness();
         rootFairness();
+        crossParentFairness();
         bothGuardsTogether();
         discoveryTailWindow();
         System.out.println("PIP policy passed: native/deep resolution, 3/5/8 and 2048 levels, clipped masks, branches, feedback, budgets, exact leases and fair refresh turns");
@@ -247,6 +248,75 @@ public final class PortalViewGraphCheck {
         }
         require(withoutIdentity.size() == 3, "the graph's original, unmodified overload (no fairness "
                 + "opt-in) keeps starving the identical lane forever every single build");
+    }
+
+    private static void crossParentFairness() {
+        var frame = new PortalPixelPolicy.Framebuffer(100, 100);
+        var laneMask = mask(10, 10);
+        var plan = PortalViewGraph.build(frame, new PortalViewGraph.Budget(1_000_000, 100),
+                List.of(view("root", mask(100, 100))), parent -> switch ((String) parent.view().work()) {
+                    case "root" -> List.of(view("parent-0", laneMask), view("parent-1", laneMask),
+                            view("parent-2", laneMask), view("parent-3", laneMask));
+                    case "parent-0" -> List.of(view("child-0", laneMask));
+                    case "parent-1" -> List.of(view("child-1", laneMask));
+                    case "parent-2" -> List.of(view("child-2", laneMask));
+                    case "parent-3" -> List.of(view("child-3", laneMask));
+                    default -> List.of();
+                });
+        var children = plan.occurrences().stream().filter(n -> n.depth() == 3).toList();
+        require(children.size() == 4 && children.stream().map(PortalViewGraph.Occurrence::parent).distinct().count() == 4,
+                "the four contending depth-three views belong to four different admitted parents");
+
+        var cursors = new java.util.HashMap<Integer, Integer>();
+        java.util.function.ToIntFunction<Integer> nextCursor = depth -> cursors.merge(depth, 1, Integer::sum) - 1;
+        var stableOrder = (java.util.function.ToLongFunction<PortalViewGraph.Occurrence<String>>) occurrence ->
+                Long.parseLong(((String) occurrence.view().work()).substring(
+                        ((String) occurrence.view().work()).lastIndexOf('-') + 1));
+        var equalCost = (java.util.function.ToLongFunction<PortalViewGraph.Occurrence<String>>) ignored -> 100L;
+        var everAdmitted = new java.util.HashSet<String>();
+        for (int tick = 0; tick < 8; tick++) {
+            var frameOccurrences = new java.util.ArrayList<>(plan.occurrences());
+            if ((tick & 1) != 0) java.util.Collections.reverse(frameOccurrences); // discovery order can drift per frame
+            var order = PortalViewGraph.fairDepthAdmissionOrder(frameOccurrences, nextCursor, stableOrder, equalCost);
+            var orderedChildren = order.stream().filter(n -> n.depth() == 3).toList();
+            require(orderedChildren.size() == 4
+                    && Set.copyOf(orderedChildren.stream().map(n -> n.view().work()).toList())
+                            .equals(Set.of("child-0", "child-1", "child-2", "child-3")),
+                    "cross-parent rotation changes order only; all original child occurrences remain");
+            // Model the observed real-extent guard: only one depth-three child fits each frame.
+            everAdmitted.add((String) orderedChildren.getFirst().view().work());
+        }
+        require(everAdmitted.size() == 4,
+                "each equal-depth child across distinct parents eventually wins the real-extent budget");
+
+        var untouched = PortalViewGraph.fairDepthAdmissionOrder(plan.occurrences(), ignored -> 0, stableOrder, equalCost);
+        require(untouched.equals(plan.occurrences()), "zero-cursor ordering remains deterministic");
+        var unevenCosts = PortalViewGraph.fairDepthAdmissionOrder(plan.occurrences(), ignored -> 0,
+                stableOrder, stableOrder);
+        require(unevenCosts.equals(plan.occurrences()),
+                "cross-parent fairness leaves unequal real-extent priorities in their original order");
+
+        // Mixed demand at one shared depth must rotate the tied pair within its original slots
+        // while leaving every distinct-demand candidate exactly where it was. A single unequal
+        // candidate must not disable fairness for an otherwise-starved equal-demand pair.
+        var mixedDemandCursors = new java.util.HashMap<Integer, Integer>();
+        java.util.function.ToIntFunction<Integer> nextMixedDemandCursor = depth ->
+                mixedDemandCursors.merge(depth, 1, Integer::sum) - 1;
+        var mixedDemand = (java.util.function.ToLongFunction<PortalViewGraph.Occurrence<String>>) occurrence ->
+                switch ((String) occurrence.view().work()) {
+                    case "child-0", "child-2" -> 100L;
+                    case "child-1" -> 200L;
+                    case "child-3" -> 300L;
+                    default -> throw new AssertionError("Unexpected mixed-demand candidate: " + occurrence.view().work());
+                };
+        var firstMixedOrder = PortalViewGraph.fairDepthAdmissionOrder(children, nextMixedDemandCursor,
+                stableOrder, mixedDemand).stream().map(n -> n.view().work()).toList();
+        var secondMixedOrder = PortalViewGraph.fairDepthAdmissionOrder(children, nextMixedDemandCursor,
+                stableOrder, mixedDemand).stream().map(n -> n.view().work()).toList();
+        require(firstMixedOrder.equals(List.of("child-0", "child-1", "child-2", "child-3"))
+                        && secondMixedOrder.equals(List.of("child-2", "child-1", "child-0", "child-3")),
+                "same-depth equal-demand pair rotates within its original slots without moving unequal demands: "
+                        + firstMixedOrder + " -> " + secondMixedOrder);
     }
 
     private static void bothGuardsTogether() {

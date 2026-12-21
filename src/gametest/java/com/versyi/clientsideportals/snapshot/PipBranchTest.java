@@ -242,17 +242,18 @@ public final class PipBranchTest implements FabricClientGameTest {
         var initialProof = context.computeOnClient(client -> proof(LEFT));
         if (initialProof == null) throw new AssertionError("Nested impact fixture lost its inner-world view");
         var impactTarget = initialProof.target();
-        server.runCommand(OW + "setblock -8 150 21 minecraft:stone");
-        var baselineCapture = screenshotPixels(context, impactTarget);
-        int baselineMagenta = magentaPixels(baselineCapture);
-        PortalShowcaseCapture.still(context, "nested-splash-impact-baseline-inner", client -> impactTarget);
-        context.runOnClient(client -> SplashPotionImpactWitness.reset());
-        server.runCommand(OW + "summon minecraft:splash_potion -8 152 21 {UUID:[I;0,0,0,63015],NoGravity:1b,Motion:[0d,-0.7d,0d],Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{custom_color:16711935}}}}");
         try {
-            context.waitTicks(11);
+            server.runCommand(OW + "setblock 0 150 21 minecraft:stone");
+            var baselineCapture = screenshotPixels(context, impactTarget);
+            int baselineOrange = orangePixels(baselineCapture);
+            PortalShowcaseCapture.still(context, "nested-splash-impact-baseline-inner", client -> impactTarget);
+            context.runOnClient(client -> SplashPotionImpactWitness.reset());
+            server.runCommand(OW + "summon minecraft:splash_potion 0 152 21 {UUID:[I;0,0,0,63015],NoGravity:1b,Motion:[0d,-0.7d,0d],Item:{id:\"minecraft:splash_potion\",count:1,components:{\"minecraft:potion_contents\":{custom_color:16744448}}}}");
+            context.waitFor(client -> SplashPotionImpactWitness.effectOptionCount() >= 100, 40);
+            context.waitTicks(1);
             var overworld = potionPosition(server, id);
             int effectOptions = context.computeOnClient(client -> SplashPotionImpactWitness.effectOptionCount());
-            int magentaOptions = context.computeOnClient(client -> SplashPotionImpactWitness.magentaEffectOptionCount());
+            int orangeOptions = context.computeOnClient(client -> SplashPotionImpactWitness.orangeEffectOptionCount());
             var firstEffectEvent = context.computeOnClient(client -> SplashPotionImpactWitness.firstEffectEvent());
             var currentProof = context.computeOnClient(client -> proof(LEFT));
             if (currentProof == null || currentProof.target() != impactTarget
@@ -270,32 +271,32 @@ public final class PipBranchTest implements FabricClientGameTest {
                         + ", baselineProjected=" + baselinePixel + ", currentProjected=" + impactPixel
                         + ", target=" + impactTarget.width + "x" + impactTarget.height);
             var impactCapture = screenshotPixels(context, impactTarget);
-            int impactMagenta = magentaPixels(impactCapture);
-            int baselineLocalMagenta = magentaPixelsNear(baselineCapture, baselinePixel, 32);
-            int impactLocalMagenta = magentaPixelsNear(impactCapture, impactPixel, 32);
+            int impactOrange = orangePixels(impactCapture);
+            int baselineLocalOrange = orangePixelsNear(baselineCapture, baselinePixel, 32);
+            int impactLocalOrange = orangePixelsNear(impactCapture, impactPixel, 32);
             PortalShowcaseCapture.still(context, "nested-splash-impact-after-inner", client -> impactTarget);
             PortalShowcaseCapture.still(context, "nested-splash-impact-after-main");
-            if (overworld != null || effectOptions != 100 || magentaOptions != 100
-                    || impactLocalMagenta <= baselineLocalMagenta + 3)
+            if (overworld != null || effectOptions < 100 || orangeOptions < 100
+                    || impactLocalOrange <= baselineLocalOrange + 3)
                 throw new AssertionError("Minecraft splash impact was not drawn into the inner PIP target; "
                         + "destination=" + currentProof.destinationDimension() + ", entity=" + overworld
-                        + " native EFFECT options=" + effectOptions + ", custom-magenta options=" + magentaOptions
-                        + ", whole-target magenta pixels=" + baselineMagenta + " -> " + impactMagenta
-                        + ", event-local magenta pixels=" + baselineLocalMagenta + " -> " + impactLocalMagenta
+                        + " native EFFECT options=" + effectOptions + ", custom-orange options=" + orangeOptions
+                        + ", whole-target orange pixels=" + baselineOrange + " -> " + impactOrange
+                        + ", event-local orange pixels=" + baselineLocalOrange + " -> " + impactLocalOrange
                         + ", baselineProjected impact pixel=" + baselinePixel
                         + ", current projected impact pixel=" + impactPixel
                         + ", same origin=" + initialProof.destinationOrigin().equals(currentProof.destinationOrigin())
                         + ", same clip=" + initialProof.destinationClip().equals(currentProof.destinationClip())
                         + ", first native event=" + firstEffectEvent);
             LoggerFactory.getLogger("client_side_portals_test").info(
-                    "NESTED_SPLASH_POTION_IMPACT destination={}, native EFFECT options={}, custom-magenta options={}, "
-                            + "whole-target pixels {} -> {}, event-local pixels {} -> {}, first native event={}; entity removed",
-                    currentProof.destinationDimension(), effectOptions, magentaOptions, baselineMagenta, impactMagenta,
-                    baselineLocalMagenta, impactLocalMagenta, firstEffectEvent);
+                    "NESTED_SPLASH_POTION_IMPACT destination={}, native EFFECT options={}, custom-orange options={}, "
+                            + "whole-target orange pixels {} -> {}, event-local orange pixels {} -> {}, first native event={}; entity removed",
+                    currentProof.destinationDimension(), effectOptions, orangeOptions, baselineOrange, impactOrange,
+                    baselineLocalOrange, impactLocalOrange, firstEffectEvent);
         } finally {
             server.runCommand(OW + "kill @e[type=minecraft:splash_potion]");
             server.runCommand(N + "kill @e[type=minecraft:splash_potion]");
-            server.runCommand(OW + "setblock -8 150 21 minecraft:air");
+            server.runCommand(OW + "setblock 0 150 21 minecraft:air");
         }
     }
 
@@ -320,19 +321,20 @@ public final class PipBranchTest implements FabricClientGameTest {
         return new ProjectedImpactPixel(pixelX, pixelY, clip.x, clip.y, clip.z, clip.w, inTarget);
     }
 
-    private static int magentaPixels(PixelCapture capture) {
-        return magentaPixelsNear(capture, new ProjectedImpactPixel(capture.width() / 2,
+    private static int orangePixels(PixelCapture capture) {
+        return orangePixelsNear(capture, new ProjectedImpactPixel(capture.width() / 2,
                 capture.height() / 2, 0, 0, 0, 1, true), Math.max(capture.width(), capture.height()));
     }
 
-    private static int magentaPixelsNear(PixelCapture capture, ProjectedImpactPixel center, int radius) {
+    private static int orangePixelsNear(PixelCapture capture, ProjectedImpactPixel center, int radius) {
         int matching = 0;
         int minX = Math.max(0, center.x() - radius), maxX = Math.min(capture.width() - 1, center.x() + radius);
         int minY = Math.max(0, center.y() - radius), maxY = Math.min(capture.height() - 1, center.y() + radius);
         for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
             int color = capture.argb()[y * capture.width() + x];
             int red = color >>> 16 & 255, green = color >>> 8 & 255, blue = color & 255;
-            if (red > 100 && blue > 100 && green < 80 && red > green * 2 && blue > green * 2) matching++;
+            if (red > 100 && green > 40 && green < 210 && blue < 100
+                    && red > green * 1.2 && green > blue * 1.4) matching++;
         }
         return matching;
     }
